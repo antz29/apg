@@ -134,6 +134,16 @@
       "kind": "reads",
       "target": "domain.entity.content-source",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.review-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-tests-need-no-branch-database",
+      "properties": {}
     }
   ],
   "in": [

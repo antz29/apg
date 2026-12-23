@@ -59,6 +59,36 @@
       "kind": "driven-by",
       "target": "requirements.requirement.e2e-in-process-open-respects-live-session",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.mutation-hook-attaches-to-the-write-sink",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.session-io-fake-drives-the-session-write-path",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.node-cmd-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-project-returns-after-its-durable-step",
+      "properties": {}
     }
   ],
   "in": [
@@ -80,6 +110,11 @@
     {
       "kind": "realises",
       "source": "solution.component.cli-session-warning-propagation",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.session-io-seam",
       "properties": {}
     }
   ]

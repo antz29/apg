@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "session-e2e-durable-barrier-uses-raw-protocol-write",
-  "body": "The durable-barrier-behind-pending-writes case is exercised through a raw session-protocol `write` (`durable: true`) because a CLI `apg node add` after a pending bare write is conservatively refused `graph is stale (differing: authored digest)` by the client write gate — upgrade when write admission/read-modify-write is atomic on the session's held handle or the CLI gate tolerates pending writes.",
+  "body": "The CLI write gate now waits on the durable read barrier before its stale probe (`require_write_gates_with`), so a write following a non-durable write drains the preceding pending durable step before the stale probe evaluates. The durable-barrier-behind-pending-writes case is exercised through a raw session-protocol `write` (`durable: true`) — upgrade when write admission/read-modify-write is atomic on the session's held handle.",
   "properties": {},
   "out": [
     {

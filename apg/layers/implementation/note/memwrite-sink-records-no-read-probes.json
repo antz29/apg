@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "memwrite-sink-records-no-read-probes",
+  "body": "MemWriteSink records no read_prior probes, so a pre-check row over the sink can assert only that no write, delete, commit or restore was recorded, not that no read occurred. Upgrade by adding a read counter to MemWriteSink when a future decision-table row must pin the read ordering before the pre-check refusal.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.write.MemWriteSink",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

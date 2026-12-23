@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "hook-window-row-drives-injected-apply-double",
+  "body": "Limit: the hook-window and delete-set decision rows drive write_project_with_sink with an injected apply double rather than the in-process apply_write_over and applied_base cores; those cores are now pure with an injected canonical-path resolver (SessionIo::canonical_path supplies it at the session boundary), so a pure int test can drive apply_write_over directly. Upgrade when the rows are rewritten to drive the in-process cores.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.tests.int.write_project_with_sink_hook_window_table",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

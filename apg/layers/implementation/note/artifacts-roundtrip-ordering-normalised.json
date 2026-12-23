@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "artifacts-roundtrip-ordering-normalised",
-  "body": "The lossless round-trip helper normalises authored edge order on both sides because the durable read preserves authored order where the removed daemon read sorted. This canonical-order helper is now the only ordering contract in the artifact round-trip; revisit if the durable read ever gains an explicit ordering guarantee.",
+  "body": "The lossless round-trip helper normalises authored edge order on both sides because the durable read preserves authored order where the removed daemon read sorted. This canonical-order helper is now the only ordering contract in the artifact round-trip; its sole remaining caller is the reconstruct e2e arm (`durable_node_files_reconstruct_the_projected_columns_and_write_through_exactly`); revisit if the durable read ever gains an explicit ordering guarantee.",
   "properties": {},
   "out": [
     {

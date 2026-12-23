@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "layer-write-decisions-read-injected-seams-alone",
+  "body": "The layers write path, session server, node-command, artifacts and review write commands read their injected WriteSink and SessionIo seams alone, so pure unit and int tests pin their decision tables while the e2e tier keeps only real-I/O arms.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

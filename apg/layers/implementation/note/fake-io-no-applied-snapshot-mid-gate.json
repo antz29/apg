@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fake-io-no-applied-snapshot-mid-gate",
+  "body": "Limit: the pre-barrier applied-state observation in the gated-commit int row is the FakeIo Projection event emitted before CommitStarted (the fake stores no applied-projection snapshot to read mid-gate); committed state is asserted from the handle's disk after release and join. Upgrade to a stored applied snapshot if a test must read applied rows while the gate is held.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.tests.int.durable_write_waits_on_its_own_commit_gate_before_returning",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

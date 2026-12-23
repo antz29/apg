@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fake-io-canonical-path-event-extra-call",
+  "body": "Limit: the injected resolver makes FakeIo record one extra CanonicalPath event per applied_base/apply_write_over call (the root resolver call), and the int event-stream assertions pin the current count. Upgrade the fake to dedupe or quiet repeated root canonicalisations if the event-stream assertions become noisy.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.tests.int.FakeIo.canonical_path",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

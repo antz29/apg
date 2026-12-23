@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "rerouted-scan-arms-inline-session-query-closures",
+  "body": "Limit: the four rerouted scan arms each inline their own session query closure (no helper-create unit is planned in tests/layers_e2e.rs); upgrade to a shared helper if another arm needs session queries.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.layers_e2e.e2e.scan_completes_over_implemented_by_drift_and_ingests_transient_planned_pending",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

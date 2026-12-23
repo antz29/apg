@@ -119,6 +119,21 @@
       "kind": "requires",
       "target": "requirements.requirement.e2e-in-process-open-respects-live-session",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.layer-write-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.layer-write-e2e-binaries-hold-bounds",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.layer-write-coverage-collapses",
+      "properties": {}
     }
   ],
   "in": []

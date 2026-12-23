@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "reconstruct-arm-lossless-round-trip-unexercised",
+  "body": "Limit: the `assert_lossless_round_trip` call added to `durable_node_files_reconstruct_the_projected_columns_and_write_through_exactly` is exercised only by the opt-in e2e tier; the default `cargo test --lib` gate does not run it. Upgrade to a pure round-trip row if the e2e tier is not observed green before merge.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.artifacts_e2e.e2e.durable_node_files_reconstruct_the_projected_columns_and_write_through_exactly",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

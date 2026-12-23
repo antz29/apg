@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "write-project-with-sink-projection-closure",
+  "body": "Shortcut: write_project_with_sink takes the validated-projection-apply step as a caller closure (production passes durable::apply_write_with_pending with its projection routed through sink.apply_projection; a MemWriteSink test can inject its apply closure/double and PendingWrite). Upgrade by folding the base/universes/transient reads into WriteSink if a fully sink-internal write_project_with is needed.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.write.write_project_with_sink",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

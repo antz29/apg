@@ -1,0 +1,56 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "session-io-seam",
+  "body": "The session's injectable I/O seam: `SessionIo` carries every database, layout and git operation the session write path's arms and spec-lock gating perform, and an in-memory `FakeIo` drives that path with no filesystem, git or database I/O.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.cli-session-transport",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.cli-session-routing",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.session-durability",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.session.server",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.session.server.SessionIo",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.session.tests.int.FakeIo",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.session.server.SessionServer.run",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

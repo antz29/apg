@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "authored-identity-fake-matches-query-prefixes",
+  "body": "Limit: the pure session `query_rows` fake (`projected_authored_rows`) matches the authored-digest query prefixes (`MATCH (n:Feedback) RETURN ` and `MATCH (a:Feedback)-[:Reviews]->(b:Struct) `) literally; upgrade it if `seed_authored_identity_with`'s query shapes change or the fixture must answer another table or pair.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.tests.int.transient_feedback_mirror_preseed_keeps_the_branch_graph_fresh",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

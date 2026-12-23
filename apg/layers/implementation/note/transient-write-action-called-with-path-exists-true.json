@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "transient-write-action-called-with-path-exists-true",
+  "body": "Limit: dispatch calls `transient_write_action` with `path_exists = true` because `SessionIo` exposes no path-existence probe, so the helper's `NoOp` arm is unreachable from the session transient arm; likewise dispatch does not act on `transient_funnel_gate`'s missing-db refusal (the pinned FakeIo no-db transient test expects the write to proceed). Upgrade by adding a `SessionIo` path-existence probe and a plan task re-pinning the FakeIo no-db transient test when dispatch must apply the `NoOp` arm and the missing-db refusal.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.project.transient_write_action",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

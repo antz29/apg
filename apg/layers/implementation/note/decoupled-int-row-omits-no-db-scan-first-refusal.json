@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "decoupled-int-row-omits-no-db-scan-first-refusal",
+  "body": "Limit: the decoupled int row covers code-ref classification, record building and projection, not the db-absent scan-first refusal (`code_universes`' filesystem probe is e2e-only; the e2e arm `validated_multi_file_write_without_a_database_refuses_scan_first` in tests/layers_e2e.rs covers it). Upgrade when that probe gains a pure decision helper or that e2e arm is removed.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.tests.int.write_project_decoupled_from_db_records_an_unscanned_code_ref_unvalidated",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

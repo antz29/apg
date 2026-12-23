@@ -1,0 +1,37 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "session-io-fake-drives-the-session-write-path",
+  "body": "The session write path's arms and spec-lock gating reach every database, layout and git operation through the injectable `SessionIo` seam, and an in-memory `FakeIo` drives that path with no filesystem, git or database I/O.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.layer-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.session-durability",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-transport",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-routing",
+      "properties": {}
+    }
+  ]
+}

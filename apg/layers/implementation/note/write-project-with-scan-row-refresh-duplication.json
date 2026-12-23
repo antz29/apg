@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "write-project-with-scan-row-refresh-duplication",
+  "body": "Shortcut: write_project_with duplicates durable::commit_pending's post-commit Scan-row refresh (write_set_with through the sink, then git_state + db.refresh_scan_row) because src/session/durable.rs is outside task-12's edges. Upgrade by extracting a sink-aware commit_pending or refresh helper in durable.rs when a task touches durable.rs.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.write.write_project_with",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

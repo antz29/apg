@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "read-during-write-acceptance-seam-window",
-  "body": "The read-during-write acceptance observes the reader at the injected BeforeCommit and BeforeProject seams, which run on the writer's thread while its blocking lock and read-write handle are held; it cannot pause inside the projection's single transaction, so a half-applied projection is excluded by the commit-then-project ordering rather than sampled mid-apply. Upgrade to a mid-projection fault-injection point if the projection transaction ever needs direct observation.",
+  "body": "The read-during-write acceptance (`acceptance_model_c_read_during_write_observes_a_complete_committed_state` in tests/node_cmd_e2e.rs) asserts the post-durable `write_project` contract: after it returns, the `during` node file exists, exactly one commit landed, the refreshed `Scan` row names the post-write git state, and a live-session read observes the complete committed `during`+`prior` state. The pre-barrier window is pinned in src/session/tests.rs over FakeIo's gated `commit_pending`: the applied state is visible on the session handle (the Projection event) while the durable step is gated, and the committed state (the fake's disk) after release. The old BeforeCommit/BeforeProject seam observation is gone; upgrade to a mid-projection fault-injection point if the projection transaction ever needs direct observation.",
   "properties": {},
   "out": [
     {

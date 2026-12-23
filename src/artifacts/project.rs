@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::schema::Record;
 use crate::specs;
@@ -83,6 +83,37 @@ fn fire_projection_hook() -> anyhow::Result<()> {
     }
 }
 
+/// The pure union core of [`assembled_records`] over caller-supplied listed
+/// transient-file contents and the optional substitute `(path, records)`: a
+/// listed path equal to the substitute contributes its records in place of its
+/// supplied contents, every other listed entry contributes its contents, and a
+/// substitute path the listing does not name is appended after the loop. No
+/// filesystem, database, git or process I/O.
+pub fn assembled_records_union(
+    listed: &[(PathBuf, Vec<Record>)],
+    substitute: Option<(&Path, &[Record])>,
+) -> Vec<Record> {
+    let (sub_path, sub_records) = match substitute {
+        Some((p, r)) => (Some(p), r),
+        None => (None, &[][..]),
+    };
+
+    let mut records: Vec<Record> = Vec::new();
+    let mut listed_sub = false;
+    for (path, contents) in listed {
+        if sub_path == Some(path.as_path()) {
+            listed_sub = true;
+            records.extend_from_slice(sub_records);
+        } else {
+            records.extend_from_slice(contents);
+        }
+    }
+    if !listed_sub {
+        records.extend_from_slice(sub_records);
+    }
+    records
+}
+
 /// Assembles the record set a re-ingest merges: the project's transient
 /// state — the plan store, the plans-tier companion and the five feedback
 /// tier mirrors (SPEC §5) — as the **union** of the project's transient files
@@ -113,30 +144,19 @@ pub(crate) fn assembled_records(
     project: &str,
     substitute: Option<(&Path, &[Record])>,
 ) -> anyhow::Result<Vec<Record>> {
-    let (sub_path, sub_records) = match substitute {
-        Some((p, r)) => (Some(p), r),
-        None => (None, &[][..]),
-    };
-
-    let mut records: Vec<Record> = Vec::new();
-    let mut listed = false;
+    let sub_path = substitute.map(|(p, _)| p);
+    let mut listed: Vec<(PathBuf, Vec<Record>)> = Vec::new();
     for f in specs::project_transient_files(apg_root, project) {
-        let sub_is_f = sub_path == Some(f.as_path());
-        if sub_is_f {
-            listed = true;
-        }
-        if sub_is_f || f.exists() {
-            if sub_is_f {
-                records.extend_from_slice(sub_records);
-            } else {
-                records.extend(specs::read_jsonl(&f)?);
-            }
+        if sub_path == Some(f.as_path()) {
+            // The substitute replaces this entry's on-disk content; the union
+            // supplies its records in place, so the disk read is skipped.
+            listed.push((f, Vec::new()));
+        } else if f.exists() {
+            let contents = specs::read_jsonl(&f)?;
+            listed.push((f, contents));
         }
     }
-    if !listed {
-        records.extend_from_slice(sub_records);
-    }
-    Ok(records)
+    Ok(assembled_records_union(&listed, substitute))
 }
 
 /// The next free `feedback-<n>` / `note-<n>` number for a project, scanning
@@ -153,6 +173,29 @@ pub fn next_free(records: &[Record], kind: &str) -> u64 {
         .max()
         .map(|n| n + 1)
         .unwrap_or(1)
+}
+
+/// The pure code-universe split over caller-supplied `(fqn, status)` rows: a
+/// row whose status is `"planned"` lands in the planned set, every other status
+/// (including an absent or empty one) lands in the scanned set. No filesystem,
+/// database, git or process I/O.
+pub fn split_code_universes<I, T, S>(rows: I) -> (BTreeSet<String>, BTreeSet<String>)
+where
+    I: IntoIterator<Item = (T, S)>,
+    T: AsRef<str>,
+    S: AsRef<str>,
+{
+    let mut scanned = BTreeSet::new();
+    let mut planned = BTreeSet::new();
+    for (fqn, status) in rows {
+        let fqn = fqn.as_ref().to_string();
+        if status.as_ref() == "planned" {
+            planned.insert(fqn);
+        } else {
+            scanned.insert(fqn);
+        }
+    }
+    (scanned, planned)
 }
 
 /// The two code-reference universes every `implemented-by` consumer validates
@@ -188,8 +231,7 @@ pub fn code_universes(apg_root: &Path) -> anyhow::Result<(BTreeSet<String>, BTre
         caller: serde_json::Value::Null,
         durable: false,
     };
-    let mut scanned = BTreeSet::new();
-    let mut planned = BTreeSet::new();
+    let mut rows: Vec<(String, String)> = Vec::new();
     for response in crate::session::request(apg_root, &request)? {
         if response.status == "error" {
             anyhow::bail!(
@@ -209,15 +251,101 @@ pub fn code_universes(apg_root: &Path) -> anyhow::Result<(BTreeSet<String>, BTre
             let status = object
                 .get("status")
                 .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            if status == "planned" {
-                planned.insert(fqn);
-            } else {
-                scanned.insert(fqn);
-            }
+                .unwrap_or_default()
+                .to_string();
+            rows.push((fqn, status));
         }
     }
-    Ok((scanned, planned))
+    Ok(split_code_universes(rows))
+}
+
+/// The membership guard a transient-funnel write (the worktree session's
+/// `transient` arm) runs first: the shared `_invariants.jsonl` ledger selects
+/// the universal project-context guard, while any project mirror selects the
+/// named-project membership guard. Pure over the path and project name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransientFunnelGuard {
+    /// The universal project-context guard (`_invariants.jsonl` ledger).
+    ProjectContext,
+    /// The named-project membership guard (a project mirror).
+    ProjectMembership(String),
+}
+
+/// The outcome of the transient-funnel gate-ordering decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransientFunnelGate {
+    /// Refuse with this message; no JSONL write happens.
+    Refuse(String),
+    /// Every gate passed — the JSONL write may proceed.
+    Proceed,
+}
+
+/// The guard selection for a transient-funnel write: a path whose file name is
+/// `_invariants.jsonl` selects the universal project-context guard; any other
+/// path (a project mirror) selects the named-project membership guard.
+pub fn transient_funnel_guard(path: &Path, project: &str) -> TransientFunnelGuard {
+    if path.file_name().is_some_and(|n| n == "_invariants.jsonl") {
+        TransientFunnelGuard::ProjectContext
+    } else {
+        TransientFunnelGuard::ProjectMembership(project.to_string())
+    }
+}
+
+/// The pure transient-funnel gate-ordering decision over caller-supplied
+/// inputs: a guard refusal comes first (it precedes the database and staleness
+/// checks), then a missing `<apg_root>/.trans/db.lbug` refuses naming `db.lbug`
+/// and the `apg scan` first remedy, then a stale snapshot refuses with the
+/// caller's staleness message (`graph is stale … run 'apg scan' before
+/// mutating`); a fresh snapshot proceeds. No filesystem, database, git or
+/// process I/O — the guard's own outcome and the snapshot's refusal message
+/// are caller-supplied.
+pub fn transient_funnel_gate(
+    apg_root: &Path,
+    guard_refusal: Option<String>,
+    db_present: bool,
+    snapshot_refusal: Option<String>,
+) -> TransientFunnelGate {
+    if let Some(message) = guard_refusal {
+        return TransientFunnelGate::Refuse(message);
+    }
+    if !db_present {
+        return TransientFunnelGate::Refuse(format!(
+            "{} does not exist — run `apg scan` first",
+            apg_root.join(specs::TRANS).join("db.lbug").display()
+        ));
+    }
+    if let Some(message) = snapshot_refusal {
+        return TransientFunnelGate::Refuse(message);
+    }
+    TransientFunnelGate::Proceed
+}
+
+/// The action a transient-funnel write performs for its record set against a
+/// path: an empty record set removes an existing file and is a no-op on an
+/// absent path (creating no parent directory), while a non-empty record set is
+/// written atomically (a temp sibling renamed over the path). Pure over the
+/// record set and the path's existence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransientWriteAction {
+    /// Empty set, existing path: remove the file.
+    Remove,
+    /// Empty set, absent path: no-op, creating no parent directory.
+    NoOp,
+    /// Non-empty set: atomic temp+rename write.
+    AtomicWrite,
+}
+
+/// The transient write-action decision over caller-supplied inputs: an empty
+/// record set removes an existing file (an absent path is a no-op that creates
+/// no parent directory); a non-empty set is an atomic temp+rename write.
+pub fn transient_write_action(records: &[Record], path_exists: bool) -> TransientWriteAction {
+    if !records.is_empty() {
+        TransientWriteAction::AtomicWrite
+    } else if path_exists {
+        TransientWriteAction::Remove
+    } else {
+        TransientWriteAction::NoOp
+    }
 }
 
 /// Re-ingests the durable layers delta into the live DB after a node/edge

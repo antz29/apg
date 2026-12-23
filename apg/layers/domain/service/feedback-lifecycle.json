@@ -119,6 +119,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.read-only-verdicts-read-through-the-session",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.review-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-tests-need-no-branch-database",
+      "properties": {}
     }
   ],
   "in": [

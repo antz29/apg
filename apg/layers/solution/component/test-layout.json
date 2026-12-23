@@ -64,6 +64,51 @@
       "kind": "implemented-by",
       "target": "tests/stamp_cmd_e2e.rs",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/node_cmd/tests.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/layers/tests.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/session/tests.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "tests/node_cmd_e2e.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/artifacts/tests.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "tests/review_cmd_e2e.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "tests/layers_e2e.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "tests/artifacts_e2e.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/review_cmd/tests.rs",
+      "properties": {}
     }
   ],
   "in": [

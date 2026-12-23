@@ -61,6 +61,32 @@ fn feedback_target_phase<'a>(target: &'a str, project: &str) -> Option<&'a str> 
     (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(phase)
 }
 
+/// The latched plan phase a feedback target concerns: the phase FQN when the
+/// target is a plan phase or one of its tasks and `plan` holds that phase with
+/// its stored completion latch set (`completion: Some(true)`) — the
+/// `domain.constraint.plan-complete-phase-is-immutable` predicate. Pure over
+/// the target, project and plan records; `None` for a non-plan-family target
+/// or an unlatched phase.
+pub(crate) fn latched_phase_of_target<'a>(
+    target: &'a str,
+    project: &str,
+    plan: &[Record],
+) -> Option<&'a str> {
+    let phase_fqn = feedback_target_phase(target, project)?;
+    plan.iter()
+        .any(|r| {
+            matches!(
+                r,
+                Record::PlanPhase {
+                    fqn,
+                    completion: Some(true),
+                    ..
+                } if fqn.as_str() == phase_fqn
+            )
+        })
+        .then_some(phase_fqn)
+}
+
 /// Refuse attaching a Feedback item to a latched phase or to one of its tasks:
 /// a phase carrying its stored completion latch is complete (terminal)
 /// (`domain.constraint.plan-complete-phase-is-immutable`), so no new review item
@@ -71,20 +97,11 @@ fn refuse_latched_feedback_target(
     project: &str,
     target: &str,
 ) -> anyhow::Result<()> {
-    let Some(phase_fqn) = feedback_target_phase(target, project) else {
+    if feedback_target_phase(target, project).is_none() {
         return Ok(());
-    };
+    }
     let records = crate::plan_cmd::envelope::load_plan(apg_root, project)?;
-    if records.iter().any(|r| {
-        matches!(
-            r,
-            Record::PlanPhase {
-                fqn,
-                completion: Some(true),
-                ..
-            } if fqn.as_str() == phase_fqn
-        )
-    }) {
+    if let Some(phase_fqn) = latched_phase_of_target(target, project, &records) {
         anyhow::bail!(
             "review add on `{target}` — `{phase_fqn}` is complete (terminal): its stored completion latch is set, so no Feedback may be attached to it or its tasks"
         );
@@ -92,15 +109,79 @@ fn refuse_latched_feedback_target(
     Ok(())
 }
 
+/// The reject-on-latched-phase refusal: an `open` (reject) transition — which
+/// reopens the item — is refused when the reviewed target is a plan phase
+/// carrying its stored completion latch or one of its tasks, while a resolve
+/// (which clears the item) and an action (which never clears one) stay
+/// allowed. Pure over the status, target and plan records.
+pub(crate) fn reject_on_latched_phase_refusal(
+    fqn: &str,
+    target: &str,
+    project: &str,
+    status: &str,
+    plan: &[Record],
+) -> anyhow::Result<()> {
+    if status != "open" {
+        return Ok(());
+    }
+    let Some(phase_fqn) = latched_phase_of_target(target, project, plan) else {
+        return Ok(());
+    };
+    anyhow::bail!(
+        "review reject `{fqn}` on `{target}` — `{phase_fqn}` is complete (terminal): its stored completion latch is set, so its Feedback may no longer be reopened"
+    );
+}
+
+/// Whether a status transition reads the plan store for the resolve latch:
+/// only a `resolved` transition on a plan-family target does. Pure over the
+/// status, target and project — the caller loads the store only when true.
+pub(crate) fn resolve_reads_plan_store(status: &str, target: &str, project: &str) -> bool {
+    status == "resolved" && feedback_tier(target, project) == Layer::Plans
+}
+
+/// The resolve-latch decision: a resolve on a plan-family target latches a
+/// phase when the plan store holds at least one phase (a phase-less store has
+/// no phase to latch). Pure over the caller-supplied plan records.
+pub(crate) fn resolve_latches_phase(
+    status: &str,
+    target: &str,
+    project: &str,
+    plan_store: &[Record],
+) -> bool {
+    resolve_reads_plan_store(status, target, project) && plan_store_has_phases(plan_store)
+}
+
+/// Whether the post-write resolve latch persists the plan store: the pre-write
+/// resolve-latch decision fired and the folded status is `resolved`. Pure.
+pub(crate) fn resolve_latch_applies(latches: bool, derived: &str) -> bool {
+    latches && derived == "resolved"
+}
+
+/// The absent-target refusal message: `target` named beside the searched
+/// project context (checkout root and branch), so it reads distinctly from the
+/// project-context refusal, which fires earlier at the CLI. Pure over the
+/// context values.
+pub(crate) fn absent_target_refusal(
+    target: &str,
+    checkout_root: &Path,
+    branch: Option<&str>,
+) -> anyhow::Error {
+    anyhow::anyhow!(
+        "review target `{target}` does not exist in the graph searched at project root {} on branch `{}`",
+        checkout_root.display(),
+        branch.unwrap_or("<detached>")
+    )
+}
+
 /// The refusal for a target that resolves to no graph node and no live plan:
 /// name the searched project context beside the target, so it reads distinctly
 /// from the project-context refusal, which fires earlier at the CLI.
 fn absent_review_target(apg_root: &Path, target: &str) -> anyhow::Result<anyhow::Error> {
     let identity = crate::git::repo_identity(apg_root)?;
-    Ok(anyhow::anyhow!(
-        "review target `{target}` does not exist in the graph searched at project root {} on branch `{}`",
-        identity.checkout_root.display(),
-        identity.branch.as_deref().unwrap_or("<detached>")
+    Ok(absent_target_refusal(
+        target,
+        &identity.checkout_root,
+        identity.branch.as_deref(),
     ))
 }
 
@@ -110,31 +191,107 @@ fn require_apg_root() -> anyhow::Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("no apg/ directory found from {}", start.display()))
 }
 
+/// The five `apg review` verbs, resolved purely from the argument slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewVerb {
+    Add,
+    Action,
+    Resolve,
+    Reject,
+    List,
+}
+
+impl ReviewVerb {
+    /// Whether the verb is a mutation that runs the dispatch-level
+    /// project-context guard before any target or feedback-store resolution;
+    /// the read `list` stays unguarded on main.
+    pub(crate) fn requires_project_context(self) -> bool {
+        !matches!(self, ReviewVerb::List)
+    }
+
+    /// The `(status, disposition)` pair a status verb hands to
+    /// [`review_set`]/[`set_feedback`]: `action` → `actioned` with its claim
+    /// disposition (`fixed`/`wont-fix`), `resolve` → `resolved` with no
+    /// disposition, `reject` → `open` with `rejected`; `None` for the
+    /// non-status verbs (`add`/`list`). Pure routing decision.
+    pub(crate) fn lifecycle_transition(
+        self,
+        action_disposition: Option<&'static str>,
+    ) -> Option<(&'static str, Option<&'static str>)> {
+        match self {
+            ReviewVerb::Action => action_disposition.map(|d| ("actioned", Some(d))),
+            ReviewVerb::Resolve => Some(("resolved", None)),
+            ReviewVerb::Reject => Some(("open", Some("rejected"))),
+            _ => None,
+        }
+    }
+
+    /// The `(status, disposition)` pair `resolve`/`reject` hand to
+    /// [`review_set`] (`resolved` with no disposition; `open` with
+    /// `rejected`); `None` for the other verbs. Pure routing decision.
+    pub(crate) fn set_transition(self) -> Option<(&'static str, Option<&'static str>)> {
+        match self {
+            ReviewVerb::Resolve | ReviewVerb::Reject => self.lifecycle_transition(None),
+            _ => None,
+        }
+    }
+}
+
+/// The disposition a coordinator's `review action` claim selects: `--fix` →
+/// `fixed`, `--wont-fix` → `wont-fix`; neither flag refuses. Pure over the
+/// two flag-presence booleans.
+pub(crate) fn action_disposition(fix: bool, wont_fix: bool) -> anyhow::Result<&'static str> {
+    if fix {
+        Ok("fixed")
+    } else if wont_fix {
+        Ok("wont-fix")
+    } else {
+        anyhow::bail!("action requires --fix or --wont-fix")
+    }
+}
+
+/// The pure `apg review` dispatch decision over the argument slice: an empty
+/// slice refuses with the usage naming the five verbs (`add|action|resolve|
+/// reject|list`), an unknown first token refuses naming the verb, and each
+/// known verb resolves to its [`ReviewVerb`].
+pub(crate) fn review_dispatch(args: &[String]) -> anyhow::Result<ReviewVerb> {
+    let Some(sub) = args.first().map(|s| s.as_str()) else {
+        anyhow::bail!("usage: apg review <add|action|resolve|reject|list> … [--durable]");
+    };
+    match sub {
+        "add" => Ok(ReviewVerb::Add),
+        "action" => Ok(ReviewVerb::Action),
+        "resolve" => Ok(ReviewVerb::Resolve),
+        "reject" => Ok(ReviewVerb::Reject),
+        "list" => Ok(ReviewVerb::List),
+        other => anyhow::bail!("unknown apg review subcommand: {other}"),
+    }
+}
+
 /// `apg review <add|action|resolve|reject|list> … [--durable]` — every verb in
 /// the review family accepts `--durable` (boolean, default false). This
 /// dispatcher hands `&args[1..]` unchanged to each subcommand wrapper, and the
 /// wrapper parses `--durable` itself.
 pub fn cmd_review(args: &[String]) -> anyhow::Result<()> {
-    let Some(sub) = args.first().map(|s| s.as_str()) else {
-        anyhow::bail!("usage: apg review <add|action|resolve|reject|list> … [--durable]");
-    };
-    match sub {
-        // A read is never a mutation place: `list` stays legal on main.
-        "list" => review_list(&args[1..]),
-        // Every mutating verb is a project-context act (R3). The guard runs
-        // BEFORE any subcommand argument, target or feedback-store resolution,
-        // so an absent context refuses as such — never as an absent target.
-        "add" | "action" | "resolve" | "reject" => {
-            let apg_root = require_apg_root()?;
-            crate::git::require_project_context(&apg_root)?;
-            match sub {
-                "add" => review_add(&args[1..]),
-                "action" => review_action(&args[1..]),
-                "resolve" => review_set(&args[1..], "resolved", None),
-                _ => review_set(&args[1..], "open", Some("rejected".to_string())),
-            }
+    let verb = review_dispatch(args)?;
+    // Every mutating verb is a project-context act (R3). The guard runs
+    // BEFORE any subcommand argument, target or feedback-store resolution,
+    // so an absent context refuses as such — never as an absent target. A
+    // read is never a mutation place: `list` stays legal on main.
+    if verb.requires_project_context() {
+        let apg_root = require_apg_root()?;
+        crate::git::require_project_context(&apg_root)?;
+    }
+    match verb {
+        ReviewVerb::List => review_list(&args[1..]),
+        ReviewVerb::Add => review_add(&args[1..]),
+        ReviewVerb::Action => review_action(&args[1..]),
+        ReviewVerb::Resolve | ReviewVerb::Reject => {
+            let (status, disposition) = verb
+                .set_transition()
+                .expect("resolve/reject carry a set transition");
+            review_set(&args[1..], status, disposition.map(str::to_string))
         }
-        other => anyhow::bail!("unknown apg review subcommand: {other}"),
     }
 }
 
@@ -204,19 +361,19 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
     // lookup and its existence proved through the named project's plan store.
     //
     // The target's node label is read over the worktree's live session (a
-    // `query` request; no database handle is opened here).
-    let (project, tier) = if let Some(plan_project) = bare_plan_project(target) {
+    // `query` request; no database handle is opened here). The pure
+    // `classify_filable_target` decision turns the labels and FQN shape into
+    // the target's filable class, project and tier.
+    let labels: BTreeSet<String> = if let Some(plan_project) = bare_plan_project(target) {
         // `load_plan` resolves the named project and requires a `PlanPhase`, so
         // a ghost project's (or a phase-less store's) bare target still refuses
-        // as absent.
+        // as absent. The bare plan has no graph node, so no label lookup runs.
         if crate::plan_cmd::envelope::load_plan(apg_root, plan_project).is_err() {
             return Err(absent_review_target(apg_root, target)?);
         }
-        let proj = plan_project.to_string();
-        let tier = feedback_tier(target, &proj);
-        (proj, tier)
+        BTreeSet::new()
     } else {
-        // Resolve the target's node label over the worktree's live session,
+        // Resolve the target's node labels over the worktree's live session,
         // keeping the old `node_label` verdict: the first label in schema order
         // that holds the FQN.
         let fqn = artifacts::db::lit(target);
@@ -245,44 +402,16 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
                 }
             }
         }
-        let label = crate::load::node_labels()
-            .iter()
-            .copied()
-            .find(|l| labels.contains(*l));
-        match label {
-            Some(l) if crate::load::is_code_label(l) => {
-                let proj = p
-                    .get("project")
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "target `{target}` is a code node — pass --project <p> for code-target reviews"
-                        )
-                    })?;
-                (proj, Layer::Implementation)
-            }
-            Some(_) => {
-                // Plan-family FQNs (`<project>/plan…` — plan, phase, task,
-                // plan note) carry the project as their first segment;
-                // durable layer nodes carry none and need `--project`.
-                let proj = if target.contains('/') {
-                    project_of(target).ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "target `{target}` is a spec/plan node without a project prefix"
-                        )
-                    })?
-                } else {
-                    p.get("project").ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "target `{target}` is a durable layer node without a project prefix — pass --project <p> for durable-node reviews"
-                        )
-                    })?
-                };
-                let tier = feedback_tier(target, &proj);
-                (proj, tier)
-            }
-            None => return Err(absent_review_target(apg_root, target)?),
-        }
+        labels
     };
+    let (project, tier) =
+        match classify_filable_target(target, &labels, p.get("project").as_deref())? {
+            FilableTarget::Absent => return Err(absent_review_target(apg_root, target)?),
+            FilableTarget::Code { project, tier }
+            | FilableTarget::DurableLayer { project, tier }
+            | FilableTarget::PlanFamily { project, tier }
+            | FilableTarget::Agent { project, tier } => (project, tier),
+        };
 
     // A phase carrying its stored completion latch is terminal
     // (`domain.constraint.plan-complete-phase-is-immutable`): no review item may
@@ -367,10 +496,7 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
         )?
     };
 
-    let fqn = format!(
-        "{project}/feedback-{}",
-        feedback_number(apg_root, &project)?
-    );
+    let fqn = next_feedback_fqn(&project, &transient_feedback_records(apg_root, &project)?);
     let rec = Record::Feedback {
         fqn: fqn.clone(),
         body,
@@ -393,18 +519,100 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
     // sha the item was filed against; the transient mirror above stays the
     // query surface.
     let store = StampStore::create(apg_root)?;
-    record_event(
-        &store,
-        &StampEvent::FeedbackOpened {
-            sha,
-            feedback: fqn.clone(),
-        },
-    )?;
+    record_event(&store, &feedback_opened_event(&sha, &fqn))?;
     println!(
         "Attached {fqn} (open) → {target} (mirror: {})",
         file.display()
     );
     Ok(())
+}
+
+/// The pure filable-target classification of one review target: its filable
+/// class together with the project whose review state it files into and the
+/// transient tier mirror it routes to, or an absent target (no graph label and
+/// no implicit bare-plan shape — the caller raises the searched-context
+/// refusal). Decided from the target's graph labels and FQN shape alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FilableTarget {
+    Code { project: String, tier: Layer },
+    DurableLayer { project: String, tier: Layer },
+    PlanFamily { project: String, tier: Layer },
+    Agent { project: String, tier: Layer },
+    Absent,
+}
+
+/// Decide a review target's filable class, project and tier from its graph
+/// labels and FQN shape alone — no filesystem, database or git I/O.
+///
+/// `labels` are the graph labels holding the target's FQN; `project` is the
+/// explicit `--project` value. A bare `<project>/plan` target has no graph node
+/// (the plan is implicit) and is recognised first from its shape as
+/// plan-family. Otherwise the first matching label in schema order decides:
+/// - a code label (Module/Struct/Function/File/UnresolvedTarget) needs
+///   `--project` and routes to the Implementation mirror;
+/// - a non-code target whose FQN carries a `/` is plan-family and derives its
+///   project from the FQN's first segment;
+/// - a non-code target without a `/` is an Agent definition (`agent.<stem>`)
+///   or a durable layer node, needs `--project` and routes by
+///   [`feedback_tier`].
+pub(crate) fn classify_filable_target(
+    target: &str,
+    labels: &BTreeSet<String>,
+    project: Option<&str>,
+) -> anyhow::Result<FilableTarget> {
+    if let Some(plan_project) = bare_plan_project(target) {
+        return Ok(FilableTarget::PlanFamily {
+            project: plan_project.to_string(),
+            tier: feedback_tier(target, plan_project),
+        });
+    }
+    let label = crate::load::node_labels()
+        .iter()
+        .copied()
+        .find(|l| labels.contains(*l));
+    let Some(label) = label else {
+        return Ok(FilableTarget::Absent);
+    };
+    if crate::load::is_code_label(label) {
+        let proj = project.ok_or_else(|| {
+            anyhow::anyhow!(
+                "target `{target}` is a code node — pass --project <p> for code-target reviews"
+            )
+        })?;
+        return Ok(FilableTarget::Code {
+            project: proj.to_string(),
+            tier: Layer::Implementation,
+        });
+    }
+    if target.contains('/') {
+        let proj = project_of(target).ok_or_else(|| {
+            anyhow::anyhow!("target `{target}` is a spec/plan node without a project prefix")
+        })?;
+        let tier = feedback_tier(target, &proj);
+        return Ok(FilableTarget::PlanFamily {
+            project: proj,
+            tier,
+        });
+    }
+    let proj = project
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "target `{target}` is a durable layer node without a project prefix — pass --project <p> for durable-node reviews"
+            )
+        })?
+        .to_string();
+    let tier = feedback_tier(target, &proj);
+    if label == "Agent" || target.starts_with("agent.") {
+        Ok(FilableTarget::Agent {
+            project: proj,
+            tier,
+        })
+    } else {
+        Ok(FilableTarget::DurableLayer {
+            project: proj,
+            tier,
+        })
+    }
 }
 
 /// The tier a feedback target routes to (SPEC §5), for the four review-filable
@@ -417,7 +625,7 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
 /// code nodes, `Feedback` nodes and `UnresolvedTarget`s are not review-filable
 /// and are refused by `feedback_target_sha` before routing, naming the class
 /// and reason.
-fn feedback_tier(target: &str, project: &str) -> Layer {
+pub(crate) fn feedback_tier(target: &str, project: &str) -> Layer {
     if target.starts_with(&format!("{project}/plan")) {
         return Layer::Plans;
     }
@@ -469,24 +677,83 @@ fn write_transient_feedback(
     Ok(file)
 }
 
-/// The next free `feedback-<n>` across the project's six transient files —
-/// the plan store plus the five tier mirrors. Feedback FQNs share one
-/// `<project>/feedback-<n>` namespace regardless of which mirror a review
-/// routes to; numbering per-file would give two reviews the same FQN and the
-/// re-ingest would collapse them into one Feedback node with both edges.
-/// The namespace starts at `feedback-1` even when no transient file exists
-/// yet (a plan-less project reviewing a durable/code node): the counter is
-/// seeded at 1, matching `artifacts::next_free`, which returns 1 for an
-/// empty record set.
-fn feedback_number(apg_root: &Path, project: &str) -> anyhow::Result<u64> {
-    let mut n: u64 = 1;
+/// The transient records of the named project across its six transient files —
+/// the plan store plus the five tier mirrors — in file order.
+fn transient_feedback_records(apg_root: &Path, project: &str) -> anyhow::Result<Vec<Record>> {
+    let mut records = Vec::new();
     for file in specs::project_transient_files(apg_root, project) {
         if file.exists() {
-            let records = specs::read_jsonl(&file)?;
-            n = n.max(artifacts::next_free(&records, "feedback"));
+            records.extend(specs::read_jsonl(&file)?);
         }
     }
-    Ok(n)
+    Ok(records)
+}
+
+/// The next free `feedback-<n>` across the project's transient records as the
+/// new item's `<project>/feedback-<n>` FQN. Feedback FQNs share one namespace
+/// regardless of which mirror a review routes to; numbering per-file would give
+/// two reviews the same FQN and the re-ingest would collapse them into one
+/// Feedback node with both edges. The namespace starts at `feedback-1` even
+/// when no transient record exists yet, matching `artifacts::next_free`, which
+/// returns 1 for an empty record set. Pure over the records.
+pub(crate) fn next_feedback_fqn(project: &str, records: &[Record]) -> String {
+    format!(
+        "{project}/feedback-{}",
+        artifacts::next_free(records, "feedback")
+    )
+}
+
+/// The `feedback-opened` event for a newly attached item, naming the target's
+/// current content sha and the new `<project>/feedback-<n>` FQN. Pure.
+pub(crate) fn feedback_opened_event(sha: &str, feedback: &str) -> StampEvent {
+    StampEvent::FeedbackOpened {
+        sha: sha.to_string(),
+        feedback: feedback.to_string(),
+    }
+}
+
+/// The transition event for a status verb: `actioned` → `FeedbackActioned`,
+/// `resolved` → `FeedbackResolved`, `open` (reject) → `FeedbackRejected`,
+/// each naming the current target `sha` and the item's `feedback` FQN; any
+/// other status refuses. Pure.
+pub(crate) fn feedback_transition_event(
+    status: &str,
+    sha: &str,
+    feedback: &str,
+) -> anyhow::Result<StampEvent> {
+    Ok(match status {
+        "actioned" => StampEvent::FeedbackActioned {
+            sha: sha.to_string(),
+            feedback: feedback.to_string(),
+        },
+        "resolved" => StampEvent::FeedbackResolved {
+            sha: sha.to_string(),
+            feedback: feedback.to_string(),
+        },
+        "open" => StampEvent::FeedbackRejected {
+            sha: sha.to_string(),
+            feedback: feedback.to_string(),
+        },
+        other => anyhow::bail!("unknown feedback status `{other}`"),
+    })
+}
+
+/// The feedback status folded from the appended event stream for `fqn`, naming
+/// the requested status only when the item has no `feedback-opened` event (a
+/// mirror seeded outside the event path). Pure over the events.
+pub(crate) fn folded_feedback_status(
+    events: &[(u64, StampEvent)],
+    fqn: &str,
+    requested: &str,
+) -> String {
+    fold_events(events, &[fqn.to_string()])
+        .feedback
+        .get(fqn)
+        .map(|(s, _)| s.clone())
+        // An item with no `feedback-opened` event has no folded status — a
+        // mirror seeded outside the event path — so the requested status is
+        // the only authority there.
+        .unwrap_or_else(|| requested.to_string())
 }
 
 /// `apg review action <feedback-fqn> --fix|--wont-fix [--note …] [--durable]`
@@ -502,21 +769,18 @@ fn review_action(args: &[String]) -> anyhow::Result<()> {
             "usage: apg review action <feedback-fqn> --fix|--wont-fix [--note …] [--durable]"
         );
     };
-    let disposition = if p.has("fix") {
-        "fixed"
-    } else if p.has("wont-fix") {
-        "wont-fix"
-    } else {
-        anyhow::bail!("action requires --fix or --wont-fix");
-    };
+    let disposition = action_disposition(p.has("fix"), p.has("wont-fix"))?;
     let durable = match p.get("durable") {
         Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
         None => p.has("durable"),
     };
+    let (status, disposition) = ReviewVerb::Action
+        .lifecycle_transition(Some(disposition))
+        .expect("action carries a set transition");
     set_feedback(
         fqn,
-        "actioned",
-        Some(disposition.to_string()),
+        status,
+        disposition.map(str::to_string),
         p.get("note"),
         durable,
     )
@@ -665,24 +929,9 @@ pub fn set_feedback_at_with_durable(
     // items are frozen: a reject — which reopens the item — is refused, while a
     // resolve (which clears the item) and an action (which never clears a
     // blocking one) stay allowed.
-    if status == "open"
-        && let Some(phase_fqn) = feedback_target_phase(&target, project)
-    {
+    if status == "open" && feedback_target_phase(&target, project).is_some() {
         let plan = crate::plan_cmd::envelope::load_plan(apg_root, project)?;
-        if plan.iter().any(|r| {
-            matches!(
-                r,
-                Record::PlanPhase {
-                    fqn,
-                    completion: Some(true),
-                    ..
-                } if fqn.as_str() == phase_fqn
-            )
-        }) {
-            anyhow::bail!(
-                "review reject `{fqn}` on `{target}` — `{phase_fqn}` is complete (terminal): its stored completion latch is set, so its Feedback may no longer be reopened"
-            );
-        }
+        reject_on_latched_phase_refusal(fqn, &target, project, status, &plan)?;
     }
 
     // The event names the target's *current* content identity, resolved through
@@ -765,44 +1014,24 @@ pub fn set_feedback_at_with_durable(
     // is persisted, so a refusal can never follow the event append: a
     // plan-family target whose store holds no phase has no phase to latch and
     // persists nothing.
-    let latches = status == "resolved"
-        && feedback_tier(&target, project) == Layer::Plans
-        && crate::plan_cmd::store::load_store(apg_root, project)?
-            .iter()
-            .any(|record| matches!(record, Record::PlanPhase { .. }));
+    let latches = if resolve_reads_plan_store(status, &target, project) {
+        let plan_store = crate::plan_cmd::store::load_store(apg_root, project)?;
+        resolve_latches_phase(status, &target, project, &plan_store)
+    } else {
+        false
+    };
 
     // Append the transition through the one typed append entry point, then read
     // the item's status back out of the log: the requested verb is only the
     // event's input, the fold is the state. The store handle is scoped to this
     // block so it drops before the mirror write and the latched plan write-through
     // below, which may reach the same stamp log.
-    let event = match status {
-        "actioned" => StampEvent::FeedbackActioned {
-            sha,
-            feedback: fqn.to_string(),
-        },
-        "resolved" => StampEvent::FeedbackResolved {
-            sha,
-            feedback: fqn.to_string(),
-        },
-        "open" => StampEvent::FeedbackRejected {
-            sha,
-            feedback: fqn.to_string(),
-        },
-        other => anyhow::bail!("unknown feedback status `{other}`"),
-    };
+    let event = feedback_transition_event(status, &sha, fqn)?;
     let derived = {
         let store = StampStore::create(apg_root)?;
         record_event(&store, &event)?;
         let events: Vec<(u64, StampEvent)> = store.events()?;
-        fold_events(&events, &[fqn.to_string()])
-            .feedback
-            .get(fqn)
-            .map(|(s, _)| s.clone())
-            // An item with no `feedback-opened` event has no folded status — a
-            // mirror seeded outside the event path — so the requested status is
-            // the only authority there.
-            .unwrap_or_else(|| status.to_string())
+        folded_feedback_status(&events, fqn, status)
     };
 
     let mut found = false;
@@ -834,7 +1063,7 @@ pub fn set_feedback_at_with_durable(
     // through the store's one write. Gated on the pre-write read above, so a
     // plan-family target with no phase — and any other target — never touches
     // the plan store.
-    if latches && derived == "resolved" {
+    if resolve_latch_applies(latches, &derived) {
         let plan = crate::plan_cmd::envelope::load_plan(apg_root, project)?;
         crate::plan_cmd::envelope::write_through(apg_root, project, &plan)?;
     }
@@ -885,6 +1114,94 @@ pub fn prune_feedback_for_departed_targets(
         .cloned()
         .collect();
     (kept, doomed.len())
+}
+
+/// One rendered `review list` row: a `Feedback` record's fqn, status and
+/// disposition beside its reviewed target (the `Reviews` edge's destination;
+/// `None` when the record set carries no edge from the item).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReviewListRow {
+    pub fqn: String,
+    pub status: String,
+    pub disposition: String,
+    pub target: Option<String>,
+}
+
+/// Selects the `review list` rows from a transient record set: every
+/// `Feedback` record paired with its `Reviews` edge's target, filtered to
+/// `target_filter` when one is named (an item with no `Reviews` edge never
+/// matches a named target). Pure over the records.
+pub(crate) fn review_list_rows(
+    records: &[Record],
+    target_filter: Option<&str>,
+) -> Vec<ReviewListRow> {
+    records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Feedback {
+                fqn,
+                status,
+                disposition,
+                ..
+            } => {
+                let target = records.iter().find_map(|e| match e {
+                    Record::Reviews { from, to } if from == fqn => Some(to.as_str()),
+                    _ => None,
+                });
+                if target_filter.is_some_and(|t| Some(t) != target) {
+                    return None;
+                }
+                Some(ReviewListRow {
+                    fqn: fqn.clone(),
+                    status: status.clone(),
+                    disposition: disposition.clone(),
+                    target: target.map(str::to_string),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the plan store record set proves the implicit `<project>/plan`
+/// exists: it carries at least one `PlanPhase`. Pure over the records.
+pub(crate) fn plan_store_has_phases(records: &[Record]) -> bool {
+    records
+        .iter()
+        .any(|r| matches!(r, Record::PlanPhase { .. }))
+}
+
+/// The unique reviewed targets a `review list` read must resolve through the
+/// graph: every row target except the bare `<project>/plan` while the plan
+/// store proves it (the plan has no graph node). Pure over the rows.
+pub(crate) fn review_list_targets_to_resolve<'a>(
+    rows: &'a [ReviewListRow],
+    bare_plan: &str,
+    plan_store_has_phases: bool,
+) -> BTreeSet<&'a str> {
+    rows.iter()
+        .filter_map(|row| row.target.as_deref())
+        .filter(|target| !(*target == bare_plan && plan_store_has_phases))
+        .collect()
+}
+
+/// The reviewed-target cell of a `review list` row: `(no target)` for a
+/// Feedback carrying no `Reviews` edge; the bare `<project>/plan` target as
+/// itself while the plan store carries a phase (the plan has no graph node); a
+/// target in `present`; and `<target> (removed target)` for any other target
+/// the graph no longer holds. Pure over the decision inputs.
+pub(crate) fn review_target_display(
+    target: Option<&str>,
+    bare_plan: &str,
+    plan_store_has_phases: bool,
+    present: &BTreeSet<String>,
+) -> String {
+    match target {
+        None => "(no target)".to_string(),
+        Some(target) if target == bare_plan && plan_store_has_phases => target.to_string(),
+        Some(target) if present.contains(target) => target.to_string(),
+        Some(target) => format!("{target} (removed target)"),
+    }
 }
 
 /// `apg review list [<target-fqn>]` — list every Feedback in the current
@@ -1010,42 +1327,16 @@ fn review_list(args: &[String]) -> anyhow::Result<()> {
     // with no `Reviews` edge is still reported as `(no target)`, and an
     // item whose target the projection cannot resolve is `(removed
     // target)` — so the four-column CSV shape is preserved.
-    let rows: Vec<(&str, &str, &str, Option<&str>)> = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::Feedback {
-                fqn,
-                status,
-                disposition,
-                ..
-            } => {
-                let target = records.iter().find_map(|e| match e {
-                    Record::Reviews { from, to } if from == fqn => Some(to.as_str()),
-                    _ => None,
-                });
-                if filter.is_some_and(|t| Some(t.as_str()) != target) {
-                    return None;
-                }
-                Some((fqn.as_str(), status.as_str(), disposition.as_str(), target))
-            }
-            _ => None,
-        })
-        .collect();
+    let rows = review_list_rows(&records, filter.map(String::as_str));
     // The bare `<project>/plan` target no longer has a `Plan` node in the DB
     // projection, but the plan store's own phase records prove the plan exists.
     let bare_plan = format!("{project}/plan");
-    let plan_store_has_phases = records
-        .iter()
-        .any(|r| matches!(r, Record::PlanPhase { .. }));
+    let has_plan_phases = plan_store_has_phases(&records);
     // `review list` is a verdict read; the session-backed existence query keeps
     // a concurrent `apg query`/`plan verify` read unblocked. Resolve every
     // reported target in one label-scoped union query, one round trip, rather
     // than one request per Feedback row.
-    let to_resolve: BTreeSet<&str> = rows
-        .iter()
-        .filter_map(|(_, _, _, target)| *target)
-        .filter(|target| !(*target == bare_plan.as_str() && plan_store_has_phases))
-        .collect();
+    let to_resolve = review_list_targets_to_resolve(&rows, &bare_plan, has_plan_phases);
     let mut present: BTreeSet<String> = BTreeSet::new();
     if !to_resolve.is_empty() {
         let list = to_resolve
@@ -1082,16 +1373,10 @@ fn review_list(args: &[String]) -> anyhow::Result<()> {
         }
     }
     println!("f.fqn,f.status,f.disposition,n.fqn");
-    for (fqn, status, disposition, target) in rows {
-        let shown = match target {
-            None => "(no target)".to_string(),
-            Some(target) if target == bare_plan.as_str() && plan_store_has_phases => {
-                target.to_string()
-            }
-            Some(target) if present.contains(target) => target.to_string(),
-            Some(target) => format!("{target} (removed target)"),
-        };
-        println!("{fqn},{status},{disposition},{shown}");
+    for row in rows {
+        let shown =
+            review_target_display(row.target.as_deref(), &bare_plan, has_plan_phases, &present);
+        println!("{},{},{},{}", row.fqn, row.status, row.disposition, shown);
     }
     Ok(())
 }

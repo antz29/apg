@@ -1,0 +1,123 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "layer-write-decisions-are-pure",
+  "body": "The layers write path, session server and the layers, node-command, artifacts and review write commands run over injectable seams so their decision tables are pure unit and int tests and the end-to-end binaries keep only real-I/O arms.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.write-sink-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.mutation-hook-attaches-to-the-write-sink",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.session-io-fake-drives-the-session-write-path",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.write-ordering-and-precondition-tables-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.node-cmd-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.validate-change-is-pure-over-its-inputs",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.artifacts-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.layer-write-e2e-binaries-hold-bounds",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.layer-write-coverage-collapses",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.review-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.layer-write-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.write-project-returns-after-its-durable-step",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.write-after-a-non-durable-write-is-never-stale-drift",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.layer-write-default-gate-test-floor",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.graph-materialization",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.source-layout",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-authoring",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-routing",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.session-durability",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.feedback-lifecycle",
+      "properties": {}
+    }
+  ]
+}

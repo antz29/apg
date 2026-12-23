@@ -10,6 +10,7 @@
 //! removed ones) in one commit. [`write_set`] is the shared atomic step: one
 //! logical mutation's writes and deletes, plus exactly ONE git commit.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -20,11 +21,91 @@ use crate::schema::Record;
 
 use super::catalog::{LAYERS_DIR, LAYERS_TREE, Layer, StoragePolicy, TRANS_DIR};
 use super::code_refs::validate_code_refs;
-use super::node_file::{NodeFile, fqn};
+use super::node_file::{NodeFile, fqn, node_file_path};
 use super::validate::{
     check_edge_pairing, eval_constraint, parse_fqn, valid_name, validate_edges, validate_node,
 };
 use super::{layer_of, validate_assembled_rules};
+
+// ---------------------------------------------------------------------------
+// SPEC §4.1 — the injectable write sink
+// ---------------------------------------------------------------------------
+
+/// The injectable seam under the layers write path: node-file reads, staging
+/// writes/deletes with rollback, the one git commit, the projection apply, the
+/// write-gate probes and guards, session requests, and the mutation-hook slot.
+/// The real filesystem/git/session implementation is [`FsWriteSink`]; an
+/// in-memory sink can implement the same trait so write decisions run without
+/// filesystem, git or database I/O.
+pub trait WriteSink {
+    /// Read every durable node file under `apg/layers/` into a [`NodeFile`]
+    /// vector (no validation). The FQN is derived from the path, never read.
+    fn read_existing_nodes(&self, apg_root: &Path) -> anyhow::Result<Vec<NodeFile>>;
+
+    /// Snapshot the prior bytes of `path` before it is written or deleted
+    /// (`None` when it does not exist).
+    fn read_prior(&self, path: &Path) -> Option<Vec<u8>>;
+
+    /// Stage one node file's bytes at `path`, creating its parent directories.
+    fn write_file(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()>;
+
+    /// Remove one node file; an already-absent path is success.
+    fn delete_file(&self, path: &Path) -> anyhow::Result<()>;
+
+    /// Restore one path after a failed write, delete or commit: write back its
+    /// prior bytes, or remove the file when it did not previously exist
+    /// (best-effort).
+    fn restore_file(&self, path: &Path, prior: Option<&[u8]>);
+
+    /// Commit the staged writes and deletes in exactly one commit, returning
+    /// whether a commit landed (`Ok(false)` when there was nothing to commit or
+    /// outside a git repo).
+    fn commit(&self, apg_root: &Path, writes: &[&Path], deletes: &[&Path]) -> anyhow::Result<bool>;
+
+    /// Re-anchor the recorded scan_meta after a node-file commit.
+    fn reanchor_scan_meta(&self, apg_root: &Path) -> anyhow::Result<()>;
+
+    /// Apply the exact projection delta — the delete FQN set and the records —
+    /// through `project`.
+    fn apply_projection(
+        &self,
+        delete_fqns: &BTreeSet<String>,
+        records: &[Record],
+        project: ProjectionApply<'_>,
+    ) -> anyhow::Result<()>;
+
+    /// The caller's [`gate::global_delta_touched`] answer.
+    fn global_delta_touched(&self, apg_root: &Path) -> anyhow::Result<bool>;
+
+    /// Require every predecessor review stamp in `required` to be current.
+    fn require_predecessor(&self, apg_root: &Path, required: &[StampName]) -> anyhow::Result<()>;
+
+    /// Whether a `db.lbug` exists under `apg/.trans/`.
+    fn db_present(&self, apg_root: &Path) -> bool;
+
+    /// The stale-graph refusal message, or `None` when the graph is fresh.
+    fn refusal_message(&self, apg_root: &Path) -> Option<String>;
+
+    /// The project-context membership guard.
+    fn require_project_context(&self, apg_root: &Path) -> anyhow::Result<()>;
+
+    /// Send one request to the worktree's live session.
+    fn request(
+        &self,
+        apg_root: &Path,
+        request: &crate::session::protocol::Request,
+    ) -> anyhow::Result<Vec<crate::session::protocol::Response>>;
+
+    /// Install the one-shot mutation hook for `point` in this sink's slot.
+    fn install_mutation_hook(
+        &self,
+        point: MutationBoundary,
+        hook: Box<dyn FnOnce() -> anyhow::Result<()>>,
+    );
+
+    /// Fire the one-shot mutation hook installed for `point`, if any.
+    fn fire_mutation_hook(&self, point: MutationBoundary) -> anyhow::Result<()>;
+}
 
 // ---------------------------------------------------------------------------
 // SPEC §4.1 — atomic multi-file write-through
@@ -66,31 +147,36 @@ use super::{layer_of, validate_assembled_rules};
 /// on disk (keeps non-git temp-dir tests working; real mutations run in a
 /// project worktree).
 pub fn write_through(apg_root: &Path, writes: &[NodeFile]) -> anyhow::Result<()> {
-    if write_set(apg_root, writes, &[])? {
+    write_through_with(&FsWriteSink, apg_root, writes)
+}
+
+/// [`write_through`] over a caller-supplied [`WriteSink`]: the real sink keeps
+/// the filesystem/git behaviour, while an in-memory sink keeps the whole
+/// write-through (staging, one commit, the `scan_meta` re-anchor) pure.
+pub fn write_through_with(
+    sink: &dyn WriteSink,
+    apg_root: &Path,
+    writes: &[NodeFile],
+) -> anyhow::Result<()> {
+    if write_set_with(sink, apg_root, writes, &[])? {
         // Re-anchor the staleness gate's recorded scan_meta (mirrors the JSONL
         // funnel's commit path — DB and tree in sync by construction). A
         // re-anchor failure degrades to a warning.
-        if let Err(e) = git::reanchor_scan_meta(apg_root, &git::git_state(apg_root)) {
+        if let Err(e) = sink.reanchor_scan_meta(apg_root) {
             eprintln!("apg: warning: could not re-anchor scan_meta after node-file commit: {e:#}");
         }
     }
     Ok(())
 }
 
-/// Restore the previous state of every path after a failed write: write back
-/// the recorded bytes, or delete the file when it did not previously exist.
-/// Best-effort — the caller returns the primary failure; a rollback step that
-/// cannot be applied (e.g. a path blocked by a directory) is left as-is.
-fn rollback(paths: &[PathBuf], prior: &[Option<Vec<u8>>]) {
+/// Restore the previous state of every path after a failed write through
+/// `sink`: write back the recorded bytes, or delete the file when it did not
+/// previously exist. Best-effort — the caller returns the primary failure; a
+/// rollback step that cannot be applied (e.g. a path blocked by a directory)
+/// is left as-is.
+fn rollback(sink: &dyn WriteSink, paths: &[PathBuf], prior: &[Option<Vec<u8>>]) {
     for (path, prev) in paths.iter().zip(prior.iter()) {
-        match prev {
-            Some(bytes) => {
-                let _ = std::fs::write(path, bytes);
-            }
-            None => {
-                let _ = std::fs::remove_file(path);
-            }
-        }
+        sink.restore_file(path, prev.as_deref());
     }
 }
 
@@ -107,48 +193,538 @@ fn rollback(paths: &[PathBuf], prior: &[Option<Vec<u8>>]) {
 /// test pairs the read store with
 /// [`check_edge_pairing`](super::validate::check_edge_pairing)).
 pub fn read_existing_nodes(apg_root: &Path) -> anyhow::Result<Vec<NodeFile>> {
-    let mut nodes: Vec<NodeFile> = Vec::new();
-    for (layer_dir, types) in LAYERS_TREE {
-        for node_type in *types {
-            let dir = apg_root.join(LAYERS_DIR).join(layer_dir).join(node_type);
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.extension().is_some_and(|e| e == "json") {
+    FsWriteSink.read_existing_nodes(apg_root)
+}
+
+/// The real filesystem/git/session [`WriteSink`] behind the public write
+/// helpers.
+pub struct FsWriteSink;
+
+impl WriteSink for FsWriteSink {
+    fn read_existing_nodes(&self, apg_root: &Path) -> anyhow::Result<Vec<NodeFile>> {
+        let mut nodes: Vec<NodeFile> = Vec::new();
+        for (layer_dir, types) in LAYERS_TREE {
+            for node_type in *types {
+                let dir = apg_root.join(LAYERS_DIR).join(layer_dir).join(node_type);
+                let Ok(entries) = std::fs::read_dir(&dir) else {
                     continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.extension().is_some_and(|e| e == "json") {
+                        continue;
+                    }
+                    let name = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+                    let nf: NodeFile = serde_json::from_str(&text)
+                        .map_err(|e| anyhow::anyhow!("{}: bad node file: {e}", path.display()))?;
+                    if nf.layer != *layer_dir || nf.node_type != *node_type || nf.name != name {
+                        anyhow::bail!(
+                            "node file {}: layer/type/name fields must match the path segments",
+                            path.display()
+                        );
+                    }
+                    nodes.push(nf);
                 }
-                let name = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-                let nf: NodeFile = serde_json::from_str(&text)
-                    .map_err(|e| anyhow::anyhow!("{}: bad node file: {e}", path.display()))?;
-                if nf.layer != *layer_dir || nf.node_type != *node_type || nf.name != name {
-                    anyhow::bail!(
-                        "node file {}: layer/type/name fields must match the path segments",
-                        path.display()
-                    );
-                }
-                nodes.push(nf);
+            }
+        }
+        nodes.sort_by(|a, b| {
+            (&a.layer, &a.node_type, &a.name).cmp(&(&b.layer, &b.node_type, &b.name))
+        });
+        Ok(nodes)
+    }
+
+    fn read_prior(&self, path: &Path) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+
+    fn write_file(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+        if let Some(parent) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            return Err(anyhow::anyhow!(
+                "create_dir_all {} failed: {e}",
+                parent.display()
+            ));
+        }
+        std::fs::write(path, bytes)
+            .map_err(|e| anyhow::anyhow!("write {} failed: {e}", path.display()))
+    }
+
+    fn delete_file(&self, path: &Path) -> anyhow::Result<()> {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(anyhow::anyhow!("delete {} failed: {e}", path.display())),
+        }
+    }
+
+    fn restore_file(&self, path: &Path, prior: Option<&[u8]>) {
+        match prior {
+            Some(bytes) => {
+                let _ = std::fs::write(path, bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(path);
             }
         }
     }
-    nodes.sort_by(|a, b| (&a.layer, &a.node_type, &a.name).cmp(&(&b.layer, &b.node_type, &b.name)));
-    Ok(nodes)
+
+    fn commit(&self, apg_root: &Path, writes: &[&Path], deletes: &[&Path]) -> anyhow::Result<bool> {
+        if !git::in_repo(apg_root) {
+            return Ok(false);
+        }
+        let all_refs: Vec<&Path> = writes.iter().chain(deletes.iter()).copied().collect();
+        let msg = git::graph_mutation_message(apg_root, &all_refs);
+        match git::commit_files(apg_root, writes, deletes, &msg) {
+            Ok(Some(_)) => Ok(true),
+            Ok(None) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn reanchor_scan_meta(&self, apg_root: &Path) -> anyhow::Result<()> {
+        git::reanchor_scan_meta(apg_root, &git::git_state(apg_root))
+    }
+
+    fn apply_projection(
+        &self,
+        delete_fqns: &BTreeSet<String>,
+        records: &[Record],
+        project: ProjectionApply<'_>,
+    ) -> anyhow::Result<()> {
+        project(delete_fqns, records)
+    }
+
+    fn global_delta_touched(&self, apg_root: &Path) -> anyhow::Result<bool> {
+        gate::global_delta_touched(apg_root)
+    }
+
+    fn require_predecessor(&self, apg_root: &Path, required: &[StampName]) -> anyhow::Result<()> {
+        gate::require_predecessor(apg_root, "", required)
+    }
+
+    fn db_present(&self, apg_root: &Path) -> bool {
+        apg_root.join(TRANS_DIR).join("db.lbug").exists()
+    }
+
+    fn refusal_message(&self, apg_root: &Path) -> Option<String> {
+        git::refusal_message(apg_root)
+    }
+
+    fn require_project_context(&self, apg_root: &Path) -> anyhow::Result<()> {
+        git::require_project_context(apg_root)
+    }
+
+    fn request(
+        &self,
+        apg_root: &Path,
+        request: &crate::session::protocol::Request,
+    ) -> anyhow::Result<Vec<crate::session::protocol::Response>> {
+        crate::session::request(apg_root, request)
+    }
+
+    fn install_mutation_hook(
+        &self,
+        point: MutationBoundary,
+        hook: Box<dyn FnOnce() -> anyhow::Result<()>>,
+    ) {
+        MUTATION_HOOK.with(|cell| *cell.borrow_mut() = Some((point, hook)));
+    }
+
+    fn fire_mutation_hook(&self, point: MutationBoundary) -> anyhow::Result<()> {
+        fire_mutation_hook(point)
+    }
+}
+
+/// An in-memory [`WriteSink`] over a path-to-bytes node-file map: the seam's
+/// test double. It records every write, delete, commit, restore, projection
+/// apply, predecessor check, re-anchor and session request, and answers the
+/// gate/guard probes from injected values. No filesystem, git or database I/O.
+pub struct MemWriteSink {
+    files: RefCell<BTreeMap<PathBuf, Vec<u8>>>,
+    writes: RefCell<Vec<(PathBuf, Vec<u8>)>>,
+    deletes: RefCell<Vec<PathBuf>>,
+    commits: RefCell<Vec<(Vec<PathBuf>, Vec<PathBuf>)>>,
+    restores: RefCell<Vec<PathBuf>>,
+    reanchors: Cell<usize>,
+    projection_calls: RefCell<Vec<(BTreeSet<String>, Vec<Record>)>>,
+    predecessor_checks: RefCell<Vec<Vec<StampName>>>,
+    requests: RefCell<Vec<crate::session::protocol::Request>>,
+    request_responses: RefCell<Vec<crate::session::protocol::Response>>,
+    global_delta_touched: Cell<bool>,
+    db_present: Cell<bool>,
+    refusal_message: RefCell<Option<String>>,
+    predecessor_failure: RefCell<Option<String>>,
+    project_context_failure: RefCell<Option<String>>,
+    projection_failure: RefCell<Option<String>>,
+    commit_failure: RefCell<Option<String>>,
+    reanchor_failure: RefCell<Option<String>>,
+    request_failure: RefCell<Option<String>>,
+    write_failure: RefCell<Option<PathBuf>>,
+    delete_failure: RefCell<Option<PathBuf>>,
+    mutation_hook: RefCell<Option<MutationHook>>,
+}
+
+impl Default for MemWriteSink {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MemWriteSink {
+    /// An empty in-memory sink: no node files, every gate/guard probe
+    /// permissive (`db_present` false, no refusal message, no failures).
+    pub fn new() -> Self {
+        Self {
+            files: RefCell::new(BTreeMap::new()),
+            writes: RefCell::new(Vec::new()),
+            deletes: RefCell::new(Vec::new()),
+            commits: RefCell::new(Vec::new()),
+            restores: RefCell::new(Vec::new()),
+            reanchors: Cell::new(0),
+            projection_calls: RefCell::new(Vec::new()),
+            predecessor_checks: RefCell::new(Vec::new()),
+            requests: RefCell::new(Vec::new()),
+            request_responses: RefCell::new(Vec::new()),
+            global_delta_touched: Cell::new(false),
+            db_present: Cell::new(false),
+            refusal_message: RefCell::new(None),
+            predecessor_failure: RefCell::new(None),
+            project_context_failure: RefCell::new(None),
+            projection_failure: RefCell::new(None),
+            commit_failure: RefCell::new(None),
+            reanchor_failure: RefCell::new(None),
+            request_failure: RefCell::new(None),
+            write_failure: RefCell::new(None),
+            delete_failure: RefCell::new(None),
+            mutation_hook: RefCell::new(None),
+        }
+    }
+
+    /// Seed one node file's bytes in the map without recording a write.
+    pub fn seed_file(&self, path: impl Into<PathBuf>, bytes: impl Into<Vec<u8>>) {
+        self.files.borrow_mut().insert(path.into(), bytes.into());
+    }
+
+    /// Seed one [`NodeFile`] at its derived path (pretty JSON) without
+    /// recording a write.
+    pub fn seed_node(&self, apg_root: &Path, node: &NodeFile) -> anyhow::Result<()> {
+        let path = node_file_path(apg_root, layer_of(&node.layer), &node.node_type, &node.name);
+        let bytes = serde_json::to_string_pretty(node)?;
+        self.seed_file(path, bytes.into_bytes());
+        Ok(())
+    }
+
+    /// One file's current bytes.
+    pub fn file(&self, path: &Path) -> Option<Vec<u8>> {
+        self.files.borrow().get(path).cloned()
+    }
+
+    /// The whole path-to-bytes map.
+    pub fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        self.files.borrow().clone()
+    }
+
+    /// Recorded writes, in order.
+    pub fn writes(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        self.writes.borrow().clone()
+    }
+
+    /// Recorded deletes, in order.
+    pub fn deletes(&self) -> Vec<PathBuf> {
+        self.deletes.borrow().clone()
+    }
+
+    /// Recorded commits: `(write paths, delete paths)` per commit call.
+    pub fn commits(&self) -> Vec<(Vec<PathBuf>, Vec<PathBuf>)> {
+        self.commits.borrow().clone()
+    }
+
+    /// Recorded rollback restores, in order.
+    pub fn restores(&self) -> Vec<PathBuf> {
+        self.restores.borrow().clone()
+    }
+
+    /// Recorded projection applies: `(delete FQNs, records)` per call.
+    pub fn projection_calls(&self) -> Vec<(BTreeSet<String>, Vec<Record>)> {
+        self.projection_calls.borrow().clone()
+    }
+
+    /// Recorded predecessor-stamp checks: the required stamp names per call.
+    pub fn predecessor_checks(&self) -> Vec<Vec<StampName>> {
+        self.predecessor_checks.borrow().clone()
+    }
+
+    /// Recorded session requests, in order.
+    pub fn requests(&self) -> Vec<crate::session::protocol::Request> {
+        self.requests.borrow().clone()
+    }
+
+    /// How many times the scan_meta re-anchor was requested.
+    pub fn reanchor_count(&self) -> usize {
+        self.reanchors.get()
+    }
+
+    /// The injected [`WriteSink::global_delta_touched`] answer.
+    pub fn set_global_delta_touched(&self, touched: bool) {
+        self.global_delta_touched.set(touched);
+    }
+
+    /// The injected [`WriteSink::db_present`] answer.
+    pub fn set_db_present(&self, present: bool) {
+        self.db_present.set(present);
+    }
+
+    /// The injected [`WriteSink::refusal_message`] answer.
+    pub fn set_refusal_message(&self, message: Option<&str>) {
+        *self.refusal_message.borrow_mut() = message.map(str::to_string);
+    }
+
+    /// One-shot failure for the next [`WriteSink::write_file`] call.
+    pub fn set_write_failure(&self, path: Option<&Path>) {
+        *self.write_failure.borrow_mut() = path.map(Path::to_path_buf);
+    }
+
+    /// One-shot failure for the next [`WriteSink::delete_file`] call.
+    pub fn set_delete_failure(&self, path: Option<&Path>) {
+        *self.delete_failure.borrow_mut() = path.map(Path::to_path_buf);
+    }
+
+    /// One-shot failure for the next [`WriteSink::commit`] call.
+    pub fn set_commit_failure(&self, message: Option<&str>) {
+        *self.commit_failure.borrow_mut() = message.map(str::to_string);
+    }
+
+    /// One-shot failure for the next [`WriteSink::apply_projection`] call.
+    pub fn set_projection_failure(&self, message: Option<&str>) {
+        *self.projection_failure.borrow_mut() = message.map(str::to_string);
+    }
+
+    /// One-shot failure for the next [`WriteSink::reanchor_scan_meta`] call.
+    pub fn set_reanchor_failure(&self, message: Option<&str>) {
+        *self.reanchor_failure.borrow_mut() = message.map(str::to_string);
+    }
+
+    /// One-shot failure for the next [`WriteSink::require_predecessor`] call.
+    pub fn set_predecessor_failure(&self, message: Option<&str>) {
+        *self.predecessor_failure.borrow_mut() = message.map(str::to_string);
+    }
+
+    /// One-shot failure for the next [`WriteSink::require_project_context`] call.
+    pub fn set_project_context_failure(&self, message: Option<&str>) {
+        *self.project_context_failure.borrow_mut() = message.map(str::to_string);
+    }
+
+    /// One-shot failure for the next [`WriteSink::request`] call.
+    pub fn set_request_failure(&self, message: Option<&str>) {
+        *self.request_failure.borrow_mut() = message.map(str::to_string);
+    }
+
+    /// The responses every [`WriteSink::request`] call answers with.
+    pub fn set_request_responses(&self, responses: Vec<crate::session::protocol::Response>) {
+        *self.request_responses.borrow_mut() = responses;
+    }
+}
+
+impl WriteSink for MemWriteSink {
+    fn read_existing_nodes(&self, apg_root: &Path) -> anyhow::Result<Vec<NodeFile>> {
+        let files = self.files.borrow();
+        let mut nodes: Vec<NodeFile> = Vec::new();
+        for (layer_dir, types) in LAYERS_TREE {
+            for node_type in *types {
+                let dir = apg_root.join(LAYERS_DIR).join(layer_dir).join(node_type);
+                for (path, bytes) in files.iter() {
+                    if path.parent() != Some(dir.as_path()) {
+                        continue;
+                    }
+                    if !path.extension().is_some_and(|e| e == "json") {
+                        continue;
+                    }
+                    let name = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let text = std::str::from_utf8(bytes)
+                        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+                    let nf: NodeFile = serde_json::from_str(text)
+                        .map_err(|e| anyhow::anyhow!("{}: bad node file: {e}", path.display()))?;
+                    if nf.layer != *layer_dir || nf.node_type != *node_type || nf.name != name {
+                        anyhow::bail!(
+                            "node file {}: layer/type/name fields must match the path segments",
+                            path.display()
+                        );
+                    }
+                    nodes.push(nf);
+                }
+            }
+        }
+        nodes.sort_by(|a, b| {
+            (&a.layer, &a.node_type, &a.name).cmp(&(&b.layer, &b.node_type, &b.name))
+        });
+        Ok(nodes)
+    }
+
+    fn read_prior(&self, path: &Path) -> Option<Vec<u8>> {
+        self.files.borrow().get(path).cloned()
+    }
+
+    fn write_file(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+        if self.write_failure.borrow().as_deref() == Some(path) {
+            self.write_failure.borrow_mut().take();
+            return Err(anyhow::anyhow!("mem sink: write {} failed", path.display()));
+        }
+        self.files
+            .borrow_mut()
+            .insert(path.to_path_buf(), bytes.to_vec());
+        self.writes
+            .borrow_mut()
+            .push((path.to_path_buf(), bytes.to_vec()));
+        Ok(())
+    }
+
+    fn delete_file(&self, path: &Path) -> anyhow::Result<()> {
+        if self.delete_failure.borrow().as_deref() == Some(path) {
+            self.delete_failure.borrow_mut().take();
+            return Err(anyhow::anyhow!(
+                "mem sink: delete {} failed",
+                path.display()
+            ));
+        }
+        self.files.borrow_mut().remove(path);
+        self.deletes.borrow_mut().push(path.to_path_buf());
+        Ok(())
+    }
+
+    fn restore_file(&self, path: &Path, prior: Option<&[u8]>) {
+        self.restores.borrow_mut().push(path.to_path_buf());
+        match prior {
+            Some(bytes) => {
+                self.files
+                    .borrow_mut()
+                    .insert(path.to_path_buf(), bytes.to_vec());
+            }
+            None => {
+                self.files.borrow_mut().remove(path);
+            }
+        }
+    }
+
+    fn commit(
+        &self,
+        _apg_root: &Path,
+        writes: &[&Path],
+        deletes: &[&Path],
+    ) -> anyhow::Result<bool> {
+        self.commits.borrow_mut().push((
+            writes.iter().map(|p| p.to_path_buf()).collect(),
+            deletes.iter().map(|p| p.to_path_buf()).collect(),
+        ));
+        if let Some(msg) = self.commit_failure.borrow_mut().take() {
+            return Err(anyhow::anyhow!(msg));
+        }
+        Ok(true)
+    }
+
+    fn reanchor_scan_meta(&self, _apg_root: &Path) -> anyhow::Result<()> {
+        self.reanchors.set(self.reanchors.get() + 1);
+        if let Some(msg) = self.reanchor_failure.borrow_mut().take() {
+            return Err(anyhow::anyhow!(msg));
+        }
+        Ok(())
+    }
+
+    fn apply_projection(
+        &self,
+        delete_fqns: &BTreeSet<String>,
+        records: &[Record],
+        project: ProjectionApply<'_>,
+    ) -> anyhow::Result<()> {
+        self.projection_calls
+            .borrow_mut()
+            .push((delete_fqns.clone(), records.to_vec()));
+        if let Some(msg) = self.projection_failure.borrow_mut().take() {
+            return Err(anyhow::anyhow!(msg));
+        }
+        project(delete_fqns, records)
+    }
+
+    fn global_delta_touched(&self, _apg_root: &Path) -> anyhow::Result<bool> {
+        Ok(self.global_delta_touched.get())
+    }
+
+    fn require_predecessor(&self, _apg_root: &Path, required: &[StampName]) -> anyhow::Result<()> {
+        self.predecessor_checks.borrow_mut().push(required.to_vec());
+        if let Some(msg) = self.predecessor_failure.borrow_mut().take() {
+            return Err(anyhow::anyhow!(msg));
+        }
+        Ok(())
+    }
+
+    fn db_present(&self, _apg_root: &Path) -> bool {
+        self.db_present.get()
+    }
+
+    fn refusal_message(&self, _apg_root: &Path) -> Option<String> {
+        self.refusal_message.borrow().clone()
+    }
+
+    fn require_project_context(&self, _apg_root: &Path) -> anyhow::Result<()> {
+        if let Some(msg) = self.project_context_failure.borrow_mut().take() {
+            return Err(anyhow::anyhow!(msg));
+        }
+        Ok(())
+    }
+
+    fn request(
+        &self,
+        _apg_root: &Path,
+        request: &crate::session::protocol::Request,
+    ) -> anyhow::Result<Vec<crate::session::protocol::Response>> {
+        self.requests.borrow_mut().push(request.clone());
+        if let Some(msg) = self.request_failure.borrow_mut().take() {
+            return Err(anyhow::anyhow!(msg));
+        }
+        Ok(self.request_responses.borrow().clone())
+    }
+
+    fn install_mutation_hook(
+        &self,
+        point: MutationBoundary,
+        hook: Box<dyn FnOnce() -> anyhow::Result<()>>,
+    ) {
+        *self.mutation_hook.borrow_mut() = Some((point, hook));
+    }
+
+    fn fire_mutation_hook(&self, point: MutationBoundary) -> anyhow::Result<()> {
+        let hook = {
+            let mut slot = self.mutation_hook.borrow_mut();
+            match slot.as_ref() {
+                Some((p, _)) if *p == point => slot.take().map(|(_, hook)| hook),
+                _ => None,
+            }
+        };
+        match hook {
+            Some(hook) => hook(),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Derive the (layer, type, name) identity of a node file path under
-/// `apg/layers/` (the inverse of [`write_node`]'s path derivation). Both the
-/// layout root and the path are canonicalised (allowing a removed leaf) so a
-/// delete path carrying a symlinked or alias root spelling still matches.
+/// `apg/layers/` (the inverse of [`write_node`]'s path derivation). Pure
+/// lexical path identity: the path is stripped against `apg_root`'s
+/// `layers/` directory with no filesystem canonicalisation, so a delete path
+/// resolves without I/O; a symlinked or alias root spelling is canonicalised
+/// at the session boundary before it reaches here.
 fn identity_from_path(apg_root: &Path, path: &Path) -> Option<(Layer, String, String)> {
-    let root = git::state::canonical_allow_missing(&apg_root.join(LAYERS_DIR));
-    let path = git::state::canonical_allow_missing(path);
+    let root = apg_root.join(LAYERS_DIR);
     let rel = path.strip_prefix(&root).ok()?;
     let mut comps = rel.components();
     let layer_dir = comps.next()?.as_os_str().to_str()?.to_string();
@@ -185,9 +761,10 @@ pub fn validate_change(
     writes: &[NodeFile],
     deletes: &[PathBuf],
 ) -> anyhow::Result<()> {
-    // The effective base is the on-disk store; the validation body is shared
-    // with the base-supplied variant via [`validate_change_over`].
-    let base = read_existing_nodes(apg_root)?;
+    // The effective base is the on-disk store, read through the write sink;
+    // the validation body is shared with the base-supplied variant via
+    // [`validate_change_over`].
+    let base = FsWriteSink.read_existing_nodes(apg_root)?;
 
     // The code-identity source is the worktree database
     // ([`artifacts::code_universes`]).
@@ -202,10 +779,11 @@ pub fn validate_change(
 /// set (`read_existing_nodes(apg_root)`).
 /// `scanned`/`planned` are the two code-FQN universes the `implemented-by`
 /// drift check resolves against, supplied by the caller so this entry point
-/// performs no file I/O: the caller resolves them from the
-/// worktree database's
-/// [`code_universes`](crate::artifacts::code_universes)
-/// — no database handle is opened and `apg/.trans/graph.jsonl` is never read. Every
+/// performs no filesystem, git or database I/O: the caller resolves them from
+/// the worktree database's [`code_universes`](crate::artifacts::code_universes)
+/// — no database handle is opened and `apg/.trans/graph.jsonl` is never read.
+/// `apg_root` is used only for the lexical delete-path identity
+/// ([`identity_from_path`]). Every
 /// check is otherwise identical to [`validate_change`] — per-node uniqueness,
 /// the out-edge matrix ([`validate_edges`]), the assembled §4 rules
 /// ([`validate_assembled_rules`]), in/out edge pairing over the assembled set
@@ -256,8 +834,9 @@ pub fn validate_change_over(
         })
         .collect();
 
-    // Per-node + per-edge validation over the written set (a write that also
-    // appears among the deletes is contradictory — refuse).
+    // Per-node + per-edge validation over the written set. Delete FQNs are
+    // resolved by the pure lexical `identity_from_path`; a write/delete path
+    // overlap is refused upstream by `write_set`, not here.
     for n in writes {
         let layer = layer_of(&n.layer);
         validate_node(layer, &n.node_type, &n.name, &n.properties, &universe)?;
@@ -354,6 +933,16 @@ pub(crate) fn write_set(
     writes: &[NodeFile],
     deletes: &[PathBuf],
 ) -> anyhow::Result<bool> {
+    write_set_with(&FsWriteSink, apg_root, writes, deletes)
+}
+
+/// [`write_set`] over a caller-supplied [`WriteSink`].
+pub(crate) fn write_set_with(
+    sink: &dyn WriteSink,
+    apg_root: &Path,
+    writes: &[NodeFile],
+    deletes: &[PathBuf],
+) -> anyhow::Result<bool> {
     // Structural pre-check: no plans layer, valid names, no duplicate write
     // path, and a path may not be both written and deleted.
     let mut write_paths: Vec<PathBuf> = Vec::with_capacity(writes.len());
@@ -409,62 +998,39 @@ pub(crate) fn write_set(
     paths.extend(deletes.iter().cloned());
     let mut prior: Vec<Option<Vec<u8>>> = Vec::with_capacity(paths.len());
     for path in &paths {
-        prior.push(std::fs::read(path).ok());
+        prior.push(sink.read_prior(path));
     }
 
     // Apply: write the writes, remove the deletes; restore everything on the
     // first failure.
     for (i, path) in write_paths.iter().enumerate() {
-        if let Some(parent) = path.parent()
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            rollback(&paths, &prior);
-            return Err(anyhow::anyhow!(
-                "create_dir_all {} failed: {e}",
-                parent.display()
-            ));
-        }
-        if let Err(e) = std::fs::write(path, &serialized[i]) {
-            rollback(&paths, &prior);
-            return Err(anyhow::anyhow!("write {} failed: {e}", path.display()));
+        if let Err(e) = sink.write_file(path, serialized[i].as_bytes()) {
+            rollback(sink, &paths, &prior);
+            return Err(e);
         }
     }
     for path in deletes {
-        match std::fs::remove_file(path) {
-            Ok(()) => {}
-            // Already gone: a retried write, or an earlier partial write
-            // removed it. The prior snapshot recorded `None`, so rollback of
-            // this path stays a no-op.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                rollback(&paths, &prior);
-                return Err(anyhow::anyhow!("delete {} failed: {e}", path.display()));
-            }
+        // Already gone: a retried write, or an earlier partial write removed
+        // it. The prior snapshot recorded `None`, so rollback of this path
+        // stays a no-op.
+        if let Err(e) = sink.delete_file(path) {
+            rollback(sink, &paths, &prior);
+            return Err(e);
         }
     }
 
     // Commit once. Outside a git repo there is no commit; a commit failure
     // rolls back so a failed mutation never leaves mismatched files.
-    if !git::in_repo(apg_root) {
-        return Ok(false);
-    }
     let write_refs: Vec<&Path> = write_paths.iter().map(|p| p.as_path()).collect();
     let delete_refs: Vec<&Path> = deletes.iter().map(|p| p.as_path()).collect();
-    let all_refs: Vec<&Path> = write_refs
-        .iter()
-        .chain(delete_refs.iter())
-        .copied()
-        .collect();
-    let msg = git::graph_mutation_message(apg_root, &all_refs);
-    match git::commit_files(apg_root, &write_refs, &delete_refs, &msg) {
+    match sink.commit(apg_root, &write_refs, &delete_refs) {
         // The durable write is now committed — the durability point of the
         // write-then-durable sequence (the projection apply already happened
         // first). The `Scan`-row refresh is the caller's
         // (`session::durable::commit_pending`).
-        Ok(Some(_)) => Ok(true),
-        Ok(None) => Ok(false),
+        Ok(committed) => Ok(committed),
         Err(e) => {
-            rollback(&paths, &prior);
+            rollback(sink, &paths, &prior);
             Err(e)
         }
     }
@@ -494,12 +1060,14 @@ thread_local! {
 
 /// Install a one-shot hook that fires at `point` on the next `write_project`
 /// in THIS thread (tests run one per thread, so a hook never leaks across
-/// tests). A returned `Err` stands in for a crash at the boundary.
+/// tests). A returned `Err` stands in for a crash at the boundary. A
+/// source-compatible wrapper forwarding the slot onto [`FsWriteSink`]'s
+/// [`WriteSink::install_mutation_hook`] slot.
 pub fn install_mutation_hook(
     point: MutationBoundary,
     hook: impl FnOnce() -> anyhow::Result<()> + 'static,
 ) {
-    MUTATION_HOOK.with(|cell| *cell.borrow_mut() = Some((point, Box::new(hook))));
+    FsWriteSink.install_mutation_hook(point, Box::new(hook));
 }
 
 fn fire_mutation_hook(point: MutationBoundary) -> anyhow::Result<()> {
@@ -564,12 +1132,50 @@ pub fn require_write_gates(
     apg_root: &Path,
     authored_layers: &BTreeSet<Layer>,
 ) -> anyhow::Result<()> {
-    let required = required_predecessors(authored_layers, gate::global_delta_touched(apg_root)?);
-    gate::require_predecessor(apg_root, "", &required)?;
-    if apg_root.join(TRANS_DIR).join("db.lbug").exists()
-        && let Some(msg) = git::refusal_message(apg_root)
-    {
-        anyhow::bail!("{msg}");
+    require_write_gates_with(&FsWriteSink, apg_root, authored_layers)
+}
+
+/// The durable read barrier: a `durable: true` read request the live session
+/// answers only after every earlier pending write's durable step (node-file
+/// serialisation and its commit) has completed. It performs no write step.
+fn durable_barrier(sink: &dyn WriteSink, apg_root: &Path) -> anyhow::Result<()> {
+    let barrier = crate::session::protocol::Request {
+        operation: "query".to_string(),
+        args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+        caller: serde_json::Value::Null,
+        durable: true,
+    };
+    for response in sink.request(apg_root, &barrier)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response
+                    .error
+                    .unwrap_or_else(|| "durable barrier failed".to_string())
+            );
+        }
+    }
+    Ok(())
+}
+
+/// [`require_write_gates`] over a caller-supplied [`WriteSink`]: the sink
+/// answers the global-delta probe, the predecessor-stamp gate and the
+/// stale-graph refusal (`db_present`, the durable read barrier, then
+/// `refusal_message`). The barrier drains the preceding write's pending
+/// durable step so a write following a non-durable write does not read stale
+/// for that write's own uncommitted node files.
+pub fn require_write_gates_with(
+    sink: &dyn WriteSink,
+    apg_root: &Path,
+    authored_layers: &BTreeSet<Layer>,
+) -> anyhow::Result<()> {
+    let required = required_predecessors(authored_layers, sink.global_delta_touched(apg_root)?);
+    sink.require_predecessor(apg_root, &required)?;
+    if sink.db_present(apg_root) {
+        durable_barrier(sink, apg_root)?;
+        if let Some(msg) = sink.refusal_message(apg_root) {
+            anyhow::bail!("{msg}");
+        }
     }
     Ok(())
 }
@@ -608,23 +1214,7 @@ pub fn write_project(
         }
     }
     write_project_authored(apg_root, writes, deletes, &authored_layers)?;
-    let barrier = crate::session::protocol::Request {
-        operation: "query".to_string(),
-        args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
-        caller: serde_json::Value::Null,
-        durable: true,
-    };
-    for response in crate::session::request(apg_root, &barrier)? {
-        if response.status == "error" {
-            anyhow::bail!(
-                "{}",
-                response
-                    .error
-                    .unwrap_or_else(|| "durable barrier failed".to_string())
-            );
-        }
-    }
-    Ok(())
+    durable_barrier(&FsWriteSink, apg_root)
 }
 
 /// The durable-mutation orchestrator for a mutation whose authored layers are
@@ -646,14 +1236,27 @@ pub fn write_project_authored(
     deletes: &[PathBuf],
     authored_layers: &BTreeSet<Layer>,
 ) -> anyhow::Result<()> {
+    write_project_authored_with(&FsWriteSink, apg_root, writes, deletes, authored_layers)
+}
+
+/// [`write_project_authored`] over a caller-supplied [`WriteSink`]: the sink
+/// answers the membership guard, the write-gate probes and the session `write`
+/// request, so the sequence stays pure over `MemWriteSink`.
+pub fn write_project_authored_with(
+    sink: &dyn WriteSink,
+    apg_root: &Path,
+    writes: &[NodeFile],
+    deletes: &[PathBuf],
+    authored_layers: &BTreeSet<Layer>,
+) -> anyhow::Result<()> {
     // The membership guard precedes the session request, so a write from the
     // default branch refuses with the project-context wording even on a
     // checkout with no `db.lbug`.
-    git::require_project_context(apg_root)?;
+    sink.require_project_context(apg_root)?;
     // Admit the write on the layers the change authors before sending the
     // session write request: a missing or superseded predecessor review stamp,
     // or a stale graph, refuses the mutation before anything is applied.
-    require_write_gates(apg_root, authored_layers)?;
+    require_write_gates_with(sink, apg_root, authored_layers)?;
     let request = crate::session::protocol::Request {
         operation: "write".to_string(),
         args: serde_json::json!({
@@ -663,7 +1266,7 @@ pub fn write_project_authored(
         caller: serde_json::Value::Null,
         durable: false,
     };
-    for response in crate::session::request(apg_root, &request)? {
+    for response in sink.request(apg_root, &request)? {
         if response.status == "error" {
             anyhow::bail!(
                 "{}",
@@ -687,12 +1290,15 @@ pub fn write_project_authored(
 /// written/deleted files.
 ///
 /// Order: membership guard → write gates (predecessor gate, then staleness
-/// gate) → the validated change applied to lbug first
+/// gate) → `BeforeProject` hook → the validated change applied to lbug first
 /// ([`crate::session::durable::apply_write_with_pending`], with an empty
-/// pending queue so the base is the on-disk node set) → the durable step
-/// ([`crate::session::durable::commit_pending`]: node-file serialisation, one
-/// git commit, `Scan`-row refresh). The mutation hooks fire `BeforeProject`
+/// pending queue so the base is the on-disk node set; its projection apply
+/// routes through the sink) → `BeforeCommit` hook → the durable step (the
+/// node-file writes, deletes and one git commit through the sink) → the held
+/// handle's `Scan`-row refresh. The mutation hooks fire `BeforeProject`
 /// before the lbug apply and `BeforeCommit` before the durable step.
+///
+/// [`write_project_with_sink`] is the sink-routed core.
 pub fn write_project_with(
     apg_root: &Path,
     writes: &[NodeFile],
@@ -701,43 +1307,72 @@ pub fn write_project_with(
     db: &artifacts::ArtifactDb,
     project: ProjectionApply<'_>,
 ) -> anyhow::Result<()> {
+    let pending = write_project_with_sink(&FsWriteSink, apg_root, authored_layers, |sink| {
+        let project_over_sink = |delete_fqns: &BTreeSet<String>, records: &[Record]| {
+            sink.apply_projection(delete_fqns, records, project)
+        };
+        crate::session::durable::apply_write_with_pending(
+            apg_root,
+            writes,
+            deletes,
+            &[],
+            db,
+            &project_over_sink,
+            crate::git::state::canonical_allow_missing,
+        )
+    })?;
+
+    // Capture the post-commit git state and reconcile the handle's `Scan` row
+    // to it (warning on refresh failure — the durable write has landed).
+    let state = git::git_state(&pending.apg_root);
+    if let Err(e) = db.refresh_scan_row(
+        state.sha.as_deref(),
+        state.sha.as_ref().map(|_| state.clean),
+        state.content_key.as_deref(),
+    ) {
+        eprintln!("apg: warning: could not refresh the DB Scan row after node-file commit: {e:#}");
+    }
+    Ok(())
+}
+
+/// The `WriteSink`-routed core of [`write_project_with`]: membership guard →
+/// write gates → `MutationBoundary::BeforeProject` → the caller's validated
+/// projection apply over the held handle → `MutationBoundary::BeforeCommit` →
+/// the durable commit step (`write_set_with`: node-file serialisation,
+/// writes/deletes and one git commit) — all through `sink`. `apply` receives
+/// the sink so an in-memory test can record its projection apply there and
+/// return the pending write to commit.
+pub fn write_project_with_sink(
+    sink: &dyn WriteSink,
+    apg_root: &Path,
+    authored_layers: &BTreeSet<Layer>,
+    apply: impl FnOnce(&dyn WriteSink) -> anyhow::Result<crate::session::durable::PendingWrite>,
+) -> anyhow::Result<crate::session::durable::PendingWrite> {
     // 1. Membership guard (writes only happen inside a project context).
-    git::require_project_context(apg_root)?;
+    sink.require_project_context(apg_root)?;
 
     // 1b. Stage preconditions: predecessor review stamps, then refuse-on-stale
     //     when a DB exists — before any projection row, node file or commit.
-    require_write_gates(apg_root, authored_layers)?;
+    require_write_gates_with(sink, apg_root, authored_layers)?;
 
     // Test-only injection at the BEFORE-PROJECT boundary: not yet applied to
     // lbug nor durable, so a failure leaves the prior complete state.
-    fire_mutation_hook(MutationBoundary::BeforeProject)?;
+    sink.fire_mutation_hook(MutationBoundary::BeforeProject)?;
 
     // 3. Validate the complete change and apply it to the held lbug handle
-    //    FIRST — `apply_write_with_pending` validates over the on-disk base
-    //    (empty pending queue) and the handle's code universes, then re-merges
-    //    the assembled post-change node set and the worktree's transient
-    //    records, detaching the written/deleted FQNs. Nothing is durable yet:
-    //    no node file, no commit.
-    let pending = crate::session::durable::apply_write_with_pending(
-        apg_root,
-        writes,
-        deletes,
-        &[],
-        db,
-        project,
-    )?;
+    //    FIRST (the caller's `apply`). Nothing is durable yet: no node file,
+    //    no commit.
+    let pending = apply(sink)?;
 
     // Test-only injection at the BEFORE-COMMIT boundary: the change is queryable
     // in lbug, while the node files and their one commit have not landed.
-    fire_mutation_hook(MutationBoundary::BeforeCommit)?;
+    sink.fire_mutation_hook(MutationBoundary::BeforeCommit)?;
 
-    // 4. Durable step: serialise the changed node files, make the one git
-    //    commit, capture the post-commit git state and reconcile the handle's
-    //    `Scan` row to it (warning on refresh failure). A commit failure rolls
-    //    the node files back; the applied projection stays authoritative until
-    //    the next scan.
-    crate::session::durable::commit_pending(&pending, db)?;
-    Ok(())
+    // 4. Durable step through the sink: serialise the changed node files, delete
+    //    the removed ones and make the one git commit (rolling back on failure;
+    //    the applied projection stays authoritative until the next scan).
+    write_set_with(sink, &pending.apg_root, &pending.writes, &pending.deletes)?;
+    Ok(pending)
 }
 
 /// The projection-only seam a caller applies a partial delta through.
@@ -772,7 +1407,7 @@ pub fn project_only(
     records: &[Record],
     project: ProjectionApply<'_>,
 ) -> anyhow::Result<()> {
-    project(delete_fqns, records)
+    FsWriteSink.apply_projection(delete_fqns, records, project)
 }
 
 /// The shared **plan-store-plus-tier-mirror** transient reader: appends the

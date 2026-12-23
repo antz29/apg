@@ -476,6 +476,21 @@
       "kind": "contains",
       "target": "solution.component.cli-session-delete-path-normalisation",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.session-io-seam",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.write-sink",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.artifact-write-decisions",
+      "properties": {}
     }
   ],
   "in": [

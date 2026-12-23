@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "next-free-matches-suffix-anywhere",
+  "body": "Limit: `next_free` matches the `/<kind>-<n>` suffix anywhere in an FQN (not just a project prefix) and trusts its caller's project-scoped record slice; upgrade to project-prefix scoping if a mixed-project record set can ever reach it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.tests.unit.next_free_returns_one_plus_the_highest_matching_suffix",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

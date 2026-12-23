@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use lbug::Connection;
 
@@ -42,7 +42,7 @@ impl ArtifactDb {
     ) -> anyhow::Result<()> {
         for fqn in fqns {
             for label in load::node_labels() {
-                if CODE_GRAPH_LABELS.contains(label) {
+                if !delete_guard_applies(label, None) {
                     continue;
                 }
                 conn.query(&format!(
@@ -51,6 +51,9 @@ impl ArtifactDb {
                 ))?;
             }
             for label in PLANNED_CODE_LABELS {
+                if !delete_guard_applies(label, Some("planned")) {
+                    continue;
+                }
                 conn.query(&format!(
                     "MATCH (n:{label}) WHERE n.fqn = {} AND n.status = 'planned' DETACH DELETE n",
                     lit(fqn)
@@ -206,7 +209,7 @@ impl ArtifactDb {
     /// re-mark the scanned code `planned` and break the apply gate's
     /// realization check. This mirrors the scanner-replace rule (`ingest.rs`): a
     /// present node supersedes the planned record; the planned record is
-    /// skipped. The guard is computed up front into `realized` (below).
+    /// skipped. The guard is the pure [`merge_skips_planned`] decision.
     ///
     /// # Transaction
     ///
@@ -225,28 +228,18 @@ impl ArtifactDb {
         // scanned code `planned` and break the apply gate's realization
         // check. This mirrors the scanner-replace rule (ingest.rs): a present
         // node supersedes the planned record; the planned record is skipped.
-        let realized: HashSet<String> = records
-            .iter()
-            .filter_map(|r| match r {
-                Record::PlannedNode { fqn, .. } => Some(fqn.clone()),
-                _ => None,
-            })
-            .filter(|fqn| {
-                ["Function", "Struct", "File", "Module"].iter().any(|l| {
-                    count(
-                        &self.db,
-                        &format!(
-                            "MATCH (n:{l} {{fqn: {}}}) WHERE n.status IS NULL OR n.status <> 'planned' RETURN count(*)",
-                            lit(fqn)
-                        ),
-                    ) > 0
-                })
-            })
-            .collect();
         let mut known: HashMap<String, &'static str> = HashMap::new();
         for r in records {
             if let Some((label, fqn, props, properties)) = node_merge(r) {
-                if matches!(r, Record::PlannedNode { .. }) && realized.contains(fqn) {
+                if merge_skips_planned(r, |label, fqn| {
+                    count(
+                        &self.db,
+                        &format!(
+                            "MATCH (n:{label} {{fqn: {}}}) WHERE n.status IS NULL OR n.status <> 'planned' RETURN count(*)",
+                            lit(fqn)
+                        ),
+                    ) > 0
+                }) {
                     continue;
                 }
                 known.insert(fqn.to_string(), label);
@@ -299,6 +292,36 @@ pub(crate) fn applies_to_missing_languages<'a>(
         .collect()
 }
 
+/// Whether the merge skips a node record because a present non-planned
+/// Implementation node already realizes its FQN: a `PlannedNode` record is
+/// skipped when one of the four Implementation labels holds a row at its FQN
+/// whose status is not `planned` (an absent status is realized). A planned-only
+/// FQN still merges. `is_realized` answers whether the named label holds such
+/// a row at the FQN.
+pub(crate) fn merge_skips_planned(
+    record: &Record,
+    mut is_realized: impl FnMut(&str, &str) -> bool,
+) -> bool {
+    let Record::PlannedNode { fqn, .. } = record else {
+        return false;
+    };
+    PLANNED_CODE_LABELS
+        .iter()
+        .any(|label| is_realized(label, fqn))
+}
+
+/// Whether a metadata delete may detach a node of `label` carrying `status`.
+/// The four Implementation labels delete only a `planned` placeholder; the
+/// other code-graph labels (`UnresolvedTarget`, `Scan`, `Language`) are never
+/// detached; every other label deletes by FQN alone, whatever its status.
+pub fn delete_guard_applies(label: &str, status: Option<&str>) -> bool {
+    if PLANNED_CODE_LABELS.contains(&label) {
+        status == Some("planned")
+    } else {
+        !CODE_GRAPH_LABELS.contains(&label)
+    }
+}
+
 /// The node-table label and MERGE properties for a node record, plus the
 /// serialized-properties column payload when the table has one.
 ///
@@ -307,7 +330,7 @@ pub(crate) fn applies_to_missing_languages<'a>(
 /// node tables and the transient plan/feedback node tables, which have no such
 /// column.
 #[allow(clippy::type_complexity)]
-fn node_merge(
+pub(crate) fn node_merge(
     r: &Record,
 ) -> Option<(
     &'static str,

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fs-write-sink-hook-slot-thread-local",
+  "body": "Shortcut: the `FsWriteSink` hook slot is the module's thread-local `MUTATION_HOOK` (shared across all ZST `FsWriteSink` values, because the free `install_mutation_hook` wrapper and `write_project_with`'s internal sink are distinct values). Upgrade to per-instance sink state if `FsWriteSink` ever gains fields or concurrent in-process sink installs are needed.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.write.FsWriteSink.install_mutation_hook",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

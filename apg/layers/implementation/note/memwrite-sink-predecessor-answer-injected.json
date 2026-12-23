@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "memwrite-sink-predecessor-answer-injected",
+  "body": "Limit: MemWriteSink's require_predecessor is answer-injected, so the tier-arm gate refusal rows pin the required-name set and the refusal short-circuit rather than real stamp-log evidence. Upgrade if the WriteSink seam gains a log-backed predecessor answer.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.tests.int.layer_write_precondition_refuses_each_tier_arm_without_touching_the_worktree",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

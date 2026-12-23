@@ -34,7 +34,12 @@ pub struct PendingWrite {
 /// the worktree's transient record append, then delegates the validate →
 /// assemble → ingest → apply sequence to [`apply_write_over`].
 ///
+/// [`resolve`] canonicalises the layout root and queued delete paths through
+/// the caller's seam (`SessionIo::canonical_path`), injected so
+/// [`applied_base`] performs no disk access.
+///
 /// [`read_existing_nodes`]: crate::layers::read_existing_nodes
+#[allow(clippy::too_many_arguments)]
 pub fn apply_write_with_pending(
     apg_root: &Path,
     writes: &[NodeFile],
@@ -42,6 +47,7 @@ pub fn apply_write_with_pending(
     pending: &[PendingWrite],
     db: &ArtifactDb,
     apply: ProjectionApply<'_>,
+    resolve: impl Fn(&Path) -> PathBuf,
 ) -> anyhow::Result<PendingWrite> {
     let disk_base = crate::layers::read_existing_nodes(apg_root)?;
     let (scanned, planned) = db.code_universes_from_db()?;
@@ -55,6 +61,7 @@ pub fn apply_write_with_pending(
         &planned,
         |records| crate::layers::write::append_transient_records(apg_root, records),
         apply,
+        resolve,
     )
 }
 
@@ -94,17 +101,10 @@ pub fn apply_write_over(
     planned: &BTreeSet<String>,
     append_transient: impl FnOnce(&mut Vec<crate::schema::Record>) -> anyhow::Result<()>,
     apply: ProjectionApply<'_>,
+    resolve: impl Fn(&Path) -> PathBuf,
 ) -> anyhow::Result<PendingWrite> {
-    // Compare and consume delete paths under the canonical layout root so
-    // validation, the assembled node set and the queued PendingWrite agree on
-    // one delete identity when a caller's root is a symlinked or alias spelling.
-    let apg_root = crate::git::state::canonical_allow_missing(apg_root);
-    let deletes: Vec<PathBuf> = deletes
-        .iter()
-        .map(|path| crate::git::state::canonical_allow_missing(path))
-        .collect();
-    let base = applied_base(&apg_root, disk_base, pending);
-    crate::layers::validate_change_over(&apg_root, &base, writes, &deletes, scanned, planned)?;
+    let base = applied_base(apg_root, disk_base, pending, resolve);
+    crate::layers::validate_change_over(apg_root, &base, writes, deletes, scanned, planned)?;
 
     let written: BTreeSet<String> = writes
         .iter()
@@ -121,7 +121,7 @@ pub fn apply_write_over(
         let layer = layer_of(&node.layer);
         let f = fqn(layer, &node.node_type, &node.name);
         base_fqns.insert(f.clone());
-        let path = node_file_path(&apg_root, layer, &node.node_type, &node.name);
+        let path = node_file_path(apg_root, layer, &node.node_type, &node.name);
         if written.contains(&f) || delete_paths.contains(path.as_path()) {
             continue;
         }
@@ -147,9 +147,9 @@ pub fn apply_write_over(
     apply(&delete_fqns, &records)?;
 
     Ok(PendingWrite {
-        apg_root,
+        apg_root: apg_root.to_path_buf(),
         writes: writes.to_vec(),
-        deletes,
+        deletes: deletes.to_vec(),
     })
 }
 
@@ -161,33 +161,34 @@ pub fn apply_write(
     deletes: &[PathBuf],
     db: &ArtifactDb,
     apply: ProjectionApply<'_>,
+    resolve: impl Fn(&Path) -> PathBuf,
 ) -> anyhow::Result<PendingWrite> {
-    apply_write_with_pending(apg_root, writes, deletes, &[], db, apply)
+    apply_write_with_pending(apg_root, writes, deletes, &[], db, apply, resolve)
 }
 
 /// The session's applied durable node set: `disk_base` overlaid with the queued
 /// pending writes in apply order. Within one pending write its deletes drop the
-/// nodes whose node-file path under the canonical layout root they name, then
-/// its writes replace any node with the same identity (a full node file per
-/// identity); across pending writes later entries win.
+/// nodes whose node-file path under the layout root they name, then its writes
+/// replace any node with the same identity (a full node file per identity);
+/// across pending writes later entries win.
+///
+/// [`resolve`] canonicalises the layout root and each queued delete path so a
+/// symlinked or alias spelling on either side still agrees. It is injected at
+/// the session boundary (`SessionIo::canonical_path`), so this helper performs
+/// no disk access of its own.
 pub fn applied_base(
     apg_root: &Path,
     disk_base: &[NodeFile],
     pending: &[PendingWrite],
+    resolve: impl Fn(&Path) -> PathBuf,
 ) -> Vec<NodeFile> {
-    // Match queued delete paths against node-file paths under the canonical
-    // layout root so a symlinked or alias spelling on either side still agrees.
-    let apg_root = crate::git::state::canonical_allow_missing(apg_root);
+    let apg_root = resolve(apg_root);
     let mut applied: BTreeMap<String, NodeFile> = disk_base
         .iter()
         .map(|n| (fqn(layer_of(&n.layer), &n.node_type, &n.name), n.clone()))
         .collect();
     for p in pending {
-        let delete_paths: BTreeSet<PathBuf> = p
-            .deletes
-            .iter()
-            .map(|path| crate::git::state::canonical_allow_missing(path))
-            .collect();
+        let delete_paths: BTreeSet<PathBuf> = p.deletes.iter().map(|path| resolve(path)).collect();
         applied.retain(|_, node| {
             let layer = layer_of(&node.layer);
             !delete_paths.contains(&node_file_path(

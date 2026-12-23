@@ -628,6 +628,7 @@ mod unit {
                 Ok(())
             },
             &apply,
+            |path| path.to_path_buf(),
         )
         .unwrap();
 
@@ -690,6 +691,7 @@ mod unit {
                 Ok(())
             },
             &apply,
+            |path| path.to_path_buf(),
         );
 
         let err = result.expect_err("an invalid node name must be refused");
@@ -772,7 +774,9 @@ mod unit {
             )],
         };
 
-        let applied = durable::applied_base(apg_root, &[disk_owner, keeper], &[pending]);
+        let applied = durable::applied_base(apg_root, &[disk_owner, keeper], &[pending], |path| {
+            path.to_path_buf()
+        });
 
         assert_eq!(applied.len(), 1, "{applied:?}");
         assert_eq!(applied[0].name, "owner");
@@ -801,7 +805,8 @@ mod unit {
             },
         ];
 
-        let applied = durable::applied_base(apg_root, &[disk_owner], &pending);
+        let applied =
+            durable::applied_base(apg_root, &[disk_owner], &pending, |path| path.to_path_buf());
 
         assert_eq!(applied.len(), 1, "{applied:?}");
         assert_eq!(applied[0].name, "owner");
@@ -840,6 +845,7 @@ mod unit {
             &planned,
             |_records: &mut Vec<crate::schema::Record>| Ok(()),
             &apply,
+            |path| path.to_path_buf(),
         )
         .unwrap();
 
@@ -874,15 +880,16 @@ mod int {
     use super::*;
 
     use std::cell::RefCell;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::thread;
 
     use serde_json::json;
 
-    use super::super::server::{SessionIo, SessionServer};
+    use super::super::server::{SessionIo, SessionServer, SpecLockHold};
     use crate::artifacts::PreviousScan;
+    use crate::git::{FreshnessSnapshot, GitState};
     use crate::layers::{Layer, NodeFile, node_file_path};
     use crate::schema::Record;
     use crate::testutil::node;
@@ -976,6 +983,31 @@ mod int {
         CommitStarted(String),
         /// `commit_pending` completed for the write with this node name.
         CommitDone(String),
+        /// `acquire_spec_lock` was called.
+        SpecLockAcquired,
+        /// `membership_guard` was called with this project; `None` is the
+        /// universal project-context guard.
+        MembershipGuard(Option<String>),
+        /// `db_present` was called and answered this.
+        DbPresent(bool),
+        /// `git_state` was called and returned this state.
+        GitState(GitState),
+        /// `freshness_snapshot` was called with this captured current state.
+        FreshnessSnapshot(GitState),
+        /// `assembled_records` was called for this project, substituting this
+        /// file when one was supplied.
+        AssembledRecords {
+            project: String,
+            substitute: Option<PathBuf>,
+        },
+        /// `write_jsonl_atomic` was called for this path with this many records.
+        WriteJsonlAtomic { path: PathBuf, records: usize },
+        /// `canonical_path` was called with this path.
+        CanonicalPath(PathBuf),
+        /// `reproject_plan_completion` was called with this many records.
+        ReprojectPlanCompletion { records: usize },
+        /// `record_pending_removal_on` was called with this FQN.
+        PendingRemoval(String),
     }
 
     /// The pure-in-memory [`SessionIo`] seam fake: a mutable node-file base,
@@ -997,6 +1029,23 @@ mod int {
         previous_scan: Option<PreviousScan>,
         events: mpsc::Sender<Event>,
         release: mpsc::Receiver<()>,
+        /// The error `acquire_spec_lock` returns when set; `None` acquires at
+        /// once with [`SpecLockHold::no_lock`].
+        spec_lock_error: Option<String>,
+        /// Whether `db_present` answers true.
+        has_db: bool,
+        /// The git state `git_state` returns.
+        git_state: GitState,
+        /// The freshness snapshot `freshness_snapshot` returns; `None` builds
+        /// [`FreshnessSnapshot::Fresh`] from the captured `current` state.
+        freshness: Option<FreshnessSnapshot>,
+        /// The fake's transient JSONL files, keyed by path: the base
+        /// `assembled_records` assembles and `write_jsonl_atomic` updates.
+        jsonl: RefCell<BTreeMap<PathBuf, Vec<Record>>>,
+        /// Every record set handed to `reproject_plan_completion`, in call order.
+        reprojected: RefCell<Vec<(PathBuf, Vec<Record>)>>,
+        /// Every FQN handed to `record_pending_removal_on`, in call order.
+        pending_removals: RefCell<Vec<String>>,
     }
 
     /// The test end of a [`FakeIo`]: the event log to read and the commit gate
@@ -1027,6 +1076,17 @@ mod int {
                     previous_scan: None,
                     events,
                     release,
+                    spec_lock_error: None,
+                    has_db: false,
+                    git_state: GitState {
+                        sha: Some("abc123".to_string()),
+                        clean: true,
+                        content_key: Some("tree-key".to_string()),
+                    },
+                    freshness: None,
+                    jsonl: RefCell::new(BTreeMap::new()),
+                    reprojected: RefCell::new(Vec::new()),
+                    pending_removals: RefCell::new(Vec::new()),
                 },
                 FakeControl {
                     events: events_rx,
@@ -1116,13 +1176,21 @@ mod int {
 
         fn reproject_plan_completion(
             &self,
-            _apg_root: &Path,
-            _records: &[Record],
+            apg_root: &Path,
+            records: &[Record],
         ) -> anyhow::Result<()> {
+            let _ = self.events.send(Event::ReprojectPlanCompletion {
+                records: records.len(),
+            });
+            self.reprojected
+                .borrow_mut()
+                .push((apg_root.to_path_buf(), records.to_vec()));
             Ok(())
         }
 
-        fn record_pending_removal_on(&self, _fqn: &str) -> anyhow::Result<()> {
+        fn record_pending_removal_on(&self, fqn: &str) -> anyhow::Result<()> {
+            let _ = self.events.send(Event::PendingRemoval(fqn.to_string()));
+            self.pending_removals.borrow_mut().push(fqn.to_string());
             Ok(())
         }
 
@@ -1142,6 +1210,7 @@ mod int {
                 &pending.apg_root,
                 &self.disk.borrow(),
                 std::slice::from_ref(pending),
+                |path| path.to_path_buf(),
             );
             *self.disk.borrow_mut() = committed;
             let _ = self.events.send(Event::CommitDone(name));
@@ -1179,6 +1248,88 @@ mod int {
 
         fn previous_scan(&self) -> Option<PreviousScan> {
             self.previous_scan.clone()
+        }
+
+        fn acquire_spec_lock(&self, _apg_root: &Path) -> anyhow::Result<SpecLockHold> {
+            let _ = self.events.send(Event::SpecLockAcquired);
+            if let Some(message) = &self.spec_lock_error {
+                anyhow::bail!("{message}");
+            }
+            Ok(SpecLockHold::no_lock())
+        }
+
+        fn try_acquire_spec_lock(&self, _apg_root: &Path) -> anyhow::Result<Option<SpecLockHold>> {
+            let _ = self.events.send(Event::SpecLockAcquired);
+            if let Some(message) = &self.spec_lock_error {
+                anyhow::bail!("{message}");
+            }
+            Ok(Some(SpecLockHold::no_lock()))
+        }
+
+        fn membership_guard(&self, _apg_root: &Path, project: Option<&str>) -> anyhow::Result<()> {
+            let _ = self
+                .events
+                .send(Event::MembershipGuard(project.map(str::to_string)));
+            Ok(())
+        }
+
+        fn db_present(&self, _apg_root: &Path) -> bool {
+            let _ = self.events.send(Event::DbPresent(self.has_db));
+            self.has_db
+        }
+
+        fn git_state(&self, _apg_root: &Path) -> GitState {
+            let _ = self.events.send(Event::GitState(self.git_state.clone()));
+            self.git_state.clone()
+        }
+
+        fn freshness_snapshot(&self, _apg_root: &Path, current: GitState) -> FreshnessSnapshot {
+            let _ = self.events.send(Event::FreshnessSnapshot(current.clone()));
+            match &self.freshness {
+                Some(snapshot) => snapshot.clone(),
+                None => FreshnessSnapshot::Fresh {
+                    current,
+                    recorded: None,
+                },
+            }
+        }
+
+        fn assembled_records(
+            &self,
+            _apg_root: &Path,
+            project: &str,
+            substitute: Option<(&Path, &[Record])>,
+        ) -> anyhow::Result<Vec<Record>> {
+            let substitute_path = substitute.map(|(path, _)| path.to_path_buf());
+            let _ = self.events.send(Event::AssembledRecords {
+                project: project.to_string(),
+                substitute: substitute_path,
+            });
+            let mut files = self.jsonl.borrow().clone();
+            if let Some((path, records)) = substitute {
+                files.insert(path.to_path_buf(), records.to_vec());
+            }
+            Ok(files.into_values().flatten().collect())
+        }
+
+        fn write_jsonl_atomic(&self, path: &Path, records: &[Record]) -> anyhow::Result<()> {
+            let _ = self.events.send(Event::WriteJsonlAtomic {
+                path: path.to_path_buf(),
+                records: records.len(),
+            });
+            if records.is_empty() {
+                self.jsonl.borrow_mut().remove(path);
+            } else {
+                self.jsonl
+                    .borrow_mut()
+                    .insert(path.to_path_buf(), records.to_vec());
+            }
+            Ok(())
+        }
+
+        fn canonical_path(&self, path: &Path) -> PathBuf {
+            let _ = self.events.send(Event::CanonicalPath(path.to_path_buf()));
+            path.to_path_buf()
         }
     }
 
@@ -1236,6 +1387,40 @@ mod int {
         }
     }
 
+    /// A `transient` request carrying `records` for `project` at `path`.
+    fn transient_request(path: &str, project: &str, records: &[Record]) -> protocol::Request {
+        protocol::Request {
+            operation: "transient".to_string(),
+            args: json!({
+                "path": path,
+                "project": project,
+                "records": serde_json::to_value(records).unwrap(),
+            }),
+            caller: serde_json::Value::Null,
+            durable: false,
+        }
+    }
+
+    /// A `reproject` request carrying `records`, with `durable` set as given.
+    fn reproject_request(records: &[Record], durable: bool) -> protocol::Request {
+        protocol::Request {
+            operation: "reproject".to_string(),
+            args: json!({"records": serde_json::to_value(records).unwrap()}),
+            caller: serde_json::Value::Null,
+            durable,
+        }
+    }
+
+    /// A `pending-removal` request for `fqn`.
+    fn pending_removal_request(fqn: &str) -> protocol::Request {
+        protocol::Request {
+            operation: "pending-removal".to_string(),
+            args: json!({"fqn": fqn}),
+            caller: serde_json::Value::Null,
+            durable: false,
+        }
+    }
+
     /// Asserts a single `ok` response line.
     fn assert_ok(responses: &[protocol::Response]) {
         assert_eq!(responses.len(), 1, "{responses:?}");
@@ -1258,6 +1443,8 @@ mod int {
         assert_eq!(
             fake.recorded(),
             vec![
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from("/repo")),
                 Event::Transient,
                 projection(&["requirements.stakeholder.pending"], &["pending"]),
             ]
@@ -1276,6 +1463,8 @@ mod int {
         assert_eq!(
             fake.recorded(),
             vec![
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from("/repo")),
                 Event::Transient,
                 projection(&["requirements.stakeholder.earlier"], &["earlier"]),
             ]
@@ -1292,6 +1481,8 @@ mod int {
             server
         });
 
+        assert_eq!(fake.next(), Event::CanonicalPath(PathBuf::from("/repo")));
+        assert_eq!(fake.next(), Event::CanonicalPath(PathBuf::from("/repo")));
         assert_eq!(fake.next(), Event::Transient);
         assert_eq!(
             fake.next(),
@@ -1305,9 +1496,18 @@ mod int {
         assert_eq!(fake.next(), Event::CommitStarted("earlier".to_string()));
         assert_eq!(fake.next(), Event::CommitDone("earlier".to_string()));
         assert_eq!(fake.next(), Event::CommitStarted("durable".to_string()));
+        // Pre-barrier seam: while the durable step is gated, the write is
+        // already applied on the session handle — the Projection event above
+        // carried both the durable and the earlier pending stakeholder — and
+        // no commit has completed yet.
         assert!(
             done_rx.try_recv().is_err(),
             "the durable write must not return while its commit is gated"
+        );
+        let gated_events = fake.recorded();
+        assert!(
+            gated_events.is_empty(),
+            "no commit completes while the gate is held: {gated_events:?}"
         );
 
         fake.release();
@@ -1317,6 +1517,19 @@ mod int {
         assert_ok(&responses);
         let server = dispatch.join().expect("dispatch thread");
         assert!(server.pending.is_empty(), "{:?}", server.pending);
+        let disk = server
+            .handle
+            .as_ref()
+            .expect("fake handle")
+            .disk
+            .borrow()
+            .clone();
+        let names: Vec<&str> = disk.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["durable", "earlier"],
+            "after release the committed state holds every applied write"
+        );
         assert_eq!(fake.next(), Event::CommitDone("durable".to_string()));
         assert!(fake.recorded().is_empty(), "{:?}", fake.recorded());
     }
@@ -1336,8 +1549,12 @@ mod int {
         assert_eq!(
             fake.recorded(),
             vec![
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from("/repo")),
                 Event::Transient,
                 projection(&["requirements.stakeholder.first"], &["first"]),
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from("/repo")),
                 Event::Transient,
                 projection(&["requirements.stakeholder.second"], &["first", "second"]),
             ]
@@ -1368,6 +1585,19 @@ mod int {
             .expect("the durable read replies after every pending commit");
         let server = dispatch.join().expect("dispatch thread");
         assert!(server.pending.is_empty(), "{:?}", server.pending);
+        let disk = server
+            .handle
+            .as_ref()
+            .expect("fake handle")
+            .disk
+            .borrow()
+            .clone();
+        let names: Vec<&str> = disk.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["first", "second"],
+            "after release the committed state holds every drained pending write"
+        );
         assert_eq!(responses.len(), 2, "{responses:?}");
         assert_eq!(responses[0].status, "rows", "{responses:?}");
         assert_eq!(responses[0].rows, vec![json!({"value": "1"})]);
@@ -1455,10 +1685,14 @@ mod int {
         assert_eq!(
             fake.recorded(),
             vec![
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from("/repo")),
                 Event::Transient,
                 projection(&["requirements.stakeholder.flushed"], &["flushed"]),
                 Event::CommitStarted("flushed".to_string()),
                 Event::CommitDone("flushed".to_string()),
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from("/repo")),
             ]
         );
     }
@@ -1490,6 +1724,9 @@ mod int {
         assert_eq!(
             fake.recorded(),
             vec![
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(doomed_path.clone()),
+                Event::CanonicalPath(PathBuf::from("/repo")),
                 Event::Transient,
                 projection(&["requirements.stakeholder.doomed"], &["keeper"]),
             ]
@@ -1574,6 +1811,292 @@ mod int {
         assert!(error.starts_with("write failed: "), "{error}");
         assert!(error.contains("Bad_Name"), "{error}");
         assert!(server.pending.is_empty(), "{:?}", server.pending);
-        assert!(fake.recorded().is_empty(), "{:?}", fake.recorded());
+        assert_eq!(
+            fake.recorded(),
+            vec![
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from("/repo")),
+            ]
+        );
+    }
+
+    #[test]
+    fn nodes_arm_answers_the_applied_base_without_acquiring_the_spec_lock() {
+        let (io, fake) = FakeIo::new(Vec::new(), &[]);
+        let mut server = server_over(io);
+        let written = node("requirements", "stakeholder", "unguarded");
+        assert_ok(&server.dispatch(&write_request(std::slice::from_ref(&written), &[], false)));
+
+        let responses = server.dispatch(&nodes_request(false));
+
+        assert_eq!(responses.len(), 1, "{responses:?}");
+        assert_eq!(responses[0].status, "ok", "{responses:?}");
+        let result: Vec<NodeFile> =
+            serde_json::from_value(responses[0].result.clone().expect("nodes result")).unwrap();
+        assert_eq!(result, vec![written]);
+        assert_eq!(
+            fake.recorded(),
+            vec![
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::Transient,
+                projection(&["requirements.stakeholder.unguarded"], &["unguarded"]),
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from("/repo")),
+            ]
+        );
+    }
+
+    #[test]
+    fn transient_arm_acquires_the_spec_lock_before_gating_freshness_assembly_projection_and_reproject()
+     {
+        let (mut io, fake) = FakeIo::new(Vec::new(), &[]);
+        io.has_db = true;
+        let expected_git_state = io.git_state.clone();
+        let mut server = server_over(io);
+        // A non-durable write leaves its durable step pending; the transient
+        // arm commits it before the freshness snapshot so the gate never reads
+        // stale for that pending step.
+        assert_ok(&server.dispatch(&write_request(
+            &[node("requirements", "stakeholder", "earlier")],
+            &[],
+            false,
+        )));
+        assert_eq!(server.pending.len(), 1, "{:?}", server.pending);
+        let _ = fake.recorded();
+        let path = "/repo/.trans/plan/proj.jsonl";
+        let records = vec![
+            Record::Stakeholder {
+                fqn: "proj/stakeholder.watcher".to_string(),
+                name: "watcher".to_string(),
+                body: String::new(),
+                properties: Default::default(),
+            },
+            Record::PlanPhase {
+                fqn: "proj/plan.phase-1".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "d".to_string(),
+                status: "pending".to_string(),
+                completion: None,
+            },
+        ];
+
+        let responses = server.dispatch(&transient_request(path, "proj", &records));
+
+        assert_ok(&responses);
+        assert!(server.pending.is_empty(), "{:?}", server.pending);
+        assert_eq!(
+            fake.recorded(),
+            vec![
+                Event::SpecLockAcquired,
+                Event::MembershipGuard(Some("proj".to_string())),
+                Event::CommitStarted("earlier".to_string()),
+                Event::CommitDone("earlier".to_string()),
+                Event::DbPresent(true),
+                Event::GitState(expected_git_state.clone()),
+                Event::FreshnessSnapshot(expected_git_state),
+                Event::AssembledRecords {
+                    project: "proj".to_string(),
+                    substitute: None,
+                },
+                Event::AssembledRecords {
+                    project: "proj".to_string(),
+                    substitute: Some(PathBuf::from(path)),
+                },
+                Event::WriteJsonlAtomic {
+                    path: PathBuf::from(path),
+                    records: 2,
+                },
+                projection(&[], &["watcher"]),
+                Event::ReprojectPlanCompletion { records: 2 },
+            ]
+        );
+        let handle = server.handle.as_ref().expect("fake handle");
+        assert_eq!(handle.jsonl.borrow().get(Path::new(path)), Some(&records));
+        assert_eq!(
+            *handle.reprojected.borrow(),
+            vec![(PathBuf::from("/repo"), records)]
+        );
+    }
+
+    #[test]
+    fn transient_arm_uses_the_project_context_guard_for_the_invariants_ledger() {
+        let (io, fake) = FakeIo::new(Vec::new(), &[]);
+        let mut server = server_over(io);
+        let path = "/repo/.trans/_invariants.jsonl";
+        let records = vec![Record::Feedback {
+            fqn: "proj/feedback-1".to_string(),
+            body: "body".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        }];
+
+        let responses = server.dispatch(&transient_request(path, "proj", &records));
+
+        assert_ok(&responses);
+        assert_eq!(
+            fake.recorded(),
+            vec![
+                Event::SpecLockAcquired,
+                Event::MembershipGuard(None),
+                Event::DbPresent(false),
+                Event::WriteJsonlAtomic {
+                    path: PathBuf::from(path),
+                    records: 1,
+                },
+            ]
+        );
+        let handle = server.handle.as_ref().expect("fake handle");
+        assert_eq!(handle.jsonl.borrow().get(Path::new(path)), Some(&records));
+    }
+
+    #[test]
+    fn transient_arm_refuses_a_stale_freshness_snapshot_before_assembling_or_writing() {
+        let (mut io, fake) = FakeIo::new(Vec::new(), &[]);
+        io.has_db = true;
+        let current = io.git_state.clone();
+        io.freshness = Some(FreshnessSnapshot::Stale {
+            current: current.clone(),
+            recorded: None,
+            differing: vec!["git sha"],
+        });
+        let mut server = server_over(io);
+        let path = "/repo/.trans/plan/proj.jsonl";
+        let records = vec![Record::Requirement {
+            fqn: "proj/requirement.r".to_string(),
+            id: "R1".to_string(),
+            title: "T".to_string(),
+            body: String::new(),
+            feature: String::new(),
+            properties: Default::default(),
+        }];
+
+        let responses = server.dispatch(&transient_request(path, "proj", &records));
+
+        assert_eq!(responses.len(), 1, "{responses:?}");
+        assert_eq!(responses[0].status, "error", "{responses:?}");
+        let error = responses[0].error.clone().expect("error message");
+        assert!(error.contains("graph is stale"), "{error}");
+        assert!(error.contains("differing: git sha"), "{error}");
+        assert_eq!(
+            fake.recorded(),
+            vec![
+                Event::SpecLockAcquired,
+                Event::MembershipGuard(Some("proj".to_string())),
+                Event::DbPresent(true),
+                Event::GitState(current.clone()),
+                Event::FreshnessSnapshot(current),
+            ]
+        );
+        let handle = server.handle.as_ref().expect("fake handle");
+        assert!(handle.jsonl.borrow().is_empty());
+    }
+
+    #[test]
+    fn spec_lock_failure_refuses_each_guarded_arm_before_any_other_seam_call() {
+        let record = Record::Feedback {
+            fqn: "proj/feedback-1".to_string(),
+            body: "body".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        };
+        let cases = [
+            (
+                transient_request(
+                    "/repo/.trans/plan/proj.jsonl",
+                    "proj",
+                    std::slice::from_ref(&record),
+                ),
+                "transient write failed: lock busy",
+            ),
+            (
+                reproject_request(std::slice::from_ref(&record), false),
+                "reproject failed: lock busy",
+            ),
+            (
+                pending_removal_request("requirements.stakeholder.gone"),
+                "pending-removal failed: lock busy",
+            ),
+        ];
+        for (request, expected) in cases {
+            let (mut io, fake) = FakeIo::new(Vec::new(), &[]);
+            io.spec_lock_error = Some("lock busy".to_string());
+            let mut server = server_over(io);
+
+            let responses = server.dispatch(&request);
+
+            assert_eq!(responses.len(), 1, "{responses:?}");
+            assert_eq!(responses[0].status, "error", "{responses:?}");
+            assert_eq!(
+                responses[0].error.as_deref(),
+                Some(expected),
+                "{responses:?}"
+            );
+            assert_eq!(fake.recorded(), vec![Event::SpecLockAcquired]);
+            let handle = server.handle.as_ref().expect("fake handle");
+            assert!(handle.jsonl.borrow().is_empty());
+            assert!(handle.reprojected.borrow().is_empty());
+            assert!(handle.pending_removals.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn durable_reproject_acquires_the_spec_lock_before_draining_and_reprojecting() {
+        let (io, fake) = FakeIo::new(Vec::new(), &[]);
+        let mut server = server_over(io);
+        assert_ok(&server.dispatch(&write_request(
+            &[node("requirements", "stakeholder", "earlier")],
+            &[],
+            false,
+        )));
+        let _ = fake.recorded();
+        let records = vec![Record::Feedback {
+            fqn: "proj/feedback-1".to_string(),
+            body: "body".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        }];
+
+        let responses = server.dispatch(&reproject_request(&records, true));
+
+        assert_ok(&responses);
+        assert!(server.pending.is_empty(), "{:?}", server.pending);
+        assert_eq!(
+            fake.recorded(),
+            vec![
+                Event::SpecLockAcquired,
+                Event::CommitStarted("earlier".to_string()),
+                Event::CommitDone("earlier".to_string()),
+                Event::ReprojectPlanCompletion { records: 1 },
+            ]
+        );
+        let handle = server.handle.as_ref().expect("fake handle");
+        assert_eq!(
+            *handle.reprojected.borrow(),
+            vec![(PathBuf::from("/repo"), records)]
+        );
+    }
+
+    #[test]
+    fn pending_removal_arm_acquires_the_spec_lock_before_recording() {
+        let (io, fake) = FakeIo::new(Vec::new(), &[]);
+        let mut server = server_over(io);
+
+        let responses = server.dispatch(&pending_removal_request("requirements.stakeholder.gone"));
+
+        assert_ok(&responses);
+        assert_eq!(
+            fake.recorded(),
+            vec![
+                Event::SpecLockAcquired,
+                Event::PendingRemoval("requirements.stakeholder.gone".to_string()),
+            ]
+        );
+        let handle = server.handle.as_ref().expect("fake handle");
+        assert_eq!(
+            *handle.pending_removals.borrow(),
+            vec!["requirements.stakeholder.gone".to_string()]
+        );
     }
 }

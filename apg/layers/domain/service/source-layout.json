@@ -174,6 +174,31 @@
       "kind": "driven-by",
       "target": "requirements.requirement.e2e-in-process-open-respects-live-session",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-e2e-binaries-hold-bounds",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-coverage-collapses",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-default-gate-test-floor",
+      "properties": {}
     }
   ],
   "in": [

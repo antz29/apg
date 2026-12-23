@@ -139,6 +139,51 @@
       "kind": "driven-by",
       "target": "requirements.requirement.dangling-code-claim-removable-through-the-write-surface",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-sink-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.mutation-hook-attaches-to-the-write-sink",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.node-cmd-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.validate-change-is-pure-over-its-inputs",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-ordering-and-precondition-tables-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-project-returns-after-its-durable-step",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-after-a-non-durable-write-is-never-stale-drift",
+      "properties": {}
     }
   ],
   "in": [
@@ -175,6 +220,11 @@
     {
       "kind": "realises",
       "source": "solution.component.code-target-write-refusal",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.write-sink",
       "properties": {}
     }
   ]

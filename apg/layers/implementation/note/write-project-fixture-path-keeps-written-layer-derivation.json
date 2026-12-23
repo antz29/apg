@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "write-project-fixture-path-keeps-written-layer-derivation",
-  "body": "The three-argument `write_project` is reached only by test fixtures: it derives its predecessor layers from the written and deleted files and delegates to `write_project_authored`, so a production caller uses the authored-layers path instead. Upgrade the wrapper to carry the authored layers if a production caller ever appears. It requests the durable barrier as a follow-up durable `query` after the non-durable `write` reply, which drains every pending write on the session and costs one extra round-trip; upgrade to a `durable: true` write request (a durable-parameterized authored entry) if the extra round-trip or whole-queue drain coupling matters.",
+  "body": "The three-argument `write_project` is reached only by test fixtures: it derives its predecessor layers from the written and deleted files and delegates to `write_project_authored`, so a production caller uses the authored-layers path instead. Upgrade the wrapper to carry the authored layers if a production caller ever appears. It requests the durable barrier as a follow-up durable `query` after the non-durable `write` reply, which drains every pending write on the session and costs one extra round-trip (plus the gate's pre-write durable read barrier when a `db.lbug` exists); upgrade to a `durable: true` write request (a durable-parameterized authored entry) if the extra round-trip or whole-queue drain coupling matters.",
   "properties": {},
   "out": [
     {

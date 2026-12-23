@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "e2e-tests-never-open-db-against-a-live-session",
+  "body": "No end-to-end test opens `db.lbug` in-process in the exclusive read-write class while a live session holds the worktree database; read-only in-process opens coexist with the live session.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

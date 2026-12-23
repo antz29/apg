@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "layer-write-seams-are-injectable",
+  "body": "The layers write path, session server and node-command, artifacts and review write commands run over injectable `WriteSink` and `SessionIo` seams with real and in-memory implementations, leaving the end-to-end tier its real-I/O arms.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

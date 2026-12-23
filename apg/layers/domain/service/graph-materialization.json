@@ -89,6 +89,31 @@
       "kind": "driven-by",
       "target": "requirements.requirement.deleted-code-claim-scan-completes",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-sink-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-ordering-and-precondition-tables-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.artifacts-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-tests-need-no-branch-database",
+      "properties": {}
     }
   ],
   "in": [
@@ -120,6 +145,16 @@
     {
       "kind": "realises",
       "source": "solution.component.code-target-drop-diagnostic",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.write-sink",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.artifact-write-decisions",
       "properties": {}
     }
   ]

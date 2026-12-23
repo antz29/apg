@@ -20,6 +20,21 @@ type QueuedRequest = (protocol::Request, mpsc::Sender<Vec<protocol::Response>>);
 /// stringified-value object per row.
 pub type QueryRows = (Vec<String>, Vec<serde_json::Map<String, serde_json::Value>>);
 
+/// A held blocking `specs.lock` acquisition returned by
+/// [`SessionIo::acquire_spec_lock`]. Production holds the real flock guard
+/// (dropping it releases the flock); a fake seam returns [`SpecLockHold::no_lock`].
+#[must_use = "dropping the hold releases the specs.lock flock"]
+pub struct SpecLockHold {
+    _guard: Option<crate::artifacts::SpecLockGuard>,
+}
+
+impl SpecLockHold {
+    /// A no-op hold for a seam that acquires no real lock file.
+    pub fn no_lock() -> Self {
+        Self { _guard: None }
+    }
+}
+
 /// The session's injectable I/O seam: every database, layout-root or git
 /// operation [`SessionServer`] performs, so a fake implementation can stand in
 /// for the database and the layout in a pure in-memory test.
@@ -119,6 +134,53 @@ pub trait SessionIo {
     fn previous_scan(&self) -> Option<PreviousScan> {
         None
     }
+
+    /// Acquires the exclusive blocking `apg/.trans/specs.lock` flock for the
+    /// transient/reproject/pending-removal critical section, held until the
+    /// returned guard drops.
+    fn acquire_spec_lock(&self, apg_root: &Path) -> anyhow::Result<SpecLockHold>;
+
+    /// Attempts the same exclusive `apg/.trans/specs.lock` flock as
+    /// [`SessionIo::acquire_spec_lock`] without blocking: `Ok(Some(hold))`
+    /// when acquired, `Ok(None)` on contention, and `Err` on any other
+    /// failure.
+    fn try_acquire_spec_lock(&self, apg_root: &Path) -> anyhow::Result<Option<SpecLockHold>>;
+
+    /// Runs the project membership guard for `project`, or the universal
+    /// project-context guard when `project` is `None`.
+    fn membership_guard(&self, apg_root: &Path, project: Option<&str>) -> anyhow::Result<()>;
+
+    /// Answers whether `apg_root`'s `apg/.trans/db.lbug` exists.
+    fn db_present(&self, apg_root: &Path) -> bool;
+
+    /// Captures the git state of the repo containing `apg_root`.
+    fn git_state(&self, apg_root: &Path) -> crate::git::GitState;
+
+    /// Evaluates freshness from one captured `GitState`, the held-handle
+    /// probes (`recorded_scan`, `pending_state`, `schema_compatible`,
+    /// `authored_digest`, `previous_scan`) and the tree authored digest.
+    fn freshness_snapshot(
+        &self,
+        apg_root: &Path,
+        current: crate::git::GitState,
+    ) -> crate::git::FreshnessSnapshot;
+
+    /// Assembles the project's transient records, substituting `substitute`
+    /// for its listed file (or appending it when the listing omits it).
+    fn assembled_records(
+        &self,
+        apg_root: &Path,
+        project: &str,
+        substitute: Option<(&Path, &[Record])>,
+    ) -> anyhow::Result<Vec<Record>>;
+
+    /// Writes `records` as JSONL atomically: a non-empty set is written to a
+    /// `.tmp` sibling and renamed over `path`; an empty set removes `path`.
+    fn write_jsonl_atomic(&self, path: &Path, records: &[Record]) -> anyhow::Result<()>;
+
+    /// Canonicalises `path` for identity comparison, tolerating a missing
+    /// leaf (a staged deletion) and falling back to the lexical path.
+    fn canonical_path(&self, path: &Path) -> PathBuf;
 }
 
 impl SessionIo for ArtifactDb {
@@ -210,6 +272,77 @@ impl SessionIo for ArtifactDb {
 
     fn previous_scan(&self) -> Option<PreviousScan> {
         ArtifactDb::capture_previous_scan_from_db(self)
+    }
+
+    fn acquire_spec_lock(&self, apg_root: &Path) -> anyhow::Result<SpecLockHold> {
+        Ok(SpecLockHold {
+            _guard: Some(crate::artifacts::acquire_spec_lock(apg_root)?),
+        })
+    }
+
+    fn try_acquire_spec_lock(&self, apg_root: &Path) -> anyhow::Result<Option<SpecLockHold>> {
+        Ok(
+            crate::artifacts::try_acquire_spec_lock(apg_root)?.map(|guard| SpecLockHold {
+                _guard: Some(guard),
+            }),
+        )
+    }
+
+    fn membership_guard(&self, apg_root: &Path, project: Option<&str>) -> anyhow::Result<()> {
+        match project {
+            Some(project) => crate::git::require_membership(apg_root, project),
+            None => crate::git::require_project_context(apg_root),
+        }
+    }
+
+    fn db_present(&self, apg_root: &Path) -> bool {
+        apg_root.join(crate::specs::TRANS).join("db.lbug").exists()
+    }
+
+    fn git_state(&self, apg_root: &Path) -> crate::git::GitState {
+        crate::git::git_state(apg_root)
+    }
+
+    fn freshness_snapshot(
+        &self,
+        apg_root: &Path,
+        current: crate::git::GitState,
+    ) -> crate::git::FreshnessSnapshot {
+        crate::git::freshness_snapshot_with_probes(
+            apg_root,
+            current,
+            || Ok(true),
+            || self.recorded_scan(),
+            || self.pending_state(),
+            || self.schema_compatible(),
+            || self.authored_digest(),
+            || crate::splice::seed::tree_authored_identity_with(apg_root, self.previous_scan()),
+        )
+    }
+
+    fn assembled_records(
+        &self,
+        apg_root: &Path,
+        project: &str,
+        substitute: Option<(&Path, &[Record])>,
+    ) -> anyhow::Result<Vec<Record>> {
+        crate::artifacts::project::assembled_records(apg_root, project, substitute)
+    }
+
+    fn write_jsonl_atomic(&self, path: &Path, records: &[Record]) -> anyhow::Result<()> {
+        if records.is_empty() {
+            return crate::specs::write_jsonl(path, records);
+        }
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        crate::specs::write_jsonl(&tmp, records)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    fn canonical_path(&self, path: &Path) -> PathBuf {
+        crate::git::state::canonical_allow_missing(path)
     }
 }
 
@@ -411,17 +544,22 @@ impl<I: SessionIo> SessionServer<I> {
     /// projects its delta on the held handle: its `args` is an object carrying
     /// `path` (the file path), `project` (the project id) and `records` (the
     /// serialised [`Record`] list). The membership guard (project membership,
-    /// or any project context for the universal `_invariants.jsonl` ledger) and
-    /// the refuse-on-stale gate run first — one captured `GitState` passed
-    /// into [`freshness_snapshot_with_probes`](crate::git::freshness_snapshot_with_probes)
-    /// beside the held handle's probes — then the delta is computed from the
-    /// assembled transient records before and after this write
-    /// ([`assembled_records`](crate::artifacts::project::assembled_records) +
+    /// or any project context for the universal `_invariants.jsonl` ledger)
+    /// through [`SessionIo::membership_guard`] runs first, then the pending
+    /// durable queue is drained through [`durable::drain_pending_with`] over
+    /// [`SessionIo::commit_pending`] whatever `request.durable` says, so the
+    /// refuse-on-stale gate never reads stale for an earlier applied write's
+    /// own pending durable step (a drain error answers one `error` line
+    /// carrying `durable step failed: …`), and the refuse-on-stale gate
+    /// runs next — one captured `GitState` through [`SessionIo::git_state`]
+    /// passed into [`SessionIo::freshness_snapshot`] beside the held handle's
+    /// probes — then the delta is computed from the assembled transient records
+    /// before and after this write ([`SessionIo::assembled_records`] +
     /// [`transient_delta`](crate::artifacts::project::transient_delta)), the
-    /// file is written atomically (or removed for an empty record set), the
-    /// delta is applied in one transaction through
-    /// [`SessionIo::apply_projection`], and every `PlanPhase`'s derived
-    /// completion is reprojected through
+    /// file is written atomically (or removed for an empty record set) through
+    /// [`SessionIo::write_jsonl_atomic`], the delta is applied in one
+    /// transaction through [`SessionIo::apply_projection`], and every
+    /// `PlanPhase`'s derived completion is reprojected through
     /// [`SessionIo::reproject_plan_completion`]. It answers one `ok` response
     /// line (result null) or one `error` line carrying the refusal.
     ///
@@ -438,8 +576,8 @@ impl<I: SessionIo> SessionServer<I> {
     ///
     /// The `transient`, `reproject` and `pending-removal` operations each hold
     /// the exclusive `apg/.trans/specs.lock` flock
-    /// ([`crate::artifacts::acquire_spec_lock`]) across their whole critical
-    /// section and release it on the reply.
+    /// ([`SessionIo::acquire_spec_lock`]) across their whole critical section
+    /// and release it on the reply.
     ///
     /// The `close` operation requires no arguments and changes no state: it
     /// answers one `ok` response line (result null), acknowledging a close
@@ -571,15 +709,7 @@ impl<I: SessionIo> SessionServer<I> {
                 let deletes: Vec<PathBuf> = match args.get("deletes") {
                     None => Vec::new(),
                     Some(value) => match serde_json::from_value::<Vec<PathBuf>>(value.clone()) {
-                        Ok(deletes) => {
-                            // Normalise each client delete path against the session's
-                            // canonical layout root so a caller whose root is a symlinked
-                            // or alias spelling of the session's still matches.
-                            deletes
-                                .into_iter()
-                                .map(|path| crate::git::state::canonical_allow_missing(&path))
-                                .collect()
-                        }
+                        Ok(deletes) => deletes,
                         Err(err) => {
                             return failure(format!("write request `deletes` is malformed: {err}"));
                         }
@@ -588,7 +718,15 @@ impl<I: SessionIo> SessionServer<I> {
                 let Some(handle) = self.handle.as_ref() else {
                     return failure("session database handle is not open".to_string());
                 };
-                let disk_base = match handle.read_existing_nodes(&self.apg_root) {
+                // Normalise the layout root and each client delete path through
+                // the seam so a caller whose root is a symlinked or alias
+                // spelling of the session's still matches.
+                let apg_root = handle.canonical_path(&self.apg_root);
+                let deletes: Vec<PathBuf> = deletes
+                    .into_iter()
+                    .map(|path| handle.canonical_path(&path))
+                    .collect();
+                let disk_base = match handle.read_existing_nodes(&apg_root) {
                     Ok(nodes) => nodes,
                     Err(err) => return failure(format!("write failed: {err:#}")),
                 };
@@ -597,15 +735,16 @@ impl<I: SessionIo> SessionServer<I> {
                     Err(err) => return failure(format!("write failed: {err:#}")),
                 };
                 let pending = match durable::apply_write_over(
-                    &self.apg_root,
+                    &apg_root,
                     &disk_base,
                     &writes,
                     &deletes,
                     &self.pending,
                     &scanned,
                     &planned,
-                    |records| handle.append_transient_records(&self.apg_root, records),
+                    |records| handle.append_transient_records(&apg_root, records),
                     &|deletes, records| handle.apply_projection(deletes, records),
+                    |path| handle.canonical_path(path),
                 ) {
                     Ok(pending) => pending,
                     Err(err) => return failure(format!("write failed: {err:#}")),
@@ -637,11 +776,14 @@ impl<I: SessionIo> SessionServer<I> {
                 {
                     return failure(format!("durable step failed: {err:#}"));
                 }
-                let disk_base = match handle.read_existing_nodes(&self.apg_root) {
+                let apg_root = handle.canonical_path(&self.apg_root);
+                let disk_base = match handle.read_existing_nodes(&apg_root) {
                     Ok(nodes) => nodes,
                     Err(err) => return failure(format!("nodes read failed: {err:#}")),
                 };
-                let applied = durable::applied_base(&self.apg_root, &disk_base, &self.pending);
+                let applied = durable::applied_base(&apg_root, &disk_base, &self.pending, |path| {
+                    handle.canonical_path(path)
+                });
                 let result = match serde_json::to_value(applied) {
                     Ok(result) => result,
                     Err(err) => return failure(format!("nodes encoding failed: {err}")),
@@ -683,61 +825,75 @@ impl<I: SessionIo> SessionServer<I> {
                 let Some(handle) = self.handle.as_ref() else {
                     return failure("session database handle is not open".to_string());
                 };
-                let _lock = match crate::artifacts::acquire_spec_lock(&self.apg_root) {
+                let _lock = match handle.acquire_spec_lock(&self.apg_root) {
                     Ok(guard) => guard,
                     Err(err) => return failure(format!("transient write failed: {err:#}")),
                 };
                 let path = Path::new(path);
-                let universal = path.file_name().is_some_and(|n| n == "_invariants.jsonl");
-                let gate = if universal {
-                    crate::git::require_project_context(&self.apg_root)
-                } else {
-                    crate::git::require_membership(&self.apg_root, project)
-                };
-                if let Err(err) = gate {
-                    return failure(format!("{err:#}"));
-                }
-                let has_db = self
-                    .apg_root
-                    .join(crate::specs::TRANS)
-                    .join("db.lbug")
-                    .exists();
-                if has_db {
-                    // One-capture handoff: the single `GitState` read is taken
-                    // here and passed into the probe seam, which never re-reads
-                    // the tree; its snapshot carries this same value. The
-                    // database facts come from the held handle's probes, so no
-                    // nested session request runs.
-                    let current = crate::git::git_state(&self.apg_root);
-                    let snapshot = crate::git::freshness_snapshot_with_probes(
-                        &self.apg_root,
-                        current,
-                        || Ok(true),
-                        || handle.recorded_scan(),
-                        || handle.pending_state(),
-                        || handle.schema_compatible(),
-                        || handle.authored_digest(),
-                        || {
-                            crate::splice::seed::tree_authored_identity_with(
-                                &self.apg_root,
-                                handle.previous_scan(),
-                            )
-                        },
-                    );
-                    if let Some(message) = crate::git::refusal_message_from_snapshot(snapshot) {
-                        return failure(message);
+                let guard_refusal =
+                    match crate::artifacts::project::transient_funnel_guard(path, project) {
+                        crate::artifacts::project::TransientFunnelGuard::ProjectContext => {
+                            handle.membership_guard(&self.apg_root, None)
+                        }
+                        crate::artifacts::project::TransientFunnelGuard::ProjectMembership(
+                            name,
+                        ) => handle.membership_guard(&self.apg_root, Some(&name)),
                     }
+                    .err()
+                    .map(|err| format!("{err:#}"));
+                // Guard refusal precedes the durable drain, the database probe
+                // and the snapshot, so only the guard can refuse here.
+                if let crate::artifacts::project::TransientFunnelGate::Refuse(message) =
+                    crate::artifacts::project::transient_funnel_gate(
+                        &self.apg_root,
+                        guard_refusal,
+                        true,
+                        None,
+                    )
+                {
+                    return failure(message);
+                }
+                // A preceding applied write's pending durable step moves the
+                // tree the freshness gate compares against, so commit the
+                // pending queue before capturing the snapshot.
+                if let Err(err) = durable::drain_pending_with(&mut self.pending, |pending| {
+                    handle.commit_pending(pending)
+                }) {
+                    return failure(format!("durable step failed: {err:#}"));
+                }
+                let has_db = handle.db_present(&self.apg_root);
+                let snapshot_refusal = if has_db {
+                    // One-capture handoff: the single `GitState` read is taken
+                    // through the seam and passed into the freshness snapshot,
+                    // which never re-reads the tree; its snapshot carries this
+                    // same value. The database facts come from the held handle's
+                    // probes, so no nested session request runs.
+                    let current = handle.git_state(&self.apg_root);
+                    let snapshot = handle.freshness_snapshot(&self.apg_root, current);
+                    crate::git::refusal_message_from_snapshot(snapshot)
+                } else {
+                    None
+                };
+                // A transient write without a database skips the freshness gate
+                // and still writes its JSONL (pinned by the invariants-ledger
+                // FakeIo test), so the gate only applies with a present db.
+                if has_db
+                    && let crate::artifacts::project::TransientFunnelGate::Refuse(message) =
+                        crate::artifacts::project::transient_funnel_gate(
+                            &self.apg_root,
+                            None,
+                            has_db,
+                            snapshot_refusal,
+                        )
+                {
+                    return failure(message);
                 }
                 let delta = if has_db && path.starts_with(self.apg_root.join(crate::specs::TRANS)) {
-                    let before = match crate::artifacts::project::assembled_records(
-                        &self.apg_root,
-                        project,
-                        None,
-                    ) {
+                    let before = match handle.assembled_records(&self.apg_root, project, None) {
                         Ok(records) => records,
                         Err(err) => return failure(format!("transient write failed: {err:#}")),
                     };
-                    let after = match crate::artifacts::project::assembled_records(
+                    let after = match handle.assembled_records(
                         &self.apg_root,
                         project,
                         Some((path, &records)),
@@ -754,19 +910,17 @@ impl<I: SessionIo> SessionServer<I> {
                 } else {
                     None
                 };
-                if records.is_empty() {
-                    if let Err(err) = crate::specs::write_jsonl(path, &records) {
-                        return failure(format!("transient write failed: {err:#}"));
-                    }
-                } else {
-                    let mut tmp = path.as_os_str().to_owned();
-                    tmp.push(".tmp");
-                    let tmp = PathBuf::from(tmp);
-                    if let Err(err) = crate::specs::write_jsonl(&tmp, &records) {
-                        return failure(format!("transient write failed: {err:#}"));
-                    }
-                    if let Err(err) = std::fs::rename(&tmp, path) {
-                        return failure(format!("transient write failed: {err:#}"));
+                // The seam has no path-existence probe; an empty record set is
+                // treated as the remove-existing case, and the write path's
+                // empty-set write removes an existing file and is a no-op on an
+                // absent path (creating no parent directory).
+                match crate::artifacts::project::transient_write_action(&records, true) {
+                    crate::artifacts::project::TransientWriteAction::NoOp => {}
+                    crate::artifacts::project::TransientWriteAction::Remove
+                    | crate::artifacts::project::TransientWriteAction::AtomicWrite => {
+                        if let Err(err) = handle.write_jsonl_atomic(path, &records) {
+                            return failure(format!("transient write failed: {err:#}"));
+                        }
                     }
                 }
                 if let Some((deletes, after)) = delta {
@@ -778,13 +932,6 @@ impl<I: SessionIo> SessionServer<I> {
                     {
                         return failure(format!("transient write failed: {err:#}"));
                     }
-                }
-                if request.durable
-                    && let Err(err) = durable::drain_pending_with(&mut self.pending, |pending| {
-                        handle.commit_pending(pending)
-                    })
-                {
-                    return failure(format!("durable step failed: {err:#}"));
                 }
                 vec![protocol::Response {
                     status: "ok".to_string(),
@@ -812,7 +959,7 @@ impl<I: SessionIo> SessionServer<I> {
                 let Some(handle) = self.handle.as_ref() else {
                     return failure("session database handle is not open".to_string());
                 };
-                let _lock = match crate::artifacts::acquire_spec_lock(&self.apg_root) {
+                let _lock = match handle.acquire_spec_lock(&self.apg_root) {
                     Ok(guard) => guard,
                     Err(err) => return failure(format!("reproject failed: {err:#}")),
                 };
@@ -843,7 +990,7 @@ impl<I: SessionIo> SessionServer<I> {
                 let Some(handle) = self.handle.as_ref() else {
                     return failure("session database handle is not open".to_string());
                 };
-                let _lock = match crate::artifacts::acquire_spec_lock(&self.apg_root) {
+                let _lock = match handle.acquire_spec_lock(&self.apg_root) {
                     Ok(guard) => guard,
                     Err(err) => return failure(format!("pending-removal failed: {err:#}")),
                 };
@@ -1015,7 +1162,7 @@ impl<I: SessionIo> SessionServer<I> {
     ///
     /// A queued `transient`, `reproject` or `pending-removal` request is
     /// dispatched only while holding `specs.lock`: while Active, `run` attempts
-    /// [`crate::artifacts::try_acquire_spec_lock`] non-blockingly before
+    /// [`SessionIo::try_acquire_spec_lock`] non-blockingly before
     /// dispatching one, parks a contended request in a FIFO parked list so the
     /// queue keeps serving the other queued requests, and retries the parked
     /// list on a short poll until the lock is acquired.
@@ -1113,6 +1260,10 @@ impl<I: SessionIo> SessionServer<I> {
                 "transient" | "reproject" | "pending-removal"
             )
         };
+        let try_acquire_spec_lock = |io: Option<&I>, apg_root: &Path| match io {
+            Some(io) => io.try_acquire_spec_lock(apg_root),
+            None => anyhow::bail!("session database handle is not open"),
+        };
         loop {
             // While a request waits for `specs.lock`, poll on a short interval
             // instead of the idle deadline, and treat a poll timeout as a retry
@@ -1150,7 +1301,7 @@ impl<I: SessionIo> SessionServer<I> {
                     // Keep eligible requests in FIFO order behind the parked ones.
                     parked.push_back((request, responder));
                 } else {
-                    match crate::artifacts::try_acquire_spec_lock(&self.apg_root) {
+                    match try_acquire_spec_lock(self.handle.as_ref(), &self.apg_root) {
                         Ok(Some(guard)) => {
                             let responses = self.dispatch(&request);
                             drop(guard);
@@ -1167,7 +1318,7 @@ impl<I: SessionIo> SessionServer<I> {
                 }
             }
             while let Some((request, responder)) = parked.pop_front() {
-                let guard = match crate::artifacts::try_acquire_spec_lock(&self.apg_root) {
+                let guard = match try_acquire_spec_lock(self.handle.as_ref(), &self.apg_root) {
                     Ok(Some(guard)) => Some(guard),
                     Ok(None) => {
                         parked.push_front((request, responder));
@@ -1218,7 +1369,7 @@ impl<I: SessionIo> SessionServer<I> {
                 let responses = self.dispatch(&request);
                 let _ = responder.send(responses);
             } else {
-                match crate::artifacts::try_acquire_spec_lock(&self.apg_root) {
+                match try_acquire_spec_lock(self.handle.as_ref(), &self.apg_root) {
                     Ok(Some(guard)) => {
                         let responses = self.dispatch(&request);
                         drop(guard);

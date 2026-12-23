@@ -422,6 +422,21 @@
       "kind": "is-role",
       "source": "solution.component.cli-session-delete-path-normalisation",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.artifact-write-decisions",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.write-sink",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.session-io-seam",
+      "properties": {}
     }
   ]
 }

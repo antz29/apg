@@ -46,6 +46,28 @@ fn assembled_of(nodes: &[NodeFile]) -> BTreeMap<String, &NodeFile> {
         .collect()
 }
 
+/// The sample spine tree the `ingest_nodes` rows mirror from the demoted
+/// `layers_e2e` arms: a service `driven-by` a requirement, a component
+/// `realises` the service, and the component is `implemented-by` a code FQN.
+/// Fully paired in/out halves.
+fn ingest_spine_tree() -> Vec<NodeFile> {
+    let mut req = node("requirements", "requirement", "place-order");
+    req.in_edges
+        .push(in_edge("driven-by", "domain.service.checkout"));
+    let mut svc = node("domain", "service", "checkout");
+    svc.out.push(out_edge(
+        "driven-by",
+        "requirements.requirement.place-order",
+    ));
+    svc.in_edges
+        .push(in_edge("realises", "solution.component.payments"));
+    let mut comp = node("solution", "component", "payments");
+    comp.out
+        .push(out_edge("realises", "domain.service.checkout"));
+    comp.out.push(out_edge("implemented-by", "apg.main"));
+    vec![req, svc, comp]
+}
+
 /// Assert the cardinality errors contain exactly the named rule fragment.
 fn assert_error(nodes: &[NodeFile], fragment: &str) {
     let errors = validate_cardinalities(&assembled_of(nodes), None, Context::Lint);
@@ -53,6 +75,161 @@ fn assert_error(nodes: &[NodeFile], fragment: &str) {
         errors.iter().any(|e| e.contains(fragment)),
         "expected an error containing `{fragment}`, got {errors:?}"
     );
+}
+
+/// A [`WriteSink`] spy delegating to a [`MemWriteSink`] and recording every
+/// seam call it forwards, so a gate-refusal row asserts nothing was read,
+/// staged, projected or committed before the refusal. It also carries the
+/// injected gate state a write-after-non-durable-write row needs: a preceding
+/// non-durable write's pending durable step keeps the stale probe answering
+/// stale until a durable request drains it, while a real external edit is not
+/// drained by any request and keeps reading stale. Not a test, so it stays
+/// outside the tier submodules.
+struct SeamSpy<'a> {
+    inner: &'a MemWriteSink,
+    calls: std::cell::RefCell<Vec<&'static str>>,
+    pending_durable: std::cell::Cell<bool>,
+    external_edit: std::cell::Cell<bool>,
+}
+
+impl<'a> SeamSpy<'a> {
+    fn new(inner: &'a MemWriteSink) -> Self {
+        Self {
+            inner,
+            calls: std::cell::RefCell::new(Vec::new()),
+            pending_durable: std::cell::Cell::new(false),
+            external_edit: std::cell::Cell::new(false),
+        }
+    }
+
+    fn calls(&self) -> Vec<&'static str> {
+        self.calls.borrow().clone()
+    }
+
+    fn record(&self, call: &'static str) {
+        self.calls.borrow_mut().push(call);
+    }
+
+    /// Model a preceding non-durable write whose durable step is still pending.
+    fn set_pending_durable(&self, pending: bool) {
+        self.pending_durable.set(pending);
+    }
+
+    /// Model a real external edit the durable read barrier cannot drain.
+    fn set_external_edit(&self, external: bool) {
+        self.external_edit.set(external);
+    }
+}
+
+impl WriteSink for SeamSpy<'_> {
+    fn read_existing_nodes(&self, apg_root: &std::path::Path) -> anyhow::Result<Vec<NodeFile>> {
+        self.record("read_existing_nodes");
+        self.inner.read_existing_nodes(apg_root)
+    }
+
+    fn read_prior(&self, path: &std::path::Path) -> Option<Vec<u8>> {
+        self.record("read_prior");
+        self.inner.read_prior(path)
+    }
+
+    fn write_file(&self, path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+        self.record("write_file");
+        self.inner.write_file(path, bytes)
+    }
+
+    fn delete_file(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        self.record("delete_file");
+        self.inner.delete_file(path)
+    }
+
+    fn restore_file(&self, path: &std::path::Path, prior: Option<&[u8]>) {
+        self.record("restore_file");
+        self.inner.restore_file(path, prior);
+    }
+
+    fn commit(
+        &self,
+        apg_root: &std::path::Path,
+        writes: &[&std::path::Path],
+        deletes: &[&std::path::Path],
+    ) -> anyhow::Result<bool> {
+        self.record("commit");
+        self.inner.commit(apg_root, writes, deletes)
+    }
+
+    fn reanchor_scan_meta(&self, apg_root: &std::path::Path) -> anyhow::Result<()> {
+        self.record("reanchor_scan_meta");
+        self.inner.reanchor_scan_meta(apg_root)
+    }
+
+    fn apply_projection(
+        &self,
+        delete_fqns: &BTreeSet<String>,
+        records: &[Record],
+        project: ProjectionApply<'_>,
+    ) -> anyhow::Result<()> {
+        self.record("apply_projection");
+        self.inner.apply_projection(delete_fqns, records, project)
+    }
+
+    fn global_delta_touched(&self, apg_root: &std::path::Path) -> anyhow::Result<bool> {
+        self.record("global_delta_touched");
+        self.inner.global_delta_touched(apg_root)
+    }
+
+    fn require_predecessor(
+        &self,
+        apg_root: &std::path::Path,
+        required: &[StampName],
+    ) -> anyhow::Result<()> {
+        self.record("require_predecessor");
+        self.inner.require_predecessor(apg_root, required)
+    }
+
+    fn db_present(&self, apg_root: &std::path::Path) -> bool {
+        self.record("db_present");
+        self.inner.db_present(apg_root)
+    }
+
+    fn refusal_message(&self, apg_root: &std::path::Path) -> Option<String> {
+        self.record("refusal_message");
+        if self.pending_durable.get() || self.external_edit.get() {
+            return Some("graph is stale — run 'apg scan'".to_string());
+        }
+        self.inner.refusal_message(apg_root)
+    }
+
+    fn require_project_context(&self, apg_root: &std::path::Path) -> anyhow::Result<()> {
+        self.record("require_project_context");
+        self.inner.require_project_context(apg_root)
+    }
+
+    fn request(
+        &self,
+        apg_root: &std::path::Path,
+        request: &crate::session::protocol::Request,
+    ) -> anyhow::Result<Vec<crate::session::protocol::Response>> {
+        self.record("request");
+        if request.durable {
+            // The durable read barrier drains every earlier pending write's
+            // durable step; a real external edit stays stale.
+            self.pending_durable.set(false);
+        }
+        self.inner.request(apg_root, request)
+    }
+
+    fn install_mutation_hook(
+        &self,
+        point: MutationBoundary,
+        hook: Box<dyn FnOnce() -> anyhow::Result<()>>,
+    ) {
+        self.inner.install_mutation_hook(point, hook);
+    }
+
+    fn fire_mutation_hook(&self, point: MutationBoundary) -> anyhow::Result<()> {
+        self.record("fire_mutation_hook");
+        self.inner.fire_mutation_hook(point)
+    }
 }
 
 mod unit {
@@ -1407,6 +1584,44 @@ mod unit {
         assert!(msg.contains("properties"), "{msg}");
     }
 
+    /// A fully paired two-node `contains` cycle passes [`check_edge_pairing`]
+    /// (both halves present and identical) yet is refused by
+    /// [`validate_trees_acyclic`] — pairing checks symmetry, acyclicity
+    /// checks the assembled tree.
+    #[test]
+    fn fully_paired_contains_cycle_passes_pairing_but_fails_acyclicity() {
+        let mut a = node("requirements", "requirement", "a");
+        a.out
+            .push(out_edge("contains", "requirements.requirement.b"));
+        a.in_edges
+            .push(in_edge("contains", "requirements.requirement.b"));
+        let mut b = node("requirements", "requirement", "b");
+        b.out
+            .push(out_edge("contains", "requirements.requirement.a"));
+        b.in_edges
+            .push(in_edge("contains", "requirements.requirement.a"));
+        assert!(check_edge_pairing(&[a, b]).is_ok());
+
+        let universe: BTreeSet<(Layer, String, String)> = BTreeSet::from([
+            (
+                Layer::Requirements,
+                "requirement".to_string(),
+                "a".to_string(),
+            ),
+            (
+                Layer::Requirements,
+                "requirement".to_string(),
+                "b".to_string(),
+            ),
+        ]);
+        let cycle: &[(&str, &str)] = &[
+            ("requirements.requirement.a", "requirements.requirement.b"),
+            ("requirements.requirement.b", "requirements.requirement.a"),
+        ];
+        let err = validate_trees_acyclic(cycle, &universe).unwrap_err();
+        assert!(err.to_string().contains("cycle"), "{err}");
+    }
+
     /// A dangling authored target — parses as `<layer>.<type>.<name>` but no
     /// such node file exists — is an error, not a silent skip.
     #[test]
@@ -1889,6 +2104,175 @@ mod unit {
             )),
             "{records:?}"
         );
+    }
+
+    /// The in-memory core of the demoted `ingest_tree_produces_node_and_edge_records`
+    /// arm: the spine tree yields the three node records at their derived
+    /// `<layer>.<type>.<name>` FQNs, the three edge records
+    /// (driven-by / realises / implemented-by), and nothing from the in-edge
+    /// halves (out is canonical).
+    #[test]
+    fn ingest_tree_produces_node_and_edge_records() {
+        let scanned = code_universe(&["apg.main"]);
+        let planned: BTreeSet<String> = BTreeSet::new();
+        let records = ingest_nodes(&ingest_spine_tree(), &scanned, &planned).unwrap();
+
+        let has_node = |fqn: &str| {
+            records.iter().any(|r| match r {
+                Record::Requirement { fqn: f, .. }
+                | Record::Service { fqn: f, .. }
+                | Record::Component { fqn: f, .. } => f == fqn,
+                _ => false,
+            })
+        };
+        assert!(has_node("requirements.requirement.place-order"));
+        assert!(has_node("domain.service.checkout"));
+        assert!(has_node("solution.component.payments"));
+        // Exactly three node records.
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(
+                    r,
+                    Record::Requirement { .. } | Record::Service { .. } | Record::Component { .. }
+                ))
+                .count(),
+            3
+        );
+        // The spine edges, out-side only.
+        assert!(records.iter().any(|r| matches!(
+            r,
+            Record::DrivenBy { from, to, .. }
+                if from == "domain.service.checkout"
+                    && to == "requirements.requirement.place-order"
+        )));
+        assert!(records.iter().any(|r| matches!(
+            r,
+            Record::Realises { from, to, .. }
+                if from == "solution.component.payments" && to == "domain.service.checkout"
+        )));
+        assert!(records.iter().any(|r| matches!(
+            r,
+            Record::SpecImplementedBy { from, to, .. }
+                if from == "solution.component.payments" && to == "apg.main"
+        )));
+        // The in-edge halves are never emitted (out is canonical).
+        assert!(!records.iter().any(|r| matches!(
+            r,
+            Record::Realises { from, .. } if from == "domain.service.checkout"
+        )));
+    }
+
+    /// The in-memory core of the demoted `ingest_tree_pairing_mismatch_errors`
+    /// arm: an out-edge in one file without the matching in-edge in the
+    /// target's file is an ERROR at ingestion.
+    #[test]
+    fn ingest_tree_pairing_mismatch_errors() {
+        let mut nodes = ingest_spine_tree();
+        // Drop the service's in-edge half: the component's `realises` out-edge
+        // now dangles.
+        nodes[1].in_edges.clear();
+        let scanned = code_universe(&["apg.main"]);
+        let planned: BTreeSet<String> = BTreeSet::new();
+        let err = ingest_nodes(&nodes, &scanned, &planned)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("BOTH endpoint files"), "{err}");
+    }
+
+    /// The in-memory core of the demoted
+    /// `ingest_tree_tolerates_gone_code_ref_and_planned_ingests` arm: a code
+    /// target gone from the scanned graph (and not a planned node) is
+    /// tolerated at ingestion — the claim edge record is still emitted naming
+    /// the missing target, so the graph finalizer drops it with a diagnostic;
+    /// a planned-only FQN ingests fine too.
+    #[test]
+    fn ingest_tree_tolerates_gone_code_ref_and_planned_ingests() {
+        let nodes = ingest_spine_tree();
+        // `apg.main` is neither scanned nor planned → tolerated; the claim
+        // edge is emitted for the finalizer to drop with a diagnostic.
+        let scanned = code_universe(&["apg.other"]);
+        let planned: BTreeSet<String> = BTreeSet::new();
+        let records =
+            ingest_nodes(&nodes, &scanned, &planned).expect("a gone code ref is tolerated");
+        assert!(records.iter().any(|r| matches!(
+            r,
+            Record::SpecImplementedBy { from, to, .. }
+                if from == "solution.component.payments" && to == "apg.main"
+        )));
+        // `apg.main` planned (not scanned) → pending, ingests Ok.
+        let planned = code_universe(&["apg.main"]);
+        let records = ingest_nodes(&nodes, &scanned, &planned).unwrap();
+        assert!(records.iter().any(|r| matches!(
+            r,
+            Record::SpecImplementedBy { from, to, .. }
+                if from == "solution.component.payments" && to == "apg.main"
+        )));
+    }
+
+    /// The in-memory core of the demoted `ingest_tree_refuses_contains_cycles`
+    /// arm: SPEC §3.3 "contains trees acyclic" — pairing alone would pass
+    /// (both halves of every edge are present), but the acyclicity rule stops
+    /// the cycle at ingestion.
+    #[test]
+    fn ingest_tree_refuses_contains_cycles() {
+        let kind = "contains";
+        let a_fqn = "requirements.requirement.a";
+        let b_fqn = "requirements.requirement.b";
+        let mut a = node("requirements", "requirement", "a");
+        a.out.push(out_edge(kind, b_fqn));
+        a.in_edges.push(in_edge(kind, b_fqn));
+        let mut b = node("requirements", "requirement", "b");
+        b.out.push(out_edge(kind, a_fqn));
+        b.in_edges.push(in_edge(kind, a_fqn));
+
+        let empty: BTreeSet<String> = BTreeSet::new();
+        let err = ingest_nodes(&[a, b], &empty, &empty)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cycle"), "{kind}: {err}");
+    }
+
+    /// The in-memory core of the demoted
+    /// `ingest_tree_requires_publishes_subscribes_targets_to_be_events` arm:
+    /// SPEC §3.3 — a `publishes`/`subscribes` target must be an `Entity` with
+    /// `kind: event`; a plain entity (or a target whose file lacks the
+    /// property) is refused and the event-targeted edge ingests.
+    #[test]
+    fn ingest_tree_requires_publishes_subscribes_targets_to_be_events() {
+        let empty: BTreeSet<String> = BTreeSet::new();
+        for kind in ["publishes", "subscribes"] {
+            // Entity (kind: event) → ingests.
+            let mut svc = node("domain", "service", "checkout");
+            svc.out.push(out_edge(kind, "domain.entity.order-placed"));
+            let mut event = node("domain", "entity", "order-placed");
+            event
+                .properties
+                .insert(PROP_KIND.to_string(), "event".to_string());
+            event
+                .in_edges
+                .push(in_edge(kind, "domain.service.checkout"));
+            assert!(
+                ingest_nodes(&[svc, event], &empty, &empty).is_ok(),
+                "{kind} -> Entity(kind:event) must ingest"
+            );
+
+            // A plain Entity (kind: entity) → refused.
+            let mut svc = node("domain", "service", "checkout");
+            svc.out.push(out_edge(kind, "domain.entity.orders"));
+            let mut plain = node("domain", "entity", "orders");
+            plain
+                .properties
+                .insert(PROP_KIND.to_string(), "entity".to_string());
+            plain
+                .in_edges
+                .push(in_edge(kind, "domain.service.checkout"));
+            let err = ingest_nodes(&[svc, plain], &empty, &empty)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(kind), "{kind}: {err}");
+            assert!(err.contains("event"), "{kind}: {err}");
+        }
     }
 
     /// [`records_for_nodes`] is the **partial-delta record seam**: handed a
@@ -3121,10 +3505,223 @@ mod unit {
             MergeOutcome::Conflict(vec!["body".to_string()])
         );
     }
+
+    /// [`write_node`]'s pre-I/O refusal decision table: the layer lookup over
+    /// [`Layer::ALL`] refuses an unknown layer, and the storage policy refuses
+    /// the transient plans layer — both before the name allowlist and before
+    /// any filesystem write.
+    #[test]
+    fn write_node_refusal_table_unknown_layer_and_plans_transience() {
+        let apg_root = std::path::Path::new("/apg-unit-root-must-never-be-written");
+        for (layer, name, expected) in [
+            ("bogus", "valid-name", "unknown layer `bogus`"),
+            (
+                "plans",
+                "valid-name",
+                "layer `plans` is transient (apg/.trans/plans/) — not a durable node-file layer",
+            ),
+            // Both refusals precede the name allowlist check.
+            ("plans", "Not_A_Name", "layer `plans` is transient"),
+            ("bogus", "Not_A_Name", "unknown layer `bogus`"),
+        ] {
+            let node = node(layer, "requirement", name);
+            let err = write_node(apg_root, &node)
+                .expect_err("a refusal row must not write a file")
+                .to_string();
+            assert!(
+                err.contains(expected),
+                "layer={layer} name={name}: expected `{expected}`, got `{err}`"
+            );
+        }
+    }
+
+    /// [`render_node`] → serde parse is a full node-file round-trip:
+    /// layer/type/name/body/properties/out/in all survive, with metadata
+    /// properties stored verbatim as non-identity in the same row.
+    #[test]
+    fn render_node_round_trips_the_whole_node_file() {
+        let mut full = node("domain", "entity", "order");
+        full.body = "the order entity".to_string();
+        // A known key, an unknown metadata key and an empty-valued key.
+        full.properties
+            .insert("kind".to_string(), "event".to_string());
+        full.properties
+            .insert("short-id".to_string(), "42".to_string());
+        full.properties.insert("empty".to_string(), String::new());
+        full.out.push(out_edge(
+            "driven-by",
+            "requirements.requirement.place-order",
+        ));
+        full.in_edges
+            .push(in_edge("reads", "domain.service.checkout"));
+
+        for node in [full, node("global", "constraint", "law")] {
+            let rendered = render_node(&node).expect("a node file renders");
+            let parsed: serde_json::Value =
+                serde_json::from_str(&rendered).expect("rendered node is JSON");
+            let object = parsed.as_object().expect("a node file is a JSON object");
+            assert!(object.contains_key("type"), "wire key `type`: {rendered}");
+            assert!(object.contains_key("in"), "wire key `in`: {rendered}");
+            let round_tripped: NodeFile =
+                serde_json::from_str(&rendered).expect("rendered node parses back");
+            assert_eq!(round_tripped, node);
+        }
+    }
+}
+
+/// A pure in-memory projection double for the `layers` int rows: the two
+/// relational views the DB merge produces — node rows keyed `(label, fqn)`
+/// (kept as a Vec so a duplicate row is observable) and edge rows keyed
+/// `(table, from, to)` (a set). Applying a delta is the DB merge's two steps:
+/// DETACH-delete every named FQN (its node row and every incident edge), then
+/// MERGE each node/edge record of the delta (a node MERGE replaces its row, so
+/// the row list shows no duplicate). No database, filesystem or git I/O.
+#[derive(Clone, Default)]
+struct MemProjection {
+    node_rows: Vec<(String, String)>,
+    edge_rows: BTreeSet<(String, String, String)>,
+}
+
+impl MemProjection {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn apply(&mut self, delete_fqns: &BTreeSet<String>, records: &[Record]) {
+        self.node_rows.retain(|(_, f)| !delete_fqns.contains(f));
+        self.edge_rows
+            .retain(|(_, from, to)| !delete_fqns.contains(from) && !delete_fqns.contains(to));
+        for record in records {
+            if let Some((label, fqn)) = crate::artifacts::node_label_fqn(record) {
+                self.node_rows.retain(|(l, f)| !(l == label && f == fqn));
+                self.node_rows.push((label.to_string(), fqn.to_string()));
+            }
+            if let Some((table, from, to, _)) = crate::artifacts::edge_merge(record) {
+                self.edge_rows
+                    .insert((table.to_string(), from.to_string(), to.to_string()));
+            }
+        }
+    }
+
+    fn has_node(&self, label: &str, fqn: &str) -> bool {
+        self.node_rows.iter().any(|(l, f)| l == label && f == fqn)
+    }
+
+    fn has_edge(&self, table: &str, from: &str, to: &str) -> bool {
+        self.edge_rows
+            .contains(&(table.to_string(), from.to_string(), to.to_string()))
+    }
+}
+
+/// The apply closure a `write_project_with_sink` row drives: validate the
+/// change over the sink's node base against the caller-supplied code universes,
+/// apply the projection delta (the changed FQNs deleted, then the durable
+/// records plus any transient records re-merged) to the in-memory projection
+/// double, and hand the durable step the writes (no deletes).
+fn apply_write_delta(
+    root: &std::path::Path,
+    route: &dyn WriteSink,
+    writes: &[NodeFile],
+    scanned: &BTreeSet<String>,
+    planned: &BTreeSet<String>,
+    transient: &[Record],
+    projection: &std::rc::Rc<std::cell::RefCell<MemProjection>>,
+) -> anyhow::Result<crate::session::durable::PendingWrite> {
+    let base = route.read_existing_nodes(root)?;
+    validate_change_over(root, &base, writes, &[], scanned, planned)?;
+    let mut records = records_for_nodes(writes)?;
+    records.extend(transient.iter().cloned());
+    let delete_fqns: BTreeSet<String> = writes
+        .iter()
+        .map(|n| fqn(layer_of(&n.layer), &n.node_type, &n.name))
+        .collect();
+    let projection = projection.clone();
+    route.apply_projection(&delete_fqns, &records, &|fqns, recs| {
+        projection.borrow_mut().apply(fqns, recs);
+        Ok(())
+    })?;
+    Ok(crate::session::durable::PendingWrite {
+        apg_root: root.to_path_buf(),
+        writes: writes.to_vec(),
+        deletes: Vec::new(),
+    })
+}
+
+/// A pure stand-in for the session's `query_rows` seam, answering
+/// [`crate::splice::seed::seed_authored_identity_with`]'s authored-digest reads
+/// from the in-memory projection: the `Feedback` node-table rows and the
+/// `Feedback -[:Reviews]-> Struct` pair come from the projected rows (with the
+/// Feedback record's fields), every other table/pair answers empty. No
+/// database, filesystem, git or process I/O.
+fn projected_authored_rows<'a>(
+    projection: &'a MemProjection,
+    records: &'a [Record],
+) -> impl Fn(&str) -> anyhow::Result<crate::session::server::QueryRows> + 'a {
+    move |cypher| {
+        // The alias list the digest asks for (`... AS c0, ...` / `... AS
+        // from_fqn, ... AS to_fqn`), so the fake rows carry the names it reads.
+        let aliases: Vec<String> = cypher
+            .split(" AS ")
+            .skip(1)
+            .filter_map(|part| part.split([',', ' ']).next().map(str::to_string))
+            .collect();
+        if cypher.starts_with("MATCH (n:Feedback) RETURN ") {
+            let rows: Vec<serde_json::Map<String, serde_json::Value>> = projection
+                .node_rows
+                .iter()
+                .filter(|(label, _)| label == "Feedback")
+                .filter_map(|(_, fqn)| {
+                    let Record::Feedback {
+                        body,
+                        status,
+                        disposition,
+                        ..
+                    } = records
+                        .iter()
+                        .find(|r| matches!(r, Record::Feedback { fqn: f, .. } if f == fqn))?
+                    else {
+                        return None;
+                    };
+                    let mut row = serde_json::Map::new();
+                    for (alias, value) in aliases.iter().zip([
+                        fqn.as_str(),
+                        body.as_str(),
+                        status.as_str(),
+                        disposition.as_str(),
+                    ]) {
+                        row.insert(alias.clone(), serde_json::Value::String(value.to_string()));
+                    }
+                    Some(row)
+                })
+                .collect();
+            return Ok((aliases, rows));
+        }
+        if cypher.starts_with("MATCH (a:Feedback)-[:Reviews]->(b:Struct) ") {
+            let rows: Vec<serde_json::Map<String, serde_json::Value>> = projection
+                .edge_rows
+                .iter()
+                .filter(|(table, from, to)| {
+                    table == "Reviews"
+                        && projection.has_node("Feedback", from)
+                        && projection.has_node("Struct", to)
+                })
+                .map(|(_, from, to)| {
+                    let mut row = serde_json::Map::new();
+                    for (alias, value) in aliases.iter().zip([from.as_str(), to.as_str()]) {
+                        row.insert(alias.clone(), serde_json::Value::String(value.to_string()));
+                    }
+                    row
+                })
+                .collect();
+            return Ok((aliases, rows));
+        }
+        Ok((Vec::new(), Vec::new()))
+    }
 }
 
 mod int {
     use super::*;
+    use crate::session::durable::PendingWrite;
 
     /// The write funnel itself — not only [`check_edge_pairing`] in isolation —
     /// refuses an assembled post-mutation set whose authored `calls` out half
@@ -3213,6 +3810,47 @@ mod int {
                 &[],
                 &scanned,
                 &planned,
+            )
+            .is_ok()
+        );
+
+        // The symmetric split: planned `details` + real `implemented-by` ->
+        // admitted.
+        let mut pending_details = node("implementation", "note", "n2");
+        pending_details
+            .out
+            .push(out_edge("details", "apg.layers.ingest_tree"));
+        let mut real_impl = node("solution", "component", "checkout");
+        real_impl
+            .out
+            .push(out_edge("implemented-by", "apg.layers.validate_edges"));
+        assert!(
+            validate_change_over(
+                std::path::Path::new(""),
+                &[],
+                &[pending_details, real_impl],
+                &[],
+                &scanned,
+                &planned,
+            )
+            .is_ok()
+        );
+
+        // A language-rooted scanned universe still classifies the bare
+        // authored target Real.
+        let rooted = code_universe(&["rust.apg.layers.validate_edges"]);
+        let mut rooted_note = node("implementation", "note", "n1");
+        rooted_note
+            .out
+            .push(out_edge("details", "apg.layers.validate_edges"));
+        assert!(
+            validate_change_over(
+                std::path::Path::new(""),
+                &[],
+                &[rooted_note],
+                &[],
+                &rooted,
+                &BTreeSet::new(),
             )
             .is_ok()
         );
@@ -3319,6 +3957,309 @@ mod int {
         .unwrap_err()
         .to_string();
         assert!(msg.contains("apg.layers.gone-details"), "{msg}");
+    }
+
+    /// Per-node validation through the funnel: an overwrite of a base node is
+    /// excluded from its own uniqueness universe (so re-writing the same FQN
+    /// is admitted), a fresh add beside the base is admitted, a duplicate
+    /// identity inside the written set is refused naming it, and an invalid
+    /// name is refused by the allowlist (never sanitized).
+    #[test]
+    fn validate_change_over_per_node_uniqueness_table() {
+        let none = BTreeSet::new();
+        let root = std::path::Path::new("");
+        let base = vec![node("requirements", "requirement", "a")];
+
+        assert!(
+            validate_change_over(
+                root,
+                &base,
+                &[node("requirements", "requirement", "b")],
+                &[],
+                &none,
+                &none,
+            )
+            .is_ok()
+        );
+
+        // Overwrite of a base node: the written FQN is excluded from its own
+        // universe, so it does not trip uniqueness.
+        assert!(
+            validate_change_over(
+                root,
+                &base,
+                &[node("requirements", "requirement", "a")],
+                &[],
+                &none,
+                &none,
+            )
+            .is_ok()
+        );
+
+        // Two writes of one identity: the second collides with the first.
+        let msg = validate_change_over(
+            root,
+            &[],
+            &[
+                node("requirements", "requirement", "b"),
+                node("requirements", "requirement", "b"),
+            ],
+            &[],
+            &none,
+            &none,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            msg.contains("duplicate node `requirements.requirement.b`"),
+            "{msg}"
+        );
+
+        let msg = validate_change_over(
+            root,
+            &base,
+            &[node("requirements", "requirement", "Bad Name")],
+            &[],
+            &none,
+            &none,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(msg.contains("name allowlist"), "{msg}");
+    }
+
+    /// Out-edge kind-matrix refusals through the funnel: each written node's
+    /// out-edge batch is validated against the SPEC §4 matrix, plus the
+    /// code-endpoint target rules (`details`, `applies-to`) and the
+    /// `implemented-by` source rule.
+    #[test]
+    fn validate_change_over_out_edge_matrix_refusals_table() {
+        let none = BTreeSet::new();
+        let root = std::path::Path::new("");
+
+        let mut entity = node("domain", "entity", "order");
+        entity
+            .properties
+            .insert(PROP_KIND.to_string(), "entity".to_string());
+        entity
+            .out
+            .push(out_edge("calls", "domain.service.checkout"));
+
+        let mut container = node("solution", "container", "order-api");
+        container
+            .out
+            .push(out_edge("contains", "requirements.requirement.place-order"));
+
+        let mut group = node("domain", "group", "ordering");
+        group
+            .out
+            .push(out_edge("publishes", "domain.entity.order-placed"));
+
+        let mut note = node("implementation", "note", "n1");
+        note.out.push(out_edge("details", "domain.entity.order"));
+
+        let mut constraint = node("implementation", "constraint", "bound");
+        constraint
+            .out
+            .push(out_edge("applies-to", "domain.entity.order"));
+
+        let mut system = node("solution", "system", "commerce");
+        system.out.push(out_edge("implemented-by", "apg.main"));
+
+        let cases: Vec<(NodeFile, &str)> = vec![
+            (entity, "invalid `calls` edge"),
+            (container, "invalid `contains` edge"),
+            (group, "invalid `publishes` edge"),
+            (note, "must be a code identity"),
+            (constraint, "must be a bare scan Language identity"),
+            (system, "must be a Solution Component"),
+        ];
+        for (write, fragment) in cases {
+            let err = validate_change_over(root, &[], &[write], &[], &none, &none)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(fragment), "expected `{fragment}`, got {err}");
+        }
+    }
+
+    /// Assembled `contains` acyclicity: a cycle formed by a proposed change
+    /// over the caller-supplied base is refused (pairing passes first — both
+    /// halves of every edge are present), while an acyclic extension over the
+    /// same base is admitted.
+    #[test]
+    fn validate_change_over_assembled_contains_acyclicity_table() {
+        let none = BTreeSet::new();
+        let root = std::path::Path::new("");
+        let mut a = node("requirements", "requirement", "a");
+        a.out
+            .push(out_edge("contains", "requirements.requirement.b"));
+        let mut b = node("requirements", "requirement", "b");
+        b.in_edges
+            .push(in_edge("contains", "requirements.requirement.a"));
+        let base = vec![a.clone(), b.clone()];
+
+        // Closing the cycle: A contains B (base) + B contains A (written).
+        let mut a2 = a.clone();
+        a2.in_edges
+            .push(in_edge("contains", "requirements.requirement.b"));
+        let mut b2 = b.clone();
+        b2.out
+            .push(out_edge("contains", "requirements.requirement.a"));
+        let err = validate_change_over(root, &base, &[a2, b2], &[], &none, &none)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("contains cycle"), "{err}");
+
+        // Extending the chain A contains B contains C: acyclic, admitted.
+        let mut b3 = b.clone();
+        b3.out
+            .push(out_edge("contains", "requirements.requirement.c"));
+        let mut c = node("requirements", "requirement", "c");
+        c.in_edges
+            .push(in_edge("contains", "requirements.requirement.b"));
+        assert!(validate_change_over(root, &base, &[b3, c], &[], &none, &none).is_ok());
+    }
+
+    /// `publishes`/`subscribes` assembled-target rule: the edge matrix is
+    /// type-only, so the funnel resolves the target node's `kind` — an
+    /// Entity(kind:event) target is admitted and a plain Entity is refused,
+    /// for both kinds, with both halves paired.
+    #[test]
+    fn validate_change_over_publishes_subscribes_event_target_table() {
+        let none = BTreeSet::new();
+        let root = std::path::Path::new("");
+        for kind in ["publishes", "subscribes"] {
+            let mut service = node("domain", "service", "checkout");
+            service
+                .out
+                .push(out_edge(kind, "domain.entity.order-placed"));
+            let mut event = node("domain", "entity", "order-placed");
+            event
+                .properties
+                .insert(PROP_KIND.to_string(), "event".to_string());
+            event
+                .in_edges
+                .push(in_edge(kind, "domain.service.checkout"));
+            assert!(
+                validate_change_over(root, &[], &[service, event], &[], &none, &none).is_ok(),
+                "{kind} -> Entity(kind:event) must be admitted"
+            );
+
+            let mut service = node("domain", "service", "checkout");
+            service.out.push(out_edge(kind, "domain.entity.orders"));
+            let mut plain = node("domain", "entity", "orders");
+            plain
+                .properties
+                .insert(PROP_KIND.to_string(), "entity".to_string());
+            plain
+                .in_edges
+                .push(in_edge(kind, "domain.service.checkout"));
+            let err = validate_change_over(root, &[], &[service, plain], &[], &none, &none)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(kind), "{err}");
+            assert!(err.contains("event"), "{err}");
+        }
+    }
+
+    /// Constraint structure rules through the funnel: a constraint is
+    /// well-formed in every layer that hosts the type (global/tier-local with
+    /// no attachment, implementation narrowed by an `applies-to` Language
+    /// identity), while a plans-layer constraint is refused as a type the
+    /// layer does not host and an implementation constraint's `applies-to`
+    /// must name a bare scan Language identity.
+    #[test]
+    fn validate_change_over_constraint_structure_table() {
+        let none = BTreeSet::new();
+        let root = std::path::Path::new("");
+
+        let mut bounded = node("implementation", "constraint", "bound");
+        bounded.out.push(out_edge("applies-to", "rust"));
+        assert!(
+            validate_change_over(
+                root,
+                &[],
+                &[
+                    node("global", "constraint", "law"),
+                    node("domain", "constraint", "local"),
+                    bounded,
+                ],
+                &[],
+                &none,
+                &none,
+            )
+            .is_ok()
+        );
+
+        let err = validate_change_over(
+            root,
+            &[],
+            &[node("plans", "constraint", "x")],
+            &[],
+            &none,
+            &none,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("does not exist in layer `plans`"), "{err}");
+
+        let mut bad_target = node("implementation", "constraint", "bound");
+        bad_target
+            .out
+            .push(out_edge("applies-to", "domain.entity.order"));
+        let err = validate_change_over(root, &[], &[bad_target], &[], &none, &none)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bare scan Language identity"), "{err}");
+    }
+
+    /// Pairing rows over the assembled set: an in-half whose source supplies
+    /// no matching out-half is refused, a delete path resolves by pure lexical
+    /// identity so deleting both halves removes the edge cleanly, and deleting
+    /// only one half leaves the survivor's half dangling and refused.
+    #[test]
+    fn validate_change_over_pairing_table_over_deletes_and_in_halves() {
+        let none = BTreeSet::new();
+        let root = std::path::Path::new("");
+        let mut actor = node("domain", "actor", "clerk");
+        actor.out.push(out_edge("calls", "domain.service.checkout"));
+        let mut service = node("domain", "service", "checkout");
+        service
+            .in_edges
+            .push(in_edge("calls", "domain.actor.clerk"));
+
+        let err = validate_change_over(
+            root,
+            &[],
+            &[node("domain", "actor", "clerk"), service.clone()],
+            &[],
+            &none,
+            &none,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("has no matching out edge"), "{err}");
+
+        let base = vec![actor, service];
+        let actor_path = std::path::PathBuf::from("layers/domain/actor/clerk.json");
+        let service_path = std::path::PathBuf::from("layers/domain/service/checkout.json");
+
+        assert!(
+            validate_change_over(
+                root,
+                &base,
+                &[],
+                &[actor_path.clone(), service_path],
+                &none,
+                &none,
+            )
+            .is_ok()
+        );
+
+        let err = validate_change_over(root, &base, &[], &[actor_path], &none, &none)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("dangling authored reference"), "{err}");
     }
 
     /// Predecessor-gate decision table over the write path's pure map
@@ -3487,5 +4428,3058 @@ mod int {
                  must add no later-tier requirement (global_touched={global_touched}): {names:?}"
             );
         }
+    }
+
+    /// The write-set ordering decision table over [`MemWriteSink`]:
+    /// [`write_set_with`](super::write::write_set_with) stages each write at
+    /// its derived path in order, then runs the deletes, then makes exactly
+    /// one commit carrying both path lists; an already-absent delete is
+    /// idempotent success; [`write_through_with`] is the write-only primitive
+    /// (no deletes) that re-anchors `scan_meta` once, and a failed re-anchor
+    /// degrades to a warning without failing the write.
+    #[test]
+    fn write_set_with_ordering_table_stages_writes_then_deletes_and_commits_once() {
+        let root = std::path::Path::new("/mem/ordering");
+        let path = |name: &str| node_file_path(root, Layer::Requirements, "requirement", name);
+        let req = |name: &str| node("requirements", "requirement", name);
+
+        let sink = MemWriteSink::new();
+        let a = req("a");
+        let b = req("b");
+        let gone = path("gone");
+        sink.seed_file(&gone, b"OLD".to_vec());
+        let committed = super::write::write_set_with(
+            &sink,
+            root,
+            &[a.clone(), b.clone()],
+            std::slice::from_ref(&gone),
+        )
+        .unwrap();
+        assert!(committed);
+        assert_eq!(
+            sink.writes(),
+            vec![
+                (path("a"), render_node(&a).unwrap().into_bytes()),
+                (path("b"), render_node(&b).unwrap().into_bytes()),
+            ]
+        );
+        assert_eq!(sink.deletes(), vec![gone.clone()]);
+        assert_eq!(
+            sink.commits(),
+            vec![(vec![path("a"), path("b")], vec![gone.clone()])]
+        );
+        assert_eq!(
+            sink.files().keys().cloned().collect::<Vec<_>>(),
+            vec![path("a"), path("b")]
+        );
+        assert!(sink.restores().is_empty());
+
+        // write_through_with: write-only, one commit, re-anchor once.
+        let sink = MemWriteSink::new();
+        write_through_with(&sink, root, std::slice::from_ref(&a)).unwrap();
+        assert!(sink.deletes().is_empty());
+        assert_eq!(sink.commits(), vec![(vec![path("a")], Vec::new())]);
+        assert_eq!(sink.reanchor_count(), 1);
+
+        // A failed re-anchor degrades to a warning — the write still succeeds.
+        let sink = MemWriteSink::new();
+        sink.set_reanchor_failure(Some("reanchor boom"));
+        write_through_with(&sink, root, std::slice::from_ref(&a)).unwrap();
+        assert_eq!(sink.reanchor_count(), 1);
+
+        // An already-absent delete is success, not failure: idempotent
+        // removal, still exactly one commit.
+        let sink = MemWriteSink::new();
+        let absent = path("never-there");
+        assert!(
+            super::write::write_set_with(&sink, root, &[], std::slice::from_ref(&absent)).unwrap()
+        );
+        assert_eq!(sink.deletes(), vec![absent.clone()]);
+        assert!(sink.files().is_empty());
+        assert_eq!(sink.commits(), vec![(Vec::new(), vec![absent])]);
+        assert!(sink.restores().is_empty());
+    }
+
+    /// The pre-check refusal table over [`MemWriteSink`]: a plans-layer node,
+    /// an allowlist-violating name, a duplicate derived path, an unknown
+    /// layer, and a write-vs-delete path overlap are each refused before any
+    /// sink write, delete, commit or restore — the sink stays untouched, and
+    /// `write_through_with` never re-anchors.
+    #[test]
+    fn write_set_with_precheck_refusals_write_nothing() {
+        let root = std::path::Path::new("/mem/precheck");
+        let x_path = node_file_path(root, Layer::Requirements, "requirement", "x");
+        let cases: Vec<(&str, Vec<NodeFile>, Vec<std::path::PathBuf>, &str)> = vec![
+            (
+                "plans layer",
+                vec![node("plans", "task", "t1")],
+                Vec::new(),
+                "plans",
+            ),
+            (
+                "allowlist-violating name",
+                vec![node("requirements", "requirement", "Bad Name")],
+                Vec::new(),
+                "allowlist",
+            ),
+            (
+                "duplicate write path",
+                vec![
+                    node("requirements", "requirement", "dup"),
+                    node("requirements", "requirement", "dup"),
+                ],
+                Vec::new(),
+                "duplicate",
+            ),
+            (
+                "unknown layer",
+                vec![node("bogus", "thing", "x")],
+                Vec::new(),
+                "unknown layer",
+            ),
+            (
+                "write-vs-delete overlap",
+                vec![node("requirements", "requirement", "x")],
+                vec![x_path.clone()],
+                "both written and deleted",
+            ),
+        ];
+        for (case, writes, deletes, fragment) in cases {
+            let sink = MemWriteSink::new();
+            let err = super::write::write_set_with(&sink, root, &writes, &deletes)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(fragment),
+                "{case}: expected `{fragment}` in `{err}`"
+            );
+            assert!(sink.writes().is_empty(), "{case}: no staged write");
+            assert!(sink.deletes().is_empty(), "{case}: no delete");
+            assert!(sink.commits().is_empty(), "{case}: no commit");
+            assert!(sink.restores().is_empty(), "{case}: no rollback restore");
+            assert!(sink.files().is_empty(), "{case}: sink untouched");
+        }
+
+        let sink = MemWriteSink::new();
+        assert!(write_through_with(&sink, root, &[node("plans", "task", "t1")]).is_err());
+        assert_eq!(sink.reanchor_count(), 0);
+        assert!(sink.writes().is_empty());
+        assert!(sink.commits().is_empty());
+    }
+
+    /// The rollback decision table over [`MemWriteSink`]: a mid-write failure,
+    /// a delete failure and a commit failure each restore every affected
+    /// path — prior bytes written back, fresh paths removed, deleted files
+    /// rolled back to their prior bytes — best-effort across the whole
+    /// affected path list, with no commit on the write/delete failures and no
+    /// `scan_meta` re-anchor after a commit failure.
+    #[test]
+    fn write_set_with_failure_rollback_table_restores_prior_bytes_and_removes_fresh_paths() {
+        let root = std::path::Path::new("/mem/rollback");
+        let path = |name: &str| node_file_path(root, Layer::Requirements, "requirement", name);
+        let req = |name: &str, body: &str| {
+            let mut n = node("requirements", "requirement", name);
+            n.body = body.to_string();
+            n
+        };
+        let prior = b"OLD CONTENT".to_vec();
+
+        // Mid-write failure: pre-existing bytes restored, fresh path removed,
+        // the failing path never lands, no delete, no commit.
+        let sink = MemWriteSink::new();
+        let existing = path("existing");
+        sink.seed_file(&existing, prior.clone());
+        let fresh = path("fresh");
+        let blocked = path("blocked");
+        sink.set_write_failure(Some(blocked.as_path()));
+        let err = super::write::write_set_with(
+            &sink,
+            root,
+            &[
+                req("existing", "new"),
+                req("fresh", "new"),
+                req("blocked", "new"),
+            ],
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("blocked.json"), "{err}");
+        assert_eq!(sink.file(&existing), Some(prior.clone()));
+        assert_eq!(sink.file(&fresh), None);
+        assert_eq!(sink.file(&blocked), None);
+        assert_eq!(
+            sink.restores(),
+            vec![existing.clone(), fresh.clone(), blocked.clone()]
+        );
+        assert_eq!(sink.writes().len(), 2);
+        assert!(sink.deletes().is_empty());
+        assert!(sink.commits().is_empty());
+
+        // Delete failure: the written file is rolled back to its prior bytes
+        // and the delete target is restored to its prior bytes.
+        let sink = MemWriteSink::new();
+        let written = path("written");
+        sink.seed_file(&written, prior.clone());
+        let doomed = path("doomed");
+        sink.seed_file(&doomed, prior.clone());
+        sink.set_delete_failure(Some(doomed.as_path()));
+        let err = super::write::write_set_with(
+            &sink,
+            root,
+            &[req("written", "new")],
+            std::slice::from_ref(&doomed),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("doomed.json"), "{err}");
+        assert_eq!(sink.file(&written), Some(prior.clone()));
+        assert_eq!(sink.file(&doomed), Some(prior.clone()));
+        assert_eq!(sink.restores(), vec![written.clone(), doomed.clone()]);
+        assert!(sink.commits().is_empty());
+
+        // Delete failure with a fresh write and absent delete target: the
+        // fresh path is removed and the absent delete stays absent.
+        let sink = MemWriteSink::new();
+        let fresh2 = path("fresh2");
+        sink.set_delete_failure(Some(doomed.as_path()));
+        assert!(
+            super::write::write_set_with(
+                &sink,
+                root,
+                &[req("fresh2", "new")],
+                std::slice::from_ref(&doomed)
+            )
+            .is_err()
+        );
+        assert_eq!(sink.file(&fresh2), None);
+        assert_eq!(sink.file(&doomed), None);
+        assert_eq!(sink.restores(), vec![fresh2.clone(), doomed.clone()]);
+        assert!(sink.commits().is_empty());
+
+        // Commit failure: the single commit was attempted, then every affected
+        // path is rolled back — updated file to prior bytes, fresh file
+        // removed, deleted file restored.
+        let sink = MemWriteSink::new();
+        let updated = path("updated");
+        sink.seed_file(&updated, prior.clone());
+        let fresh3 = path("fresh3");
+        let deleted = path("deleted");
+        sink.seed_file(&deleted, prior.clone());
+        sink.set_commit_failure(Some("commit boom"));
+        let err = super::write::write_set_with(
+            &sink,
+            root,
+            &[req("updated", "new"), req("fresh3", "new")],
+            std::slice::from_ref(&deleted),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("commit boom"), "{err}");
+        assert_eq!(sink.file(&updated), Some(prior.clone()));
+        assert_eq!(sink.file(&fresh3), None);
+        assert_eq!(sink.file(&deleted), Some(prior.clone()));
+        assert_eq!(
+            sink.restores(),
+            vec![updated.clone(), fresh3.clone(), deleted.clone()]
+        );
+        assert_eq!(sink.commits().len(), 1);
+        assert_eq!(sink.writes().len(), 2);
+        assert_eq!(sink.deletes(), vec![deleted.clone()]);
+
+        // write_through_with never re-anchors after a commit failure.
+        let sink = MemWriteSink::new();
+        sink.set_commit_failure(Some("commit boom"));
+        assert!(write_through_with(&sink, root, &[req("a", "new")]).is_err());
+        assert_eq!(sink.reanchor_count(), 0);
+        assert_eq!(sink.file(&path("a")), None);
+    }
+
+    /// The write-gate decision table over [`MemWriteSink`]:
+    /// [`require_write_gates_with`] checks the predecessor review stamps
+    /// first — the required names derived from the authored layers and the
+    /// sink's injected global-delta answer — then, when a `db.lbug` is
+    /// present, the durable read barrier before the stale-graph refusal is
+    /// consulted. The barrier is the only session call the gate makes (a
+    /// `durable: true` read). The gate probes stage, project and commit
+    /// nothing.
+    #[test]
+    fn require_write_gates_with_predecessor_then_stale_table() {
+        let root = std::path::Path::new("/mem/gates");
+
+        // (case, authored layers, global_touched, predecessor failure,
+        //  db_present, refusal_message) -> expected error fragment, or None.
+        type Case = (
+            &'static str,
+            &'static [Layer],
+            bool,
+            Option<&'static str>,
+            bool,
+            Option<&'static str>,
+            Option<&'static str>,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "the predecessor gate refuses before the stale gate is consulted",
+                &[Layer::Domain],
+                false,
+                Some("predecessor review is not current"),
+                true,
+                Some("graph is stale — run 'apg scan'"),
+                Some("predecessor review is not current"),
+            ),
+            (
+                "a stale graph refuses once the predecessor gate passes",
+                &[Layer::Domain],
+                false,
+                None,
+                true,
+                Some("graph is stale — run 'apg scan'"),
+                Some("graph is stale — run 'apg scan'"),
+            ),
+            (
+                "the stale gate is inert when no db.lbug exists",
+                &[Layer::Domain],
+                false,
+                None,
+                false,
+                Some("graph is stale"),
+                None,
+            ),
+            (
+                "a fresh graph passes when db.lbug exists",
+                &[Layer::Domain],
+                false,
+                None,
+                true,
+                None,
+                None,
+            ),
+            (
+                "a requirements-only write passes with no stamp and no db",
+                &[Layer::Requirements],
+                false,
+                None,
+                false,
+                None,
+                None,
+            ),
+        ];
+        for (case, layers, global_touched, pred_fail, db_present, refusal, expected) in cases {
+            let sink = MemWriteSink::new();
+            sink.set_global_delta_touched(global_touched);
+            sink.set_predecessor_failure(pred_fail);
+            sink.set_db_present(db_present);
+            sink.set_refusal_message(refusal);
+            let authored: BTreeSet<Layer> = layers.iter().copied().collect();
+            let outcome = require_write_gates_with(&sink, root, &authored);
+            match expected {
+                Some(fragment) => {
+                    let msg = outcome.unwrap_err().to_string();
+                    assert!(
+                        msg.contains(fragment),
+                        "{case}: expected `{fragment}` in `{msg}`"
+                    );
+                }
+                None => outcome.unwrap_or_else(|e| panic!("{case}: {e}")),
+            }
+            // The predecessor check is always the first gate, with the names
+            // derived from the authored layers plus the injected global answer.
+            assert_eq!(
+                sink.predecessor_checks(),
+                vec![super::write::required_predecessors(
+                    &authored,
+                    global_touched
+                )],
+                "{case}: predecessor gate order"
+            );
+            assert!(
+                sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
+                "{case}: gates stage nothing"
+            );
+            assert!(
+                sink.projection_calls().is_empty(),
+                "{case}: gates project nothing"
+            );
+            // The durable read barrier runs whenever a db exists and the
+            // predecessor gate passed; a predecessor refusal returns before it
+            // and no db means the stale gate is never consulted.
+            let barriers = sink.requests();
+            assert_eq!(
+                barriers.len(),
+                usize::from(db_present && pred_fail.is_none()),
+                "{case}: durable read barrier count"
+            );
+            assert!(
+                barriers.iter().all(|r| r.operation == "query" && r.durable),
+                "{case}: the barrier is a durable read"
+            );
+        }
+
+        // The sink-recorded required names follow the injected global-delta
+        // answer for a requirements-only write (exempt unless global touched).
+        let sink = MemWriteSink::new();
+        sink.set_global_delta_touched(true);
+        require_write_gates_with(&sink, root, &BTreeSet::from([Layer::Requirements])).unwrap();
+        assert_eq!(sink.predecessor_checks(), vec![vec![StampName::Global]]);
+        let sink = MemWriteSink::new();
+        require_write_gates_with(&sink, root, &BTreeSet::from([Layer::Domain])).unwrap();
+        assert_eq!(
+            sink.predecessor_checks(),
+            vec![vec![StampName::Requirements]]
+        );
+    }
+
+    /// The session-routed write surface's guard-and-gate decision table over
+    /// [`MemWriteSink`]: [`write_project_authored_with`] runs the project
+    /// context membership guard, then the write gates (whose stale probe is
+    /// preceded by the durable read barrier when a db is present), and only
+    /// then sends the one non-durable session `write` request carrying the
+    /// writes and deletes. A guard or predecessor refusal returns before any
+    /// session request and stages nothing; a stale-graph refusal sends only
+    /// the durable read barrier; a session error response refuses with its
+    /// message.
+    #[test]
+    fn write_project_authored_with_guard_then_gates_before_any_session_request() {
+        let root = std::path::Path::new("/mem/authored");
+        let write = node("requirements", "requirement", "a");
+        let deletes = vec![node_file_path(
+            root,
+            Layer::Requirements,
+            "requirement",
+            "gone",
+        )];
+        let authored = BTreeSet::from([Layer::Requirements]);
+
+        // (case, arm, expected error fragment, predecessor checks recorded,
+        //  durable read barriers sent)
+        type Arm = (&'static str, fn(&MemWriteSink), &'static str, usize, usize);
+        let arms: Vec<Arm> = vec![
+            (
+                "project-context membership guard refuses before the gates",
+                |sink| {
+                    sink.set_project_context_failure(Some(
+                        "mutation refused — not a project worktree",
+                    ))
+                },
+                "mutation refused — not a project worktree",
+                0,
+                0,
+            ),
+            (
+                "predecessor-stamp gate refuses before any session request",
+                |sink| sink.set_predecessor_failure(Some("predecessor review is not current")),
+                "predecessor review is not current",
+                1,
+                0,
+            ),
+            (
+                "stale-graph gate refuses after the durable read barrier",
+                |sink| {
+                    sink.set_db_present(true);
+                    sink.set_refusal_message(Some("graph is stale — run 'apg scan'"));
+                },
+                "graph is stale — run 'apg scan'",
+                1,
+                1,
+            ),
+        ];
+        for (case, arm, fragment, predecessors, barriers) in arms {
+            let sink = MemWriteSink::new();
+            arm(&sink);
+            let msg = write_project_authored_with(
+                &sink,
+                root,
+                std::slice::from_ref(&write),
+                &deletes,
+                &authored,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                msg.contains(fragment),
+                "{case}: expected `{fragment}` in `{msg}`"
+            );
+            assert_eq!(
+                sink.predecessor_checks().len(),
+                predecessors,
+                "{case}: guard → gate order"
+            );
+            let requests = sink.requests();
+            assert_eq!(requests.len(), barriers, "{case}: session request count");
+            for request in &requests {
+                assert_eq!(
+                    request.operation, "query",
+                    "{case}: only the durable read barrier reaches the session"
+                );
+                assert!(request.durable, "{case}: barrier is durable");
+            }
+            assert!(
+                sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
+                "{case}: nothing staged"
+            );
+            assert!(
+                sink.projection_calls().is_empty(),
+                "{case}: nothing projected"
+            );
+        }
+
+        // With a db present and a fresh graph the durable read barrier precedes
+        // the non-durable write request, so the preceding write's pending
+        // durable step is drained before the stale probe is evaluated.
+        let sink = MemWriteSink::new();
+        sink.set_db_present(true);
+        write_project_authored_with(
+            &sink,
+            root,
+            std::slice::from_ref(&write),
+            &deletes,
+            &authored,
+        )
+        .unwrap();
+        let requests = sink.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].operation, "query");
+        assert!(requests[0].durable, "the gate's barrier is a durable read");
+        assert_eq!(requests[1].operation, "write");
+        assert!(!requests[1].durable);
+
+        // Admission: one non-durable `write` session request carrying the
+        // writes and deletes; the session-routed path stages nothing locally.
+        let sink = MemWriteSink::new();
+        write_project_authored_with(
+            &sink,
+            root,
+            std::slice::from_ref(&write),
+            &deletes,
+            &authored,
+        )
+        .unwrap();
+        let requests = sink.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].operation, "write");
+        assert!(!requests[0].durable);
+        assert_eq!(
+            requests[0].args["writes"],
+            serde_json::to_value(std::slice::from_ref(&write)).unwrap()
+        );
+        assert_eq!(
+            requests[0].args["deletes"],
+            serde_json::to_value(&deletes).unwrap()
+        );
+        assert_eq!(
+            sink.predecessor_checks(),
+            vec![Vec::<StampName>::new()],
+            "a requirements-only write requires no predecessor stamp"
+        );
+        assert!(sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty());
+
+        // A session error response refuses with its message.
+        let sink = MemWriteSink::new();
+        sink.set_request_responses(vec![crate::session::protocol::Response {
+            status: "error".to_string(),
+            result: None,
+            error: Some("session write refused".to_string()),
+            rows: Vec::new(),
+            columns: Vec::new(),
+        }]);
+        let msg = write_project_authored_with(
+            &sink,
+            root,
+            std::slice::from_ref(&write),
+            &deletes,
+            &authored,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(msg.contains("session write refused"), "{msg}");
+    }
+
+    /// The in-process sink write path's gate-precondition table over
+    /// [`MemWriteSink`] and [`SeamSpy`]: [`write_project_with_sink`] runs the
+    /// membership guard, then `require_write_gates_with` (predecessor stamps,
+    /// then the durable read barrier and the stale-graph refusal), and any
+    /// refusal returns before the sink is read, staged, projected or committed
+    /// — before either mutation hook fires and before the injected apply
+    /// closure runs. The spy call sequence pins the guard → gate-probe
+    /// ordering.
+    #[test]
+    fn write_project_with_sink_gate_refusals_precede_any_sink_read_stage_or_commit() {
+        let root = std::path::Path::new("/mem/preconditions");
+        let authored = BTreeSet::from([Layer::Requirements]);
+
+        // (case, arm, expected error fragment, expected spy calls)
+        type Case = (
+            &'static str,
+            fn(&MemWriteSink),
+            &'static str,
+            &'static [&'static str],
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "project-context membership guard refuses first",
+                |sink| {
+                    sink.set_project_context_failure(Some(
+                        "mutation refused — not a project worktree",
+                    ))
+                },
+                "mutation refused — not a project worktree",
+                &["require_project_context"],
+            ),
+            (
+                "predecessor-stamp gate refuses before any stale probe",
+                |sink| sink.set_predecessor_failure(Some("predecessor review is not current")),
+                "predecessor review is not current",
+                &[
+                    "require_project_context",
+                    "global_delta_touched",
+                    "require_predecessor",
+                ],
+            ),
+            (
+                "stale-graph gate refuses after the predecessor gate",
+                |sink| {
+                    sink.set_db_present(true);
+                    sink.set_refusal_message(Some("graph is stale — run 'apg scan'"));
+                },
+                "graph is stale — run 'apg scan'",
+                &[
+                    "require_project_context",
+                    "global_delta_touched",
+                    "require_predecessor",
+                    "db_present",
+                    "request",
+                    "refusal_message",
+                ],
+            ),
+        ];
+        for (case, arm, fragment, expected_calls) in cases {
+            let sink = MemWriteSink::new();
+            arm(&sink);
+            let hook_ran = std::rc::Rc::new(std::cell::Cell::new(false));
+            let hook_ran_for_hook = hook_ran.clone();
+            sink.install_mutation_hook(
+                MutationBoundary::BeforeProject,
+                Box::new(move || {
+                    hook_ran_for_hook.set(true);
+                    Ok(())
+                }),
+            );
+            let spy = SeamSpy::new(&sink);
+            let applied = std::rc::Rc::new(std::cell::Cell::new(false));
+            let applied_for_apply = applied.clone();
+            let err = write_project_with_sink(&spy, root, &authored, move |_sink| {
+                applied_for_apply.set(true);
+                anyhow::bail!("apply must not run after a gate refusal")
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.contains(fragment),
+                "{case}: expected `{fragment}` in `{err}`"
+            );
+            assert_eq!(
+                spy.calls(),
+                expected_calls,
+                "{case}: guard then gate-probe order, no read/stage/commit"
+            );
+            let barriers: Vec<_> = sink
+                .requests()
+                .into_iter()
+                .filter(|r| r.operation == "query" && r.durable)
+                .collect();
+            assert_eq!(
+                barriers.len(),
+                usize::from(expected_calls.contains(&"request")),
+                "{case}: durable read barrier count"
+            );
+            assert!(!applied.get(), "{case}: injected apply never runs");
+            assert!(!hook_ran.get(), "{case}: mutation hook never fires");
+            assert!(
+                sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
+                "{case}: nothing staged or committed"
+            );
+            assert!(sink.projection_calls().is_empty(), "{case}: no projection");
+            assert!(sink.files().is_empty(), "{case}: durable store untouched");
+        }
+    }
+
+    /// The tier-arm matrix over the [`MemWriteSink`]/gate seam (the retired e2e
+    /// arm's decisions, pure in memory): a requirements write demands the
+    /// global review while the delta is global-touched, a domain write a
+    /// current `review:requirements`, and a solution write a current
+    /// `review:domain`. Each arm's authored layer reaches
+    /// `require_predecessor` with exactly its names, and the missing-stamp
+    /// refusal returns before the sink is read, staged or committed — no node
+    /// file lands, no projection runs, the mutation hook never fires and the
+    /// injected apply closure never runs.
+    #[test]
+    fn layer_write_precondition_refuses_each_tier_arm_without_touching_the_worktree() {
+        let root = std::path::Path::new("/mem/precondition-arms");
+
+        struct Arm {
+            arm: &'static str,
+            layer: Layer,
+            global_touched: bool,
+            write: NodeFile,
+            required: StampName,
+            missing: &'static str,
+        }
+        let arms = vec![
+            Arm {
+                arm: "requirements",
+                layer: Layer::Requirements,
+                global_touched: true,
+                write: node("requirements", "requirement", "gated-req"),
+                required: StampName::Global,
+                missing: "missing: review:global",
+            },
+            Arm {
+                arm: "domain",
+                layer: Layer::Domain,
+                global_touched: false,
+                write: node("domain", "service", "gated-svc"),
+                required: StampName::Requirements,
+                missing: "missing: review:requirements",
+            },
+            Arm {
+                arm: "solution",
+                layer: Layer::Solution,
+                global_touched: false,
+                write: node("solution", "component", "gated-comp"),
+                required: StampName::Domain,
+                missing: "missing: review:domain",
+            },
+        ];
+        for arm in arms {
+            let sink = MemWriteSink::new();
+            sink.set_global_delta_touched(arm.global_touched);
+            let message = format!(
+                "refused: the predecessor stamp evidence is incomplete — {} — issue each predecessor with `apg plan stamp <project> <name>` (a stale stamp must be re-issued)",
+                arm.missing
+            );
+            sink.set_predecessor_failure(Some(message.as_str()));
+            let hook_ran = std::rc::Rc::new(std::cell::Cell::new(false));
+            let hook_ran_for_hook = hook_ran.clone();
+            sink.install_mutation_hook(
+                MutationBoundary::BeforeProject,
+                Box::new(move || {
+                    hook_ran_for_hook.set(true);
+                    Ok(())
+                }),
+            );
+            let spy = SeamSpy::new(&sink);
+            let applied = std::rc::Rc::new(std::cell::Cell::new(false));
+            let applied_for_apply = applied.clone();
+            let authored = BTreeSet::from([arm.layer]);
+            let err = write_project_with_sink(&spy, root, &authored, move |_sink| {
+                applied_for_apply.set(true);
+                anyhow::bail!("apply must not run after a gate refusal")
+            })
+            .unwrap_err()
+            .to_string();
+            let case = arm.arm;
+            assert!(
+                err.contains("the predecessor stamp evidence is incomplete"),
+                "{case}: the refusal must be the predecessor gate: {err}"
+            );
+            assert!(
+                err.contains("`apg plan stamp <project> <name>`"),
+                "{case}: the refusal must offer the stamp fix: {err}"
+            );
+            assert!(
+                err.contains(arm.missing),
+                "{case}: expected `{}` in `{err}`",
+                arm.missing
+            );
+            assert_eq!(
+                sink.predecessor_checks(),
+                vec![vec![arm.required]],
+                "{case}: the authored layer reaches the gate as its predecessor name"
+            );
+            assert_eq!(
+                spy.calls(),
+                vec![
+                    "require_project_context",
+                    "global_delta_touched",
+                    "require_predecessor",
+                ],
+                "{case}: guard then gate, no read/stage/commit"
+            );
+            let path = node_file_path(root, arm.layer, &arm.write.node_type, &arm.write.name);
+            assert_eq!(
+                sink.file(&path),
+                None,
+                "{case}: a refused write must not land its node file"
+            );
+            assert!(
+                sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
+                "{case}: nothing staged or committed"
+            );
+            assert!(sink.projection_calls().is_empty(), "{case}: no projection");
+            assert!(sink.files().is_empty(), "{case}: durable store untouched");
+            assert!(
+                sink.requests().is_empty(),
+                "{case}: no session request reaches the session"
+            );
+            assert!(!applied.get(), "{case}: injected apply never runs");
+            assert!(!hook_ran.get(), "{case}: mutation hook never fires");
+        }
+    }
+
+    /// [`project_only`] is the projection-only seam: the exact delete FQN set
+    /// — the changed (written) FQNs plus the removed (deleted) FQNs — and the
+    /// caller's records reach the injected projection closure exactly once,
+    /// unchanged, with no node-file write and no commit.
+    #[test]
+    fn project_only_applies_the_exact_delete_set_and_records_once() {
+        let changed = "requirements.requirement.changed";
+        let removed = "requirements.requirement.removed";
+        let delete_fqns: BTreeSet<String> =
+            [changed, removed].iter().map(|s| s.to_string()).collect();
+        let records = vec![Record::Requirement {
+            fqn: changed.to_string(),
+            id: String::new(),
+            title: "changed".to_string(),
+            body: String::new(),
+            feature: String::new(),
+            properties: NodeProperties::default(),
+        }];
+        let calls = std::cell::RefCell::new(Vec::new());
+        project_only(&delete_fqns, &records, &|fqns, recs| {
+            calls.borrow_mut().push((fqns.clone(), recs.to_vec()));
+            Ok(())
+        })
+        .unwrap();
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 1, "projection closure applied exactly once");
+        assert_eq!(calls[0].0, delete_fqns);
+        assert_eq!(calls[0].1, records);
+
+        // A projection failure propagates and the closure still ran once.
+        let calls = std::cell::RefCell::new(0usize);
+        let err = project_only(&delete_fqns, &records, &|_, _| {
+            *calls.borrow_mut() += 1;
+            anyhow::bail!("projection boom")
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("projection boom"), "{err}");
+        assert_eq!(calls.into_inner(), 1);
+    }
+
+    /// The seam-level hook-window decision table over [`MemWriteSink`] and
+    /// [`SeamSpy`]: [`write_project_with_sink`] runs membership guard → write
+    /// gates → `BeforeProject` → the injected apply (its projection routed
+    /// through `sink.apply_projection` with the exact delete set: changed ∪
+    /// removed FQNs, closure applied once) → `BeforeCommit` → the durable
+    /// `write_set_with` commit. A `BeforeProject` failure leaves neither the
+    /// durable store nor the projection and makes no commit; a `BeforeCommit`
+    /// failure leaves the projection applied once, the durable store prior and
+    /// no commit; a clean run lands both, with the durable store reproducing
+    /// the committed state (and the prior state after either crash boundary).
+    /// The arm-specific outcomes of the demoted e2e arm
+    /// `commit_then_project_orders_durable_write_before_projection` are
+    /// asserted on a [`MemProjection`] double seeded at the durable prior
+    /// state: `BeforeProject` failure leaves the projection prior (no added
+    /// row, prior rows intact), `BeforeCommit` failure leaves it applied
+    /// (changed/added rows in, removed row DETACH-deleted) with the durable
+    /// store prior, and the clean run lands both.
+    #[test]
+    fn write_project_with_sink_hook_window_table() {
+        let root = std::path::Path::new("/mem/hooks");
+        let path = |name: &str| node_file_path(root, Layer::Requirements, "requirement", name);
+        let req = |name: &str, body: &str| {
+            let mut n = node("requirements", "requirement", name);
+            n.body = body.to_string();
+            n
+        };
+        let authored = BTreeSet::from([Layer::Requirements]);
+
+        let writes = vec![req("changed", "new"), req("added", "new")];
+        let deletes = vec![path("removed")];
+        let records = records_for_nodes(&writes).unwrap();
+        // The exact delta the apply step projects: every changed (written) FQN
+        // plus every removed (deleted) FQN.
+        let delete_fqns: BTreeSet<String> = [
+            fqn(Layer::Requirements, "requirement", "changed"),
+            fqn(Layer::Requirements, "requirement", "added"),
+            fqn(Layer::Requirements, "requirement", "removed"),
+        ]
+        .into_iter()
+        .collect();
+
+        type Events = std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>;
+        type Projection = std::rc::Rc<std::cell::RefCell<MemProjection>>;
+        let make_apply = |events: Events, projection: Projection| {
+            let delete_fqns = delete_fqns.clone();
+            let records = records.clone();
+            let writes = writes.clone();
+            let deletes = deletes.clone();
+            move |sink: &dyn WriteSink| -> anyhow::Result<PendingWrite> {
+                events.borrow_mut().push("apply");
+                let project_events = events.clone();
+                let project_projection = projection.clone();
+                sink.apply_projection(&delete_fqns, &records, &|fqns, recs| {
+                    assert_eq!(
+                        fqns, &delete_fqns,
+                        "projection delete set is changed ∪ removed FQNs"
+                    );
+                    assert_eq!(
+                        recs,
+                        records.as_slice(),
+                        "projection records pass through verbatim"
+                    );
+                    project_projection.borrow_mut().apply(fqns, recs);
+                    project_events.borrow_mut().push("project");
+                    Ok(())
+                })?;
+                Ok(PendingWrite {
+                    apg_root: root.to_path_buf(),
+                    writes,
+                    deletes,
+                })
+            }
+        };
+        // The in-memory projection double, seeded at the durable prior state
+        // (the changed and removed requirements at their old rows).
+        let seed_projection = || {
+            let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+            let prior = records_for_nodes(&[req("changed", "old"), req("removed", "old")]).unwrap();
+            projection.borrow_mut().apply(&BTreeSet::new(), &prior);
+            projection
+        };
+
+        // BeforeProject failure: neither durable store nor projection, no commit.
+        let sink = MemWriteSink::new();
+        sink.seed_node(root, &req("changed", "old")).unwrap();
+        sink.seed_node(root, &req("removed", "old")).unwrap();
+        let prior_files = sink.files();
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let projection = seed_projection();
+        let hook_events = events.clone();
+        sink.install_mutation_hook(
+            MutationBoundary::BeforeProject,
+            Box::new(move || {
+                hook_events.borrow_mut().push("before-project");
+                anyhow::bail!("before-project boom")
+            }),
+        );
+        let err = write_project_with_sink(
+            &sink,
+            root,
+            &authored,
+            make_apply(events.clone(), projection.clone()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("before-project boom"), "{err}");
+        assert_eq!(*events.borrow(), vec!["before-project"]);
+        assert!(
+            sink.projection_calls().is_empty(),
+            "BeforeProject failure projects nothing"
+        );
+        assert!(
+            !projection.borrow().has_node(
+                "Requirement",
+                &fqn(Layer::Requirements, "requirement", "added")
+            ) && projection.borrow().has_node(
+                "Requirement",
+                &fqn(Layer::Requirements, "requirement", "changed")
+            ) && projection.borrow().has_node(
+                "Requirement",
+                &fqn(Layer::Requirements, "requirement", "removed")
+            ),
+            "BeforeProject failure leaves the projection prior: no added row, prior rows intact"
+        );
+        assert!(sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty());
+        assert_eq!(sink.files(), prior_files, "durable store stays prior");
+        assert_eq!(
+            sink.read_existing_nodes(root).unwrap(),
+            vec![req("changed", "old"), req("removed", "old")],
+            "next rebuild reproduces the prior state"
+        );
+
+        // BeforeCommit failure: projection applied, durable store prior, no commit.
+        let sink = MemWriteSink::new();
+        sink.seed_node(root, &req("changed", "old")).unwrap();
+        sink.seed_node(root, &req("removed", "old")).unwrap();
+        let prior_files = sink.files();
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let projection = seed_projection();
+        let hook_events = events.clone();
+        sink.install_mutation_hook(
+            MutationBoundary::BeforeCommit,
+            Box::new(move || {
+                hook_events.borrow_mut().push("before-commit");
+                anyhow::bail!("before-commit boom")
+            }),
+        );
+        let err = write_project_with_sink(
+            &sink,
+            root,
+            &authored,
+            make_apply(events.clone(), projection.clone()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("before-commit boom"), "{err}");
+        assert_eq!(*events.borrow(), vec!["apply", "project", "before-commit"]);
+        assert_eq!(
+            sink.projection_calls(),
+            vec![(delete_fqns.clone(), records.clone())],
+            "projection applied once with the exact delete set"
+        );
+        assert!(
+            projection.borrow().has_node(
+                "Requirement",
+                &fqn(Layer::Requirements, "requirement", "changed")
+            ) && projection.borrow().has_node(
+                "Requirement",
+                &fqn(Layer::Requirements, "requirement", "added")
+            ) && !projection.borrow().has_node(
+                "Requirement",
+                &fqn(Layer::Requirements, "requirement", "removed")
+            ),
+            "BeforeCommit failure leaves the projection applied: changed/added rows in, removed row DETACH-deleted"
+        );
+        assert!(sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty());
+        assert_eq!(sink.files(), prior_files, "durable store stays prior");
+        assert_eq!(
+            sink.read_existing_nodes(root).unwrap(),
+            vec![req("changed", "old"), req("removed", "old")],
+            "next rebuild reproduces the prior state"
+        );
+
+        // Clean run: the whole seam sequence lands the projection once and the
+        // durable commit once, and the durable store reproduces the committed
+        // state.
+        let sink = MemWriteSink::new();
+        sink.seed_node(root, &req("changed", "old")).unwrap();
+        sink.seed_node(root, &req("removed", "old")).unwrap();
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let projection = seed_projection();
+        let hook_events = events.clone();
+        sink.install_mutation_hook(
+            MutationBoundary::BeforeCommit,
+            Box::new(move || {
+                hook_events.borrow_mut().push("before-commit");
+                Ok(())
+            }),
+        );
+        let spy = SeamSpy::new(&sink);
+        write_project_with_sink(
+            &spy,
+            root,
+            &authored,
+            make_apply(events.clone(), projection.clone()),
+        )
+        .unwrap();
+        assert_eq!(*events.borrow(), vec!["apply", "project", "before-commit"]);
+        assert_eq!(
+            spy.calls(),
+            vec![
+                "require_project_context",
+                "global_delta_touched",
+                "require_predecessor",
+                "db_present",
+                "fire_mutation_hook",
+                "apply_projection",
+                "fire_mutation_hook",
+                "read_prior",
+                "read_prior",
+                "read_prior",
+                "write_file",
+                "write_file",
+                "delete_file",
+                "commit",
+            ],
+            "seam sequence: guard → gates → BeforeProject → projection apply → \
+             BeforeCommit → durable commit"
+        );
+        assert_eq!(
+            sink.projection_calls(),
+            vec![(delete_fqns, records)],
+            "projection applied once with the changed ∪ removed delete set"
+        );
+        assert_eq!(
+            sink.commits(),
+            vec![(vec![path("changed"), path("added")], vec![path("removed")],)]
+        );
+        assert_eq!(sink.file(&path("removed")), None);
+        assert_eq!(
+            sink.read_existing_nodes(root).unwrap(),
+            vec![req("added", "new"), req("changed", "new")],
+            "the durable store reproduces the committed state"
+        );
+        assert!(
+            projection.borrow().has_node(
+                "Requirement",
+                &fqn(Layer::Requirements, "requirement", "changed")
+            ) && projection.borrow().has_node(
+                "Requirement",
+                &fqn(Layer::Requirements, "requirement", "added")
+            ) && !projection.borrow().has_node(
+                "Requirement",
+                &fqn(Layer::Requirements, "requirement", "removed")
+            ),
+            "the clean run lands the projection applied with the durable commit"
+        );
+    }
+
+    /// The durable-write contract over [`MemWriteSink`] and an injected
+    /// projection double: [`write_project_with_sink`] returns only after its
+    /// durable step has landed — the changed node files serialised at their
+    /// derived paths under `apg/layers/**`, the removed path deleted, and
+    /// exactly one commit made carrying both path lists — while the
+    /// pre-durable window (inside the injected apply, after its projection is
+    /// applied) still shows the node files at their prior bytes with no staged
+    /// write and no commit. With a db present the gate's durable read barrier
+    /// is the only session request and precedes the projection apply and the
+    /// durable step.
+    #[test]
+    fn write_project_with_sink_returns_after_the_durable_step_lands() {
+        let root = std::path::Path::new("/mem/durable-write");
+        let path = |name: &str| node_file_path(root, Layer::Requirements, "requirement", name);
+        let req = |name: &str, body: &str| {
+            let mut n = node("requirements", "requirement", name);
+            n.body = body.to_string();
+            n
+        };
+        let authored = BTreeSet::from([Layer::Requirements]);
+
+        let changed = req("changed", "new");
+        let added = req("added", "new");
+        let writes = vec![changed.clone(), added.clone()];
+        let deletes = vec![path("removed")];
+        let records = records_for_nodes(&writes).unwrap();
+        let delete_fqns: BTreeSet<String> = [
+            fqn(Layer::Requirements, "requirement", "changed"),
+            fqn(Layer::Requirements, "requirement", "added"),
+            fqn(Layer::Requirements, "requirement", "removed"),
+        ]
+        .into_iter()
+        .collect();
+
+        let sink = MemWriteSink::new();
+        sink.set_db_present(true);
+        sink.seed_node(root, &req("changed", "old")).unwrap();
+        sink.seed_node(root, &req("removed", "old")).unwrap();
+        let prior_changed = sink.file(&path("changed"));
+        let prior_removed = sink.file(&path("removed"));
+
+        let window = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&'static str>::new()));
+        let window_for_apply = window.clone();
+        let delete_fqns_for_apply = delete_fqns.clone();
+        let records_for_apply = records.clone();
+        let writes_for_apply = writes.clone();
+        let deletes_for_apply = deletes.clone();
+        let sink_for_apply = &sink;
+        let spy = SeamSpy::new(&sink);
+        write_project_with_sink(&spy, root, &authored, move |route: &dyn WriteSink| {
+            window_for_apply.borrow_mut().push("apply");
+            assert_eq!(
+                sink_for_apply.file(&node_file_path(
+                    root,
+                    Layer::Requirements,
+                    "requirement",
+                    "changed"
+                )),
+                prior_changed,
+                "pre-durable window: the changed node file is still at its prior bytes"
+            );
+            assert_eq!(
+                sink_for_apply.file(&node_file_path(
+                    root,
+                    Layer::Requirements,
+                    "requirement",
+                    "removed"
+                )),
+                prior_removed,
+                "pre-durable window: the removed node file is still present"
+            );
+            assert!(
+                sink_for_apply.writes().is_empty() && sink_for_apply.deletes().is_empty(),
+                "pre-durable window: nothing staged yet"
+            );
+            assert!(
+                sink_for_apply.commits().is_empty(),
+                "pre-durable window: no commit yet"
+            );
+            let project_window = window_for_apply.clone();
+            route
+                .apply_projection(&delete_fqns_for_apply, &records_for_apply, &|fqns, recs| {
+                    assert_eq!(
+                        fqns, &delete_fqns_for_apply,
+                        "projection delete set is changed ∪ removed FQNs"
+                    );
+                    assert_eq!(
+                        recs,
+                        records_for_apply.as_slice(),
+                        "projection records pass through verbatim"
+                    );
+                    project_window.borrow_mut().push("project");
+                    Ok(())
+                })
+                .unwrap();
+            Ok(crate::session::durable::PendingWrite {
+                apg_root: root.to_path_buf(),
+                writes: writes_for_apply,
+                deletes: deletes_for_apply,
+            })
+        })
+        .unwrap();
+
+        assert_eq!(
+            *window.borrow(),
+            vec!["apply", "project"],
+            "the pre-durable window is the apply then its projection, before the durable step"
+        );
+
+        // The durable step landed before the call returned: both changed node
+        // files serialised at their derived paths under apg/layers/**, the
+        // removed file deleted, and exactly one commit carrying both lists.
+        assert!(
+            path("changed")
+                .to_string_lossy()
+                .ends_with("layers/requirements/requirement/changed.json"),
+            "the changed node file path is under apg/layers/**"
+        );
+        let rendered_changed = render_node(&changed).unwrap().into_bytes();
+        let rendered_added = render_node(&added).unwrap().into_bytes();
+        assert_eq!(
+            sink.writes(),
+            vec![
+                (path("changed"), rendered_changed.clone()),
+                (path("added"), rendered_added.clone()),
+            ],
+            "the changed node files are serialised at their derived paths"
+        );
+        assert_eq!(sink.deletes(), vec![path("removed")]);
+        assert_eq!(
+            sink.commits(),
+            vec![(vec![path("changed"), path("added")], vec![path("removed")])],
+            "exactly one commit carries the writes and deletes"
+        );
+        assert_eq!(
+            sink.file(&path("changed")),
+            Some(rendered_changed),
+            "the changed node file holds the serialised committed bytes"
+        );
+        assert_eq!(
+            sink.file(&path("added")),
+            Some(rendered_added),
+            "the added node file holds the serialised committed bytes"
+        );
+        assert_eq!(
+            sink.file(&path("removed")),
+            None,
+            "the removed node file is gone"
+        );
+        assert!(sink.restores().is_empty(), "no rollback on the clean run");
+        assert_eq!(
+            sink.projection_calls(),
+            vec![(delete_fqns, records)],
+            "projection applied once with the changed ∪ removed delete set"
+        );
+
+        // With a db present the gate's durable read barrier is the only session
+        // request and precedes the projection apply, node-file writes, commit.
+        let requests = sink.requests();
+        assert_eq!(requests.len(), 1, "only the gate's durable read barrier");
+        assert_eq!(requests[0].operation, "query");
+        assert!(requests[0].durable, "the barrier is a durable read");
+        assert_eq!(
+            spy.calls(),
+            vec![
+                "require_project_context",
+                "global_delta_touched",
+                "require_predecessor",
+                "db_present",
+                "request",
+                "refusal_message",
+                "fire_mutation_hook",
+                "apply_projection",
+                "fire_mutation_hook",
+                "read_prior",
+                "read_prior",
+                "read_prior",
+                "write_file",
+                "write_file",
+                "delete_file",
+                "commit",
+            ],
+            "guard → gates (durable barrier before the stale probe) → projection apply → durable step"
+        );
+    }
+
+    /// The non-stale-after-non-durable-write contract at the WriteSink/gate
+    /// seam with the injected gate double: a write following a non-durable
+    /// write is accepted — the gate's durable read barrier drains the preceding
+    /// write's own pending durable step before the stale probe is consulted —
+    /// while a real external edit is not drained by the barrier and still
+    /// reads stale. With no db the gate consults neither the barrier nor the
+    /// stale probe.
+    #[test]
+    fn write_following_a_non_durable_write_is_accepted_while_an_external_edit_reads_stale() {
+        let root = std::path::Path::new("/mem/non-stale");
+        let write = node("requirements", "requirement", "a");
+        let authored = BTreeSet::from([Layer::Requirements]);
+        const STALE: &str = "graph is stale — run 'apg scan'";
+
+        // (case, db_present, pending durable step, external edit,
+        //  expected gate outcome, barrier count)
+        type Case = (&'static str, bool, bool, bool, Option<&'static str>, usize);
+        let cases: Vec<Case> = vec![
+            (
+                "no db: the barrier and the stale probe are never consulted",
+                false,
+                true,
+                true,
+                None,
+                0,
+            ),
+            (
+                "a preceding non-durable write's pending durable step is drained by the barrier: accepted",
+                true,
+                true,
+                false,
+                None,
+                1,
+            ),
+            (
+                "a real external edit reads stale after the barrier",
+                true,
+                false,
+                true,
+                Some(STALE),
+                1,
+            ),
+            (
+                "the barrier drains the pending step but the external edit still reads stale",
+                true,
+                true,
+                true,
+                Some(STALE),
+                1,
+            ),
+            (
+                "a fresh graph is accepted after the barrier",
+                true,
+                false,
+                false,
+                None,
+                1,
+            ),
+        ];
+        for (case, db_present, pending, external, expected, barriers) in cases {
+            let sink = MemWriteSink::new();
+            sink.set_db_present(db_present);
+            let spy = SeamSpy::new(&sink);
+            spy.set_pending_durable(pending);
+            spy.set_external_edit(external);
+            let outcome = require_write_gates_with(&spy, root, &authored);
+            match expected {
+                Some(fragment) => {
+                    let msg = outcome.unwrap_err().to_string();
+                    assert!(
+                        msg.contains(fragment),
+                        "{case}: expected `{fragment}` in `{msg}`"
+                    );
+                }
+                None => outcome.unwrap_or_else(|e| panic!("{case}: {e}")),
+            }
+            let requests = sink.requests();
+            assert_eq!(
+                requests.len(),
+                barriers,
+                "{case}: durable read barrier count"
+            );
+            assert!(
+                requests.iter().all(|r| r.operation == "query" && r.durable),
+                "{case}: the barrier is a durable read"
+            );
+            let calls = spy.calls();
+            assert_eq!(
+                calls.iter().filter(|c| **c == "refusal_message").count(),
+                usize::from(db_present),
+                "{case}: the stale probe is consulted only when a db exists"
+            );
+            if db_present {
+                let barrier_at = calls.iter().position(|c| *c == "request").unwrap();
+                let refusal_at = calls.iter().position(|c| *c == "refusal_message").unwrap();
+                assert!(
+                    barrier_at < refusal_at,
+                    "{case}: the durable read barrier precedes the stale probe"
+                );
+            }
+            assert!(
+                sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
+                "{case}: the gates stage and commit nothing"
+            );
+            assert!(
+                sink.projection_calls().is_empty(),
+                "{case}: the gates project nothing"
+            );
+        }
+
+        // A write following a non-durable write is accepted: the durable read
+        // barrier drains the preceding pending durable step, then the one
+        // non-durable write request is sent — never stale-refused.
+        let sink = MemWriteSink::new();
+        sink.set_db_present(true);
+        let spy = SeamSpy::new(&sink);
+        spy.set_pending_durable(true);
+        write_project_authored_with(&spy, root, std::slice::from_ref(&write), &[], &authored)
+            .unwrap();
+        assert_eq!(
+            spy.calls(),
+            vec![
+                "require_project_context",
+                "global_delta_touched",
+                "require_predecessor",
+                "db_present",
+                "request",
+                "refusal_message",
+                "request",
+            ],
+            "guard → gate (barrier drains the pending durable step before the stale probe) → non-durable write"
+        );
+        let requests = sink.requests();
+        assert_eq!(requests.len(), 2, "the barrier then the write request");
+        assert_eq!(requests[0].operation, "query");
+        assert!(requests[0].durable, "the gate's barrier is a durable read");
+        assert_eq!(requests[1].operation, "write");
+        assert!(!requests[1].durable, "the write request is non-durable");
+        assert!(
+            sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
+            "the session-routed write path stages nothing locally"
+        );
+
+        // A real external edit still reads stale: the barrier cannot drain it,
+        // and no write request is sent.
+        let sink = MemWriteSink::new();
+        sink.set_db_present(true);
+        let spy = SeamSpy::new(&sink);
+        spy.set_external_edit(true);
+        let msg =
+            write_project_authored_with(&spy, root, std::slice::from_ref(&write), &[], &authored)
+                .unwrap_err()
+                .to_string();
+        assert!(msg.contains(STALE), "{msg}");
+        let requests = sink.requests();
+        assert_eq!(requests.len(), 1, "only the barrier reaches the session");
+        assert_eq!(requests[0].operation, "query");
+        assert!(requests[0].durable, "the barrier is a durable read");
+        assert_eq!(
+            spy.calls(),
+            vec![
+                "require_project_context",
+                "global_delta_touched",
+                "require_predecessor",
+                "db_present",
+                "request",
+                "refusal_message",
+            ],
+            "the external edit refuses before any write request"
+        );
+    }
+
+    /// The incident-edge rewrite decision table over [`MemWriteSink`]: a node
+    /// rewrite (rename or delete) rewrites both halves of the incident edge
+    /// together — the source's out half and the target's in half — and leaves
+    /// no dangling pairing. [`write_through_with`] is the atomic rewrite, the
+    /// set variant its delete-carrying form (one commit per rewrite), and
+    /// [`check_edge_pairing`] over the node set the sink replays proves the
+    /// rewrite dropped no edge on one side.
+    #[test]
+    fn incident_edges_survive_node_rewrites_rename_and_delete() {
+        let req = |name: &str| node("requirements", "requirement", name);
+        let mut a = req("a");
+        a.out
+            .push(out_edge("contains", "requirements.requirement.b"));
+        let mut b = req("b");
+        b.in_edges
+            .push(in_edge("contains", "requirements.requirement.a"));
+
+        // --- RENAME: author A --contains--> B, then rewrite B -> C. ---
+        let root = std::path::Path::new("/mem/incident-rename");
+        let path = |name: &str| node_file_path(root, Layer::Requirements, "requirement", name);
+        let sink = MemWriteSink::new();
+        write_through_with(&sink, root, &[a.clone(), b.clone()]).unwrap();
+        assert!(check_edge_pairing(&sink.read_existing_nodes(root).unwrap()).is_ok());
+
+        // The rewrite: B's file is gone, C carries the FQN plus the incoming
+        // edge, and A's out-edge target is re-pointed to C.
+        let mut a_renamed = req("a");
+        a_renamed
+            .out
+            .push(out_edge("contains", "requirements.requirement.c"));
+        let mut c = req("c");
+        c.in_edges
+            .push(in_edge("contains", "requirements.requirement.a"));
+        super::write::write_set_with(
+            &sink,
+            root,
+            &[a_renamed.clone(), c.clone()],
+            std::slice::from_ref(&path("b")),
+        )
+        .unwrap();
+
+        assert_eq!(sink.file(&path("b")), None, "the renamed-away file is gone");
+        let nodes = sink.read_existing_nodes(root).unwrap();
+        assert_eq!(nodes, vec![a_renamed.clone(), c.clone()]);
+        assert!(
+            check_edge_pairing(&nodes).is_ok(),
+            "a rename must leave no dangling pairing"
+        );
+        assert_eq!(
+            sink.commits().last(),
+            Some(&(vec![path("a"), path("c")], vec![path("b")])),
+            "the rename lands its rewrite and deletion in one commit"
+        );
+        assert!(sink.restores().is_empty());
+
+        // --- DELETE: author A --contains--> B, then delete B. ---
+        let root = std::path::Path::new("/mem/incident-delete");
+        let path = |name: &str| node_file_path(root, Layer::Requirements, "requirement", name);
+        let sink = MemWriteSink::new();
+        write_through_with(&sink, root, &[a.clone(), b.clone()]).unwrap();
+        assert!(check_edge_pairing(&sink.read_existing_nodes(root).unwrap()).is_ok());
+
+        // The rewrite: A's out-edge to B is removed and B's file is gone.
+        let a_deleted = req("a");
+        super::write::write_set_with(
+            &sink,
+            root,
+            std::slice::from_ref(&a_deleted),
+            std::slice::from_ref(&path("b")),
+        )
+        .unwrap();
+
+        assert_eq!(sink.file(&path("b")), None, "the deleted node file is gone");
+        let nodes = sink.read_existing_nodes(root).unwrap();
+        assert_eq!(
+            nodes,
+            vec![a_deleted],
+            "the referencing file drops the incident edge"
+        );
+        assert!(
+            check_edge_pairing(&nodes).is_ok(),
+            "a delete must leave no dangling pairing"
+        );
+        assert!(sink.restores().is_empty());
+    }
+
+    /// The strict add/update decision table over [`MemWriteSink`]: the
+    /// `refuse_if_present` gate refuses a present identity (naming update/rm)
+    /// and passes an absent one; `apg node update`'s pure builder over the
+    /// sink's node set (the production builder + write sequence at the seam) is
+    /// edge-preserving — merging body/properties (set + explicit unset) while
+    /// keeping the immutable identity and the exact out/in edge content — and
+    /// refuses an absent node. Each accepted update lands at its derived path
+    /// in one commit.
+    #[test]
+    fn update_node_file_preserves_edges_and_merges_body_and_properties() {
+        let root = std::path::Path::new("/mem/node-update");
+        let path = |name: &str| node_file_path(root, Layer::Requirements, "requirement", name);
+        let mut a = node("requirements", "requirement", "a");
+        a.out
+            .push(out_edge("contains", "requirements.requirement.b"));
+        a.properties.insert("a".to_string(), "0".to_string());
+        a.properties.insert("b".to_string(), "2".to_string());
+        let mut b = node("requirements", "requirement", "b");
+        b.in_edges
+            .push(in_edge("contains", "requirements.requirement.a"));
+        let sink = MemWriteSink::new();
+        write_through_with(&sink, root, &[a.clone(), b.clone()]).unwrap();
+
+        // refuse_if_present: a present FQN is refused, naming update/rm.
+        let err = refuse_if_present(
+            sink.file(&path("a")).is_some(),
+            &fqn(Layer::Requirements, "requirement", "a"),
+            "apg node update",
+            "apg node rm",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert!(err.contains("apg node update"), "{err}");
+        assert!(err.contains("apg node rm"), "{err}");
+        // An absent FQN passes the same gate.
+        assert!(
+            refuse_if_present(
+                sink.file(&path("ghost")).is_some(),
+                "requirements.requirement.ghost",
+                "apg node update",
+                "apg node rm",
+            )
+            .is_ok()
+        );
+
+        // `apg node update` over the sink's node set: body set, properties
+        // MERGE ({a:0,b:2} -> --property a=1 -> {a:1,b:2}), the immutable
+        // identity kept, and the exact out/in edge content untouched.
+        let base = sink.read_existing_nodes(root).unwrap();
+        let change = crate::node_cmd::build_change_over(
+            &base,
+            &[],
+            root,
+            "node",
+            &[
+                "update".to_string(),
+                "requirements".to_string(),
+                "requirement".to_string(),
+                "a".to_string(),
+                "--body".to_string(),
+                "new body".to_string(),
+                "--property".to_string(),
+                "a=1".to_string(),
+            ],
+        )
+        .unwrap();
+        let updated = change.writes[0].clone();
+        super::write::write_set_with(&sink, root, &change.writes, &change.deletes).unwrap();
+        assert_eq!(updated.body, "new body");
+        assert_eq!(
+            updated.properties,
+            BTreeMap::from([
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), "2".to_string()),
+            ]),
+            "omitting --unset-property must never drop a key"
+        );
+        assert_eq!(updated.layer, "requirements");
+        assert_eq!(updated.node_type, "requirement");
+        assert_eq!(updated.name, "a");
+        assert_eq!(updated.out, a.out, "out-edges must be preserved");
+        assert_eq!(updated.in_edges, a.in_edges, "in-edges must be preserved");
+        assert_eq!(
+            sink.read_existing_nodes(root).unwrap()[0],
+            updated,
+            "the merged node lands at its derived path"
+        );
+
+        // A second update reads the just-written state back through the sink:
+        // `--unset-property b` removes exactly the named key and an omitted
+        // `--body` is preserved.
+        let base = sink.read_existing_nodes(root).unwrap();
+        let change = crate::node_cmd::build_change_over(
+            &base,
+            &[],
+            root,
+            "node",
+            &[
+                "update".to_string(),
+                "requirements".to_string(),
+                "requirement".to_string(),
+                "a".to_string(),
+                "--unset-property".to_string(),
+                "b".to_string(),
+            ],
+        )
+        .unwrap();
+        let updated = change.writes[0].clone();
+        super::write::write_set_with(&sink, root, &change.writes, &change.deletes).unwrap();
+        assert_eq!(
+            updated.properties,
+            BTreeMap::from([("a".to_string(), "1".to_string())]),
+            "an explicit unset removes exactly the named key"
+        );
+        assert_eq!(updated.body, "new body", "omitted --body is preserved");
+        assert_eq!(
+            sink.commits().len(),
+            3,
+            "initial write plus one commit per update"
+        );
+        assert!(sink.restores().is_empty());
+
+        // An absent node is refused before any update is computed.
+        let base = sink.read_existing_nodes(root).unwrap();
+        let err = crate::node_cmd::build_change_over(
+            &base,
+            &[],
+            root,
+            "node",
+            &[
+                "update".to_string(),
+                "requirements".to_string(),
+                "requirement".to_string(),
+                "ghost".to_string(),
+            ],
+        )
+        .err()
+        .expect("an update of an absent node must be refused")
+        .to_string();
+        assert!(err.contains("does not exist"), "{err}");
+    }
+
+    /// The delete-set decision table over [`MemWriteSink`]: a delete path
+    /// paired with the referencing neighbour's rewrite lands as one commit —
+    /// the neighbour's out half dropped and the deleted file gone, pairing
+    /// clean — and a delete path that is ALREADY ABSENT is success, not a
+    /// rollback: the removal is idempotent and the neighbour in the same set
+    /// is still rewritten and committed, with no restore.
+    #[test]
+    fn tolerant_delete_rewrites_referencing_out_halves_and_commits_once() {
+        let req = |name: &str| node("requirements", "requirement", name);
+        let mut a = req("a");
+        a.out
+            .push(out_edge("contains", "requirements.requirement.b"));
+        let mut b = req("b");
+        b.in_edges
+            .push(in_edge("contains", "requirements.requirement.a"));
+
+        // --- Present delete: A --contains--> B committed, then B's file is
+        // removed and A's referencing out half is stripped in one mutation. ---
+        let root = std::path::Path::new("/mem/tolerant-delete");
+        let path = |name: &str| node_file_path(root, Layer::Requirements, "requirement", name);
+        let sink = MemWriteSink::new();
+        write_through_with(&sink, root, &[a.clone(), b.clone()]).unwrap();
+        assert!(check_edge_pairing(&sink.read_existing_nodes(root).unwrap()).is_ok());
+
+        let a2 = req("a");
+        super::write::write_set_with(
+            &sink,
+            root,
+            std::slice::from_ref(&a2),
+            std::slice::from_ref(&path("b")),
+        )
+        .unwrap();
+        assert_eq!(
+            sink.file(&path("b")),
+            None,
+            "the deleted node file must be gone"
+        );
+        let nodes = sink.read_existing_nodes(root).unwrap();
+        assert_eq!(
+            nodes,
+            vec![a2.clone()],
+            "the referencing file drops the incident edge"
+        );
+        assert!(check_edge_pairing(&nodes).is_ok());
+        assert_eq!(
+            sink.commits().last(),
+            Some(&(vec![path("a")], vec![path("b")])),
+            "the delete and its rewrite land as one commit"
+        );
+        assert!(sink.restores().is_empty());
+
+        // --- Tolerant delete: the delete path is ALREADY ABSENT (an earlier
+        // partial write removed it) while the neighbour still carries the
+        // dangling out half. The set that deletes the absent path and rewrites
+        // the neighbour succeeds — no NotFound, no rollback — and lands the
+        // rewrite plus the recorded deletion in one commit. ---
+        let root2 = std::path::Path::new("/mem/tolerant-delete-absent");
+        let path2 = |name: &str| node_file_path(root2, Layer::Requirements, "requirement", name);
+        let mut c = req("c");
+        c.out
+            .push(out_edge("contains", "requirements.requirement.d"));
+        let sink = MemWriteSink::new();
+        // D's file has already been removed: seed the neighbour alone.
+        sink.seed_node(root2, &c).unwrap();
+
+        let c2 = req("c");
+        super::write::write_set_with(
+            &sink,
+            root2,
+            std::slice::from_ref(&c2),
+            std::slice::from_ref(&path2("d")),
+        )
+        .expect("an already-absent delete path is success, never a rollback");
+
+        assert_eq!(
+            sink.file(&path2("d")),
+            None,
+            "the already-absent path stays absent — no rollback restores it"
+        );
+        let nodes = sink.read_existing_nodes(root2).unwrap();
+        assert_eq!(
+            nodes,
+            vec![c2.clone()],
+            "the neighbour in the same set must still be rewritten"
+        );
+        assert!(check_edge_pairing(&nodes).is_ok());
+        assert_eq!(
+            sink.commits(),
+            vec![(vec![path2("c")], vec![path2("d")])],
+            "the tolerant delete is exactly one commit carrying the rewrite and the recorded deletion"
+        );
+        assert!(
+            sink.restores().is_empty(),
+            "no rollback on a tolerant delete"
+        );
+    }
+
+    /// An implementation constraint's `applies-to` Language scope lands at the
+    /// write seam: an `applies-to` edge naming a `LANGUAGE_ROOTS` id the
+    /// scanned/planned universes never produced (`rust` on a Go-only checkout)
+    /// is admitted by the funnel, lands in the durable node file (rendered
+    /// bytes, one commit) and its projection delta carries the `AppliesTo` edge
+    /// with its properties intact. A target that is not a Language identity (an
+    /// authored node FQN or another code FQN) is refused naming the kind and the
+    /// target, before anything is written, projected or committed.
+    #[test]
+    fn applies_to_scope_lands_in_projection_and_export_and_refuses_non_language() {
+        const LAW: &str = "implementation.constraint.language-scope";
+        let root = std::path::Path::new("/mem/applies-to");
+        let law_path = node_file_path(root, Layer::Implementation, "constraint", "language-scope");
+        let none = BTreeSet::new();
+
+        // A non-Language target is refused at the same funnel: neither an
+        // authored node FQN nor another code FQN is a Language identity, and a
+        // refused write lands no node file, commit or projection.
+        for (n, target) in ["solution.component.payments", "fixture.mod.Store"]
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!("wrong-scope-{n}");
+            let mut bad = node("implementation", "constraint", &name);
+            bad.out.push(out_edge("applies-to", target));
+            let sink = MemWriteSink::new();
+            let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+            let (p, w) = (projection.clone(), vec![bad]);
+            let msg = write_project_with_sink(
+                &sink,
+                root,
+                &BTreeSet::from([Layer::Implementation]),
+                move |route| {
+                    apply_write_delta(root, route, &w, &BTreeSet::new(), &BTreeSet::new(), &[], &p)
+                },
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                msg.contains("applies-to"),
+                "the refusal must name the kind: {msg}"
+            );
+            assert!(
+                msg.contains(target),
+                "the refusal must name the refused target: {msg}"
+            );
+            assert!(
+                sink.files().is_empty()
+                    && sink.writes().is_empty()
+                    && sink.deletes().is_empty()
+                    && sink.commits().is_empty()
+                    && sink.projection_calls().is_empty(),
+                "a refused applies-to write must not land a file, commit or projection"
+            );
+        }
+
+        // A tier-4 constraint narrowing its scope to `rust` — a Language
+        // identity neither universe carries (the Go-only checkout never scanned
+        // it) and no node file pairs.
+        let mut props = NodeProperties::new();
+        props.insert("reason".to_string(), "tier-4".to_string());
+        let mut law = node("implementation", "constraint", "language-scope");
+        law.body = "Tier-4 code obeys this rule.".to_string();
+        let mut applies = out_edge("applies-to", "rust");
+        applies.properties = props.clone();
+        law.out.push(applies);
+        assert!(
+            validate_change_over(root, &[], std::slice::from_ref(&law), &[], &none, &none).is_ok(),
+            "an applies-to Language identity needs no scanned/planned code universe"
+        );
+
+        let sink = MemWriteSink::new();
+        let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let (p, w) = (projection.clone(), vec![law.clone()]);
+        write_project_with_sink(
+            &sink,
+            root,
+            &BTreeSet::from([Layer::Implementation]),
+            move |route| {
+                apply_write_delta(root, route, &w, &BTreeSet::new(), &BTreeSet::new(), &[], &p)
+            },
+        )
+        .unwrap();
+
+        // The durable export: the node file bytes under apg/layers/** carry the
+        // body and the applies-to edge with its properties, in one commit.
+        let written = sink
+            .file(&law_path)
+            .expect("the applies-to constraint must land its node file");
+        assert_eq!(
+            written,
+            render_node(&law).unwrap().into_bytes(),
+            "the exported node file is the rendered applies-to constraint"
+        );
+        let back: NodeFile = serde_json::from_slice(&written).unwrap();
+        assert_eq!(back.body, "Tier-4 code obeys this rule.");
+        let edge = back
+            .out
+            .iter()
+            .find(|oe| oe.kind == "applies-to")
+            .expect("the applies-to edge must be written");
+        assert_eq!(edge.target, "rust");
+        assert_eq!(
+            edge.properties.get("reason").map(String::as_str),
+            Some("tier-4")
+        );
+        assert_eq!(sink.commits().len(), 1, "one durable mutation commits once");
+
+        // The projection delta carries the AppliesTo edge (properties intact)
+        // and the Constraint node row.
+        let calls = sink.projection_calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            BTreeSet::from([fqn(Layer::Implementation, "constraint", "language-scope")])
+        );
+        assert_eq!(
+            calls[0].1.iter().find_map(|r| match r {
+                Record::AppliesTo {
+                    from,
+                    to,
+                    properties,
+                } if from == LAW && to == "rust" => {
+                    Some(properties.clone())
+                }
+                _ => None,
+            }),
+            Some(props),
+            "the projection delta carries the AppliesTo edge with its properties"
+        );
+        let projection = projection.borrow();
+        assert!(projection.has_node("Constraint", LAW));
+        assert!(projection.has_edge("AppliesTo", LAW, "rust"));
+    }
+
+    /// The write path is decoupled from the database: its code-ref admission
+    /// runs over the caller-supplied `scanned`/`planned` universes (never a db
+    /// handle), so an `implemented-by` target absent from both is refused as
+    /// `spec drift` naming the FQN before anything is staged, projected or
+    /// committed; a planned FQN (the Pending universe) is accepted and recorded
+    /// durably (one node file, one commit); and a scanned FQN is accepted with
+    /// its projection delta (the Component row + its SpecImplementedBy edge)
+    /// applied write-through. The db-absent refusal naming `db.lbug` and the
+    /// scan-first remedy is the `code_universes` database probe, not this write
+    /// path.
+    #[test]
+    fn write_project_decoupled_from_db_records_an_unscanned_code_ref_unvalidated() {
+        let root = std::path::Path::new("/mem/decoupled");
+        let scanned = code_universe(&["go.fixture.mod.Store"]);
+        let planned = code_universe(&["fixture.mod.Widget"]);
+        let component = |name: &str, target: &str| {
+            let mut c = node("solution", "component", name);
+            c.out.push(out_edge("implemented-by", target));
+            c
+        };
+
+        // (a) A target in neither universe is drift: refused naming the FQN
+        // before any stage, projection or commit.
+        let sink = MemWriteSink::new();
+        let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let (p, w, sc, pl) = (
+            projection.clone(),
+            vec![component("drift-sys", "fixture.mod.Gone")],
+            scanned.clone(),
+            planned.clone(),
+        );
+        let msg = write_project_with_sink(
+            &sink,
+            root,
+            &BTreeSet::from([Layer::Solution]),
+            move |route| apply_write_delta(root, route, &w, &sc, &pl, &[], &p),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(msg.contains("spec drift"), "expected drift refusal: {msg}");
+        assert!(msg.contains("fixture.mod.Gone"), "{msg}");
+        assert!(
+            sink.files().is_empty()
+                && sink.writes().is_empty()
+                && sink.deletes().is_empty()
+                && sink.commits().is_empty()
+                && sink.projection_calls().is_empty(),
+            "a refused drift write lands nothing"
+        );
+
+        // (b) A planned FQN is Pending, not drift: accepted and recorded
+        // durably (one node file carrying the claim, one commit, projected).
+        let sink = MemWriteSink::new();
+        let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let (p, w, sc, pl) = (
+            projection.clone(),
+            vec![component("pending-sys", "fixture.mod.Widget")],
+            scanned.clone(),
+            planned.clone(),
+        );
+        write_project_with_sink(
+            &sink,
+            root,
+            &BTreeSet::from([Layer::Solution]),
+            move |route| apply_write_delta(root, route, &w, &sc, &pl, &[], &p),
+        )
+        .unwrap();
+        let pending_path = node_file_path(root, Layer::Solution, "component", "pending-sys");
+        let back: NodeFile = serde_json::from_slice(
+            &sink
+                .file(&pending_path)
+                .expect("the pending code ref must be recorded durably"),
+        )
+        .unwrap();
+        assert!(
+            back.out
+                .iter()
+                .any(|oe| oe.kind == "implemented-by" && oe.target == "fixture.mod.Widget"),
+            "the pending code ref must be recorded durably"
+        );
+        assert_eq!(sink.commits().len(), 1);
+        assert!(
+            projection
+                .borrow()
+                .has_node("Component", "solution.component.pending-sys")
+        );
+        assert!(projection.borrow().has_edge(
+            "SpecImplementedBy",
+            "solution.component.pending-sys",
+            "fixture.mod.Widget"
+        ));
+
+        // (c) A scanned FQN is Real: accepted with its projection delta applied.
+        let sink = MemWriteSink::new();
+        let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let (p, w, sc, pl) = (
+            projection.clone(),
+            vec![component("known-sys", "go.fixture.mod.Store")],
+            scanned.clone(),
+            planned.clone(),
+        );
+        write_project_with_sink(
+            &sink,
+            root,
+            &BTreeSet::from([Layer::Solution]),
+            move |route| apply_write_delta(root, route, &w, &sc, &pl, &[], &p),
+        )
+        .unwrap();
+        let projection = projection.borrow();
+        assert!(
+            projection.has_node("Component", "solution.component.known-sys"),
+            "the projection delta must be applied write-through"
+        );
+        assert!(projection.has_edge(
+            "SpecImplementedBy",
+            "solution.component.known-sys",
+            "go.fixture.mod.Store"
+        ));
+    }
+
+    /// A durable node mutation must not drop a pre-existing transient
+    /// `Feedback -[:Reviews]-> <node>` pairing: the projection apply
+    /// DETACH-deletes every changed FQN, so the transient records must be
+    /// re-merged in the same apply. Over the in-memory projection double and
+    /// [`MemWriteSink`]: a durable-only delta drops the Reviews edge (the
+    /// fix-reviews-edge bug), while the same durable mutation with the transient
+    /// records appended to the projection apply (the `apply_write` projection
+    /// assembly) leaves the Feedback node and its Reviews pairing intact in the
+    /// projection and the updated node file in the durable store.
+    #[test]
+    fn durable_mutation_preserves_transient_review_pairing() {
+        let root = std::path::Path::new("/mem/review-pairing");
+        let req_fqn = "requirements.requirement.timer";
+        let feedback_fqn = "foo/feedback-1";
+        let transient = vec![
+            Record::Feedback {
+                fqn: feedback_fqn.to_string(),
+                body: "review".to_string(),
+                status: "open".to_string(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: feedback_fqn.to_string(),
+                to: req_fqn.to_string(),
+            },
+        ];
+
+        let mut timer = node("requirements", "requirement", "timer");
+        timer.body = "prior".to_string();
+        let sink = MemWriteSink::new();
+        sink.seed_node(root, &timer).unwrap();
+
+        // Prior state: the durable node + the transient review pair projected.
+        let seeded = || {
+            let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+            let base = records_for_nodes(std::slice::from_ref(&timer)).unwrap();
+            projection.borrow_mut().apply(&BTreeSet::new(), &base);
+            projection.borrow_mut().apply(&BTreeSet::new(), &transient);
+            assert!(projection.borrow().has_node("Feedback", feedback_fqn));
+            assert!(
+                projection
+                    .borrow()
+                    .has_edge("Reviews", feedback_fqn, req_fqn)
+            );
+            projection
+        };
+        let _prior = seeded();
+
+        // Without the transient re-merge, a DETACH of the changed FQN takes the
+        // incident Reviews edge with it.
+        let mut updated = timer.clone();
+        updated.body = "revised".to_string();
+        let writes = vec![updated];
+        let delete_fqns = BTreeSet::from([req_fqn.to_string()]);
+        let dropped = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let base = records_for_nodes(std::slice::from_ref(&timer)).unwrap();
+        dropped.borrow_mut().apply(&BTreeSet::new(), &base);
+        dropped.borrow_mut().apply(&BTreeSet::new(), &transient);
+        dropped
+            .borrow_mut()
+            .apply(&delete_fqns, &records_for_nodes(&writes).unwrap());
+        assert!(
+            dropped.borrow().has_node("Feedback", feedback_fqn),
+            "the Feedback node is not a changed FQN, so it survives"
+        );
+        assert!(
+            !dropped.borrow().has_edge("Reviews", feedback_fqn, req_fqn),
+            "a changed-FQN DETACH drops the incident transient Reviews edge unless the transient records are re-merged"
+        );
+
+        // With the transient records re-merged in the same projection apply,
+        // the pairing survives the durable mutation (one node file, one commit).
+        let projection = seeded();
+        let (p, w, tr) = (projection.clone(), writes.clone(), transient.clone());
+        write_project_with_sink(
+            &sink,
+            root,
+            &BTreeSet::from([Layer::Requirements]),
+            move |route| {
+                apply_write_delta(root, route, &w, &BTreeSet::new(), &BTreeSet::new(), &tr, &p)
+            },
+        )
+        .unwrap();
+        let projection = projection.borrow();
+        assert!(
+            projection.has_node("Feedback", feedback_fqn),
+            "the transient Feedback node must survive the durable mutation"
+        );
+        assert!(
+            projection.has_edge("Reviews", feedback_fqn, req_fqn),
+            "the transient Reviews pairing must survive the durable mutation"
+        );
+        let req_path = node_file_path(root, Layer::Requirements, "requirement", "timer");
+        let back: NodeFile = serde_json::from_slice(&sink.file(&req_path).unwrap()).unwrap();
+        assert_eq!(
+            back.body, "revised",
+            "the durable node file carries the update"
+        );
+        assert_eq!(sink.commits().len(), 1, "one durable mutation commits once");
+    }
+
+    /// Projection equals sources as a two-way equality over NODES AND EDGES,
+    /// pure in memory: the durable node files (ingested through `ingest_nodes`)
+    /// plus the transient plan/feedback records project, through the
+    /// projection-only seam, into the exact `(label, fqn)` node set and
+    /// `(table, from, to)` edge set the source records describe — no duplicate
+    /// node row, and neither direction has residue. Covers the authored edge
+    /// kinds the fixture carries (Contains/Requires/DrivenBy/Realises/
+    /// SpecImplementedBy/Uses/Represents/IsRole/Reads/Writes/Calls/Details)
+    /// plus the transient Gates/Reviews, with the code-target edges kept by the
+    /// `from ∈ metadata FQNs` scope.
+    #[test]
+    fn projection_equals_sources_two_way_nodes_and_edges() {
+        let store = "go.fixture.mod.Store";
+        let scanned = code_universe(&[store]);
+
+        // Durable sources: the valid model plus a note whose `details` edge
+        // targets scanned code (a code endpoint has no node file) and the
+        // component's `implemented-by` claim.
+        let mut nodes = valid_model();
+        add_out(
+            &mut nodes,
+            "solution",
+            "component",
+            "order-handler",
+            "implemented-by",
+            store,
+        );
+        let mut notes = node("implementation", "note", "notes");
+        notes.out.push(out_edge("details", store));
+        nodes.push(notes);
+        let mut source_records = ingest_nodes(&nodes, &scanned, &BTreeSet::new()).unwrap();
+
+        // Transient sources (in memory): two plan phases + Gates, a feedback
+        // mirror's Feedback + Reviews pair.
+        source_records.extend([
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".into(),
+                number: 1,
+                title: "P1".into(),
+                deliverable: "D".into(),
+                status: "pending".into(),
+                completion: None,
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".into(),
+                number: 2,
+                title: "P2".into(),
+                deliverable: "D".into(),
+                status: "pending".into(),
+                completion: None,
+            },
+            Record::Gates {
+                from: "foo/plan.phase-02".into(),
+                to: "foo/plan.phase-01".into(),
+            },
+            Record::Feedback {
+                fqn: "foo/feedback-1".into(),
+                body: "review".into(),
+                status: "open".into(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "foo/feedback-1".into(),
+                to: "requirements.requirement.place-order".into(),
+            },
+        ]);
+
+        let expected_nodes: BTreeSet<(String, String)> = source_records
+            .iter()
+            .filter_map(crate::artifacts::node_label_fqn)
+            .map(|(l, f)| (l.to_string(), f.to_string()))
+            .collect();
+        let metadata_fqns: BTreeSet<&str> =
+            expected_nodes.iter().map(|(_, f)| f.as_str()).collect();
+        let expected_edges: BTreeSet<(String, String, String)> = source_records
+            .iter()
+            .filter_map(crate::artifacts::edge_merge)
+            .filter(|(_, from, _, _)| metadata_fqns.contains(from))
+            .map(|(t, f, to, _)| (t.to_string(), f.to_string(), to.to_string()))
+            .collect();
+
+        // Project the whole source set into an empty in-memory projection
+        // through the projection-only seam: one apply, no node-file write and no
+        // commit.
+        let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let p = projection.clone();
+        project_only(&BTreeSet::new(), &source_records, &|fqns, recs| {
+            p.borrow_mut().apply(fqns, recs);
+            Ok(())
+        })
+        .unwrap();
+        let projection = projection.borrow();
+        let node_rows = projection.node_rows.clone();
+        let db_nodes: BTreeSet<(String, String)> = node_rows.iter().cloned().collect();
+        assert_eq!(
+            node_rows.len(),
+            db_nodes.len(),
+            "no duplicate node row per (label, fqn): {node_rows:?}"
+        );
+        let db_edges: BTreeSet<(String, String, String)> = projection
+            .edge_rows
+            .iter()
+            .filter(|(_, from, _)| metadata_fqns.contains(from.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(
+            db_nodes, expected_nodes,
+            "nodes: projection − sources and sources − projection must both be empty"
+        );
+        assert_eq!(
+            db_edges, expected_edges,
+            "edges: projection − sources and sources − projection must both be empty"
+        );
+    }
+
+    /// A cross-layer edge write covers both endpoints' layers: the authored
+    /// layer union `{domain, requirements}` demands `review:requirements`
+    /// through the shared predecessor map, so the gate refuses while the landed
+    /// requirements write stales it — before anything is staged, projected or
+    /// committed, both endpoint files untouched — and once current the same edge
+    /// lands both halves in one commit with both endpoints projected.
+    #[test]
+    fn layer_write_precondition_covers_both_layers_of_a_cross_layer_edge() {
+        let root = std::path::Path::new("/mem/precondition-edge");
+        let req_fqn = "requirements.requirement.place-order";
+        let mut req = node("requirements", "requirement", "place-order");
+        req.body = "A customer can place an order.".to_string();
+        let req_path = node_file_path(root, Layer::Requirements, "requirement", "place-order");
+        let svc_path = node_file_path(root, Layer::Domain, "service", "checkout");
+        let authored = BTreeSet::from([Layer::Domain, Layer::Requirements]);
+        let sink = MemWriteSink::new();
+        sink.seed_node(root, &req).unwrap();
+        let base_bytes = sink.file(&req_path).unwrap();
+
+        // Both endpoint halves of the one cross-layer edge.
+        let edge_writes = || {
+            let mut svc = node("domain", "service", "checkout");
+            svc.out.push(out_edge("driven-by", req_fqn));
+            let mut target = req.clone();
+            target
+                .in_edges
+                .push(in_edge("driven-by", "domain.service.checkout"));
+            vec![svc, target]
+        };
+
+        let expected_stamps = super::write::required_predecessors(&authored, false);
+        assert_eq!(
+            expected_stamps,
+            vec![StampName::Requirements],
+            "the edge write's union of both endpoint layers' rules demands review:requirements"
+        );
+        sink.set_predecessor_failure(Some(
+            "predecessor review is stale (the content changed since the stamp was issued): missing: review:requirements",
+        ));
+        let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let (p, w) = (projection.clone(), edge_writes());
+        let msg = write_project_with_sink(&sink, root, &authored, move |route| {
+            apply_write_delta(root, route, &w, &BTreeSet::new(), &BTreeSet::new(), &[], &p)
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(msg.contains("review:requirements"), "{msg}");
+        assert!(
+            msg.contains("stale (the content changed since the stamp was issued)"),
+            "{msg}"
+        );
+        assert_eq!(
+            sink.predecessor_checks(),
+            vec![expected_stamps],
+            "the union's required names reach the gate"
+        );
+        assert!(
+            sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
+            "a refused cross-layer edge stages and commits nothing"
+        );
+        assert!(
+            sink.projection_calls().is_empty(),
+            "a refused cross-layer edge projects nothing"
+        );
+        assert_eq!(
+            sink.file(&svc_path),
+            None,
+            "a refused cross-layer edge must not land the domain endpoint"
+        );
+        assert_eq!(
+            sink.file(&req_path),
+            Some(base_bytes),
+            "a refused cross-layer edge leaves the existing endpoint byte-identical"
+        );
+        assert_eq!(sink.read_existing_nodes(root).unwrap(), vec![req.clone()]);
+
+        // A current predecessor lets the same edge land on both endpoints.
+        let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let (p, w) = (projection.clone(), edge_writes());
+        write_project_with_sink(&sink, root, &authored, move |route| {
+            apply_write_delta(root, route, &w, &BTreeSet::new(), &BTreeSet::new(), &[], &p)
+        })
+        .unwrap();
+        let nodes = sink.read_existing_nodes(root).unwrap();
+        let svc = nodes
+            .iter()
+            .find(|n| n.node_type == "service")
+            .expect("the landed edge must write the domain endpoint");
+        assert!(
+            svc.out
+                .iter()
+                .any(|oe| oe.kind == "driven-by" && oe.target == req_fqn),
+            "the landed edge must carry the service's out half"
+        );
+        let target_req = nodes.iter().find(|n| n.node_type == "requirement").unwrap();
+        assert!(
+            target_req
+                .in_edges
+                .iter()
+                .any(|ie| ie.kind == "driven-by" && ie.source == "domain.service.checkout"),
+            "the landed edge must carry the requirement's in half"
+        );
+        assert_eq!(
+            sink.commits(),
+            vec![(vec![svc_path, req_path], Vec::new())],
+            "one cross-layer edge write commits once carrying both endpoints"
+        );
+        let projection = projection.borrow();
+        assert!(projection.has_node("Service", "domain.service.checkout"));
+        assert!(projection.has_node("Requirement", req_fqn));
+        assert!(projection.has_edge("DrivenBy", "domain.service.checkout", req_fqn));
+    }
+
+    /// The two exemptions — a `global` write and an `implementation` write —
+    /// demand no predecessor and land with an empty stamp log; the requirements
+    /// write, while the delta touches the global layer, demands `review:global`
+    /// and is refused while it is missing, then lands once current: one node
+    /// file, one commit and one projected row.
+    #[test]
+    fn layer_write_precondition_exempts_global_and_implementation_and_lands_once_stamped() {
+        let root = std::path::Path::new("/mem/precondition-exempt");
+        let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let sink = MemWriteSink::new();
+
+        // (1) A global-layer write is exempt: it demands no predecessor at all.
+        let mut law = node("global", "constraint", "gated-law");
+        law.body = "Every mutation obeys its boundary.".to_string();
+        let law_path = node_file_path(root, Layer::Global, "constraint", "gated-law");
+        let (p, w) = (projection.clone(), vec![law]);
+        write_project_with_sink(
+            &sink,
+            root,
+            &BTreeSet::from([Layer::Global]),
+            move |route| {
+                apply_write_delta(root, route, &w, &BTreeSet::new(), &BTreeSet::new(), &[], &p)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            sink.predecessor_checks(),
+            vec![Vec::<StampName>::new()],
+            "the exempt global write demands no predecessor"
+        );
+        assert!(
+            sink.file(&law_path).is_some(),
+            "the exempt global write lands its node file"
+        );
+        assert_eq!(sink.commits().len(), 1, "one durable write commits once");
+        assert!(
+            projection
+                .borrow()
+                .has_node("Constraint", "global.constraint.gated-law")
+        );
+
+        // (2) An implementation-layer write is exempt too, whatever the
+        // global-delta flag (the landed global write touches the global layer).
+        let mut rule = node("implementation", "constraint", "gated-rule");
+        rule.body = "Tier-4 code obeys this rule.".to_string();
+        rule.out.push(out_edge("applies-to", "go"));
+        let rule_path = node_file_path(root, Layer::Implementation, "constraint", "gated-rule");
+        sink.set_global_delta_touched(true);
+        let (p, w) = (projection.clone(), vec![rule]);
+        write_project_with_sink(
+            &sink,
+            root,
+            &BTreeSet::from([Layer::Implementation]),
+            move |route| {
+                apply_write_delta(root, route, &w, &BTreeSet::new(), &BTreeSet::new(), &[], &p)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            &sink.predecessor_checks()[1..],
+            &[Vec::<StampName>::new()],
+            "the exempt implementation write demands no predecessor"
+        );
+        assert!(
+            sink.file(&rule_path).is_some(),
+            "the exempt implementation write lands its node file"
+        );
+        assert_eq!(sink.commits().len(), 2);
+        assert!(
+            projection
+                .borrow()
+                .has_node("Constraint", "implementation.constraint.gated-rule")
+        );
+
+        // (3) The requirements write demands review:global while the delta
+        // touches the global layer; the missing stamp refuses it, landing no
+        // node file, no commit and no projected row.
+        let mut req = node("requirements", "requirement", "gated-req");
+        req.body = "A gated requirement.".to_string();
+        let req_path = node_file_path(root, Layer::Requirements, "requirement", "gated-req");
+        sink.set_predecessor_failure(Some("missing: review:global"));
+        let writes_before = sink.writes().len();
+        let commits_before = sink.commits().len();
+        let projections_before = sink.projection_calls().len();
+        let rows_before = projection.borrow().node_rows.clone();
+        let (p, w) = (projection.clone(), vec![req.clone()]);
+        let msg = write_project_with_sink(
+            &sink,
+            root,
+            &BTreeSet::from([Layer::Requirements]),
+            move |route| {
+                apply_write_delta(root, route, &w, &BTreeSet::new(), &BTreeSet::new(), &[], &p)
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(msg.contains("missing: review:global"), "{msg}");
+        assert_eq!(
+            sink.predecessor_checks().last().unwrap(),
+            &vec![StampName::Global],
+            "the requirements write demands review:global when the delta touches it"
+        );
+        assert_eq!(
+            sink.file(&req_path),
+            None,
+            "a refused requirements write must not land its node file"
+        );
+        assert_eq!(sink.writes().len(), writes_before);
+        assert_eq!(sink.commits().len(), commits_before);
+        assert_eq!(sink.projection_calls().len(), projections_before);
+        assert_eq!(projection.borrow().node_rows, rows_before);
+
+        // Once the predecessor is current the same write lands: its node file,
+        // one commit and one projected row.
+        let (p, w) = (projection.clone(), vec![req.clone()]);
+        write_project_with_sink(
+            &sink,
+            root,
+            &BTreeSet::from([Layer::Requirements]),
+            move |route| {
+                apply_write_delta(root, route, &w, &BTreeSet::new(), &BTreeSet::new(), &[], &p)
+            },
+        )
+        .unwrap();
+        assert!(
+            sink.file(&req_path).is_some(),
+            "the landed requirements write writes its node file"
+        );
+        assert_eq!(
+            sink.commits().len(),
+            commits_before + 1,
+            "one durable write commits once"
+        );
+        assert_eq!(sink.projection_calls().len(), projections_before + 1);
+        assert!(
+            projection
+                .borrow()
+                .has_node("Requirement", "requirements.requirement.gated-req")
+        );
+    }
+
+    /// Authored layers alone drive the predecessor gate (the retired e2e arm's
+    /// decision, pure in memory over the stamp content-sha seam and the
+    /// write-gate sink seam). A requirements-only body edit moves the
+    /// requirements content sha so `review:requirements` goes stale while
+    /// `review:global` stays current, and the requirements-only write gate
+    /// demands only `review:global` (when the delta touches the global layer) —
+    /// never the stale `review:requirements`. The refund retirement (delete
+    /// `requirements.requirement.refund`, stripping the incident out halves
+    /// from the referencing domain service and place-order requirement) refuses
+    /// when the caller also names the domain layer (the derived-layers union
+    /// demands the stale `review:requirements`), and lands when the caller
+    /// names only `requirements`: the refund file is gone, the referencing out
+    /// halves are stripped, the other driven-by half is kept, and the write
+    /// lands in one commit.
+    #[test]
+    fn authored_layers_alone_drive_the_predecessor_gate() {
+        use crate::artifacts::stamp::event::StampEvent;
+        use crate::artifacts::stamp::gate::require_predecessor_with_log_records;
+        use crate::artifacts::stamp::identity::MemoryContentSource;
+        use crate::artifacts::stamp::relevant_set::stamp_sha_with_records;
+        use crate::artifacts::stamp::store::StampLog;
+
+        let project = "foo";
+        let code_paths = BTreeMap::new();
+        let oid = "a".repeat(40);
+
+        // --- A requirements-only body edit moves the requirements content sha
+        // (staling review:requirements) while review:global stays current. ---
+        let req_path = "apg/layers/requirements/requirement/place-order.json";
+        let global_path = "apg/layers/global/constraint/law.json";
+        let req_before = node("requirements", "requirement", "place-order");
+        let mut law = node("global", "constraint", "law");
+        law.body = "Every mutation obeys its boundary.".to_string();
+        let req_before_bytes = render_node(&req_before).unwrap().into_bytes();
+        let law_bytes = render_node(&law).unwrap().into_bytes();
+        let head: Vec<(&str, u32, &str)> = vec![
+            (req_path, 0o100644, oid.as_str()),
+            (global_path, 0o100644, oid.as_str()),
+        ];
+        let content_before = MemoryContentSource::new(
+            &[
+                (req_path, req_before_bytes.as_slice()),
+                (global_path, law_bytes.as_slice()),
+            ],
+            &head,
+        );
+        let sha = |name: StampName, content: &MemoryContentSource| {
+            stamp_sha_with_records(name, project, content, &[], &code_paths).unwrap()
+        };
+        let req_sha_before = sha(StampName::Requirements, &content_before);
+        let global_sha = sha(StampName::Global, &content_before);
+
+        let mut log = StampLog::new();
+        for (name, stamp_sha) in [
+            ("review:requirements", req_sha_before.as_str()),
+            ("review:global", global_sha.as_str()),
+        ] {
+            log.append(StampEvent::StampIssued {
+                sha: stamp_sha.to_string(),
+                name: name.to_string(),
+                signer: "test".to_string(),
+            });
+        }
+        require_predecessor_with_log_records(
+            project,
+            &[StampName::Requirements, StampName::Global],
+            &log,
+            &content_before,
+            &code_paths,
+            &[],
+        )
+        .unwrap();
+
+        let mut req_after = req_before.clone();
+        req_after.body = "A customer can place an order.".to_string();
+        let req_after_bytes = render_node(&req_after).unwrap().into_bytes();
+        let content_after = MemoryContentSource::new(
+            &[
+                (req_path, req_after_bytes.as_slice()),
+                (global_path, law_bytes.as_slice()),
+            ],
+            &head,
+        );
+        let req_sha_after = sha(StampName::Requirements, &content_after);
+        assert_ne!(
+            req_sha_after, req_sha_before,
+            "a requirements body edit must move the requirements content sha"
+        );
+        assert_eq!(
+            sha(StampName::Global, &content_after),
+            global_sha,
+            "a requirements body edit must leave the global content sha unchanged"
+        );
+        let err = require_predecessor_with_log_records(
+            project,
+            &[StampName::Requirements, StampName::Global],
+            &log,
+            &content_after,
+            &code_paths,
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(
+                "stale (the content changed since the stamp was issued): review:requirements"
+            ),
+            "{err}"
+        );
+        assert!(
+            !err.contains("review:global"),
+            "review:global stays current over the requirements body edit: {err}"
+        );
+
+        // The requirements-only write gate demands only review:global (current)
+        // when the delta touches the global layer, and nothing otherwise — the
+        // stale review:requirements is never required.
+        let authored_req = BTreeSet::from([Layer::Requirements]);
+        assert_eq!(
+            super::write::required_predecessors(&authored_req, true),
+            vec![StampName::Global]
+        );
+        assert!(
+            super::write::required_predecessors(&authored_req, false).is_empty(),
+            "a requirements-only write demands nothing while global is untouched"
+        );
+        require_predecessor_with_log_records(
+            project,
+            &super::write::required_predecessors(&authored_req, true),
+            &log,
+            &content_after,
+            &code_paths,
+            &[],
+        )
+        .expect("the requirements-only write gate passes over the stale review:requirements");
+
+        // --- The refund retirement: delete the refund requirement and strip
+        // the referencing service and place-order requirement out halves. ---
+        let root = std::path::Path::new("/mem/authored-layers-gate");
+        let model = crate::testutil::valid_model();
+        let find = |nodes: &[NodeFile], layer: &str, node_type: &str, name: &str| {
+            nodes
+                .iter()
+                .find(|n| n.layer == layer && n.node_type == node_type && n.name == name)
+                .unwrap_or_else(|| panic!("fixture node {layer}.{node_type}.{name} is missing"))
+                .clone()
+        };
+        let mut svc = find(&model, "domain", "service", "place-order");
+        let svc_before = svc.clone();
+        svc.out
+            .retain(|e| !(e.kind == "driven-by" && e.target == "requirements.requirement.refund"));
+        let mut place = find(&model, "requirements", "requirement", "place-order");
+        let place_before = place.clone();
+        place
+            .out
+            .retain(|e| !(e.kind == "contains" && e.target == "requirements.requirement.refund"));
+        assert_ne!(
+            svc.out, svc_before.out,
+            "the fixture service has the refund edge"
+        );
+        assert_ne!(
+            place.out, place_before.out,
+            "the fixture requirement contains refund"
+        );
+        let writes = vec![svc, place];
+        let refund_path = node_file_path(root, Layer::Requirements, "requirement", "refund");
+        let deletes = vec![refund_path.clone()];
+        let seed = |sink: &MemWriteSink| {
+            for n in &model {
+                sink.seed_node(root, n).unwrap();
+            }
+        };
+        let none = BTreeSet::new();
+
+        fn apply_retirement(
+            root: &std::path::Path,
+            route: &dyn WriteSink,
+            writes: &[NodeFile],
+            deletes: &[std::path::PathBuf],
+            none: &BTreeSet<String>,
+        ) -> anyhow::Result<PendingWrite> {
+            let base = route.read_existing_nodes(root)?;
+            validate_change_over(root, &base, writes, deletes, none, none)?;
+            Ok(PendingWrite {
+                apg_root: root.to_path_buf(),
+                writes: writes.to_vec(),
+                deletes: deletes.to_vec(),
+            })
+        }
+
+        // Named with the domain layer too, the authored union demands the stale
+        // review:requirements, so the write refuses before anything is staged.
+        let sink = MemWriteSink::new();
+        seed(&sink);
+        let authored_with_domain = BTreeSet::from([Layer::Requirements, Layer::Domain]);
+        assert_eq!(
+            super::write::required_predecessors(&authored_with_domain, false),
+            vec![StampName::Requirements],
+            "naming the domain layer adds the requirements predecessor"
+        );
+        sink.set_predecessor_failure(Some(
+            "refused: the predecessor stamp evidence is incomplete — stale (the content changed since the stamp was issued): review:requirements — issue each predecessor with `apg plan stamp foo <name>` (a stale stamp must be re-issued)",
+        ));
+        let err = write_project_with_sink(&sink, root, &authored_with_domain, |route| {
+            apply_retirement(root, route, &writes, &deletes, &none)
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("review:requirements"), "{err}");
+        assert!(
+            err.contains("stale (the content changed since the stamp was issued)"),
+            "{err}"
+        );
+        assert_eq!(
+            sink.predecessor_checks(),
+            vec![vec![StampName::Requirements]],
+            "the authored layer union reaches the gate as review:requirements"
+        );
+        assert!(
+            sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
+            "a refused retirement stages and commits nothing"
+        );
+        assert_eq!(
+            sink.read_existing_nodes(root).unwrap().len(),
+            model.len(),
+            "a refused retirement leaves every fixture node in place"
+        );
+        let refused_svc = find(
+            &sink.read_existing_nodes(root).unwrap(),
+            "domain",
+            "service",
+            "place-order",
+        );
+        assert!(
+            refused_svc
+                .out
+                .iter()
+                .any(|e| e.kind == "driven-by" && e.target == "requirements.requirement.refund"),
+            "a refused retirement leaves the service's refund out half in place"
+        );
+        assert_eq!(
+            sink.file(&refund_path),
+            Some(
+                render_node(&find(&model, "requirements", "requirement", "refund"))
+                    .unwrap()
+                    .into_bytes()
+            ),
+            "a refused retirement leaves the refund requirement file in place"
+        );
+
+        // Named as the requirements layer alone, the same retirement lands.
+        let sink = MemWriteSink::new();
+        seed(&sink);
+        assert!(super::write::required_predecessors(&authored_req, false).is_empty());
+        write_project_with_sink(&sink, root, &authored_req, |route| {
+            apply_retirement(root, route, &writes, &deletes, &none)
+        })
+        .unwrap();
+        assert_eq!(
+            sink.predecessor_checks(),
+            vec![Vec::<StampName>::new()],
+            "the requirements-only retirement demands no predecessor"
+        );
+        assert_eq!(
+            sink.file(&refund_path),
+            None,
+            "the landed retirement must delete the refund requirement file"
+        );
+        let landed = sink.read_existing_nodes(root).unwrap();
+        let svc_landed = find(&landed, "domain", "service", "place-order");
+        assert!(
+            !svc_landed
+                .out
+                .iter()
+                .any(|e| e.kind == "driven-by" && e.target == "requirements.requirement.refund"),
+            "the domain service must drop its driven-by out half to the removed requirement"
+        );
+        assert!(
+            svc_landed.out.iter().any(
+                |e| e.kind == "driven-by" && e.target == "requirements.requirement.place-order"
+            ),
+            "the domain service must keep its other driven-by out half"
+        );
+        let place_landed = find(&landed, "requirements", "requirement", "place-order");
+        assert!(
+            !place_landed
+                .out
+                .iter()
+                .any(|e| e.target == "requirements.requirement.refund"),
+            "the place-order requirement must drop its contains out half to the removed requirement"
+        );
+        assert!(
+            !landed.iter().any(|n| n.layer == "requirements"
+                && n.node_type == "requirement"
+                && n.name == "refund"),
+            "the retired requirement is gone from the landed set"
+        );
+        assert!(
+            check_edge_pairing(&landed).is_ok(),
+            "the landed model keeps every edge paired"
+        );
+        assert_eq!(
+            sink.commits(),
+            vec![(
+                vec![
+                    node_file_path(root, Layer::Domain, "service", "place-order"),
+                    node_file_path(root, Layer::Requirements, "requirement", "place-order"),
+                ],
+                vec![refund_path],
+            )],
+            "the retirement lands its two rewrites and one delete in one commit"
+        );
+        assert!(sink.restores().is_empty());
+        assert!(
+            sink.projection_calls().is_empty(),
+            "the retirement apply closure does not project"
+        );
+    }
+
+    /// The requirements body-edit staleness decision, pure in memory over the
+    /// stamp content-sha and gate seam. A later-tier `driven-by` edge into the
+    /// reviewed requirement changes the node file's raw bytes (its in-edge
+    /// half) but not the structured content sha (in-edges excluded), so
+    /// `review:requirements` and `lint:requirements` stay current; a
+    /// requirements body edit then moves the content sha and makes both stale.
+    #[test]
+    fn requirements_body_edit_stales_predecessor_tier_stamps() {
+        use crate::artifacts::stamp::event::StampEvent;
+        use crate::artifacts::stamp::gate::{GateRefusal, gate_refusal_with_log};
+        use crate::artifacts::stamp::identity::MemoryContentSource;
+        use crate::artifacts::stamp::relevant_set::stamp_sha_with_records;
+        use crate::artifacts::stamp::store::StampLog;
+
+        let project = "foo";
+        let code_paths = BTreeMap::new();
+        let oid = "a".repeat(40);
+        let req_path = "apg/layers/requirements/requirement/place-order.json";
+        let global_path = "apg/layers/global/constraint/law.json";
+        let mut req = node("requirements", "requirement", "place-order");
+        req.body = "A customer orders online.".to_string();
+        let mut law = node("global", "constraint", "law");
+        law.body = "Every mutation obeys its boundary.".to_string();
+        let req_before_bytes = render_node(&req).unwrap().into_bytes();
+        let law_bytes = render_node(&law).unwrap().into_bytes();
+        let head: Vec<(&str, u32, &str)> = vec![
+            (req_path, 0o100644, oid.as_str()),
+            (global_path, 0o100644, oid.as_str()),
+        ];
+        let content = |req_bytes: &[u8]| {
+            MemoryContentSource::new(
+                &[(req_path, req_bytes), (global_path, law_bytes.as_slice())],
+                &head,
+            )
+        };
+        let sha = |content: &MemoryContentSource| {
+            stamp_sha_with_records(StampName::Requirements, project, content, &[], &code_paths)
+                .unwrap()
+        };
+
+        let before_content = content(&req_before_bytes);
+        let before = sha(&before_content);
+        let mut log = StampLog::new();
+        for name in ["review:requirements", "lint:requirements"] {
+            log.append(StampEvent::StampIssued {
+                sha: before.clone(),
+                name: name.to_string(),
+                signer: "test".to_string(),
+            });
+        }
+        let refusal = |content: &MemoryContentSource| -> GateRefusal {
+            gate_refusal_with_log(
+                std::path::Path::new(""),
+                project,
+                &[],
+                false,
+                &log,
+                content,
+                &code_paths,
+            )
+            .unwrap()
+        };
+
+        // Control: the later-tier driven-by edge into the reviewed requirement
+        // lands in its in-edge half — the raw file bytes change, the
+        // structured content sha and both requirements stamps stay current.
+        let mut req_with_edge = req.clone();
+        req_with_edge
+            .in_edges
+            .push(in_edge("driven-by", "domain.service.shipping"));
+        let req_edge_bytes = render_node(&req_with_edge).unwrap().into_bytes();
+        assert_ne!(
+            req_edge_bytes, req_before_bytes,
+            "the driven-by edge write changes the requirement file's raw bytes"
+        );
+        let edge_content = content(&req_edge_bytes);
+        assert_eq!(
+            sha(&edge_content),
+            before,
+            "a driven-by edge into a reviewed requirement must not move the requirements content sha"
+        );
+        let refused = refusal(&edge_content);
+        for name in ["review:requirements", "lint:requirements"] {
+            assert!(
+                !refused.missing.iter().any(|n| n == name),
+                "`{name}` must not be missing after the edge write: {refused:?}"
+            );
+            assert!(
+                !refused.stale.iter().any(|n| n == name),
+                "`{name}` must not be stale after the edge write: {refused:?}"
+            );
+        }
+
+        // The body edit moves the content sha and stales both requirements
+        // stamps (present, not missing).
+        let mut req_edited = req_with_edge;
+        req_edited.body = "A customer can place an order.".to_string();
+        let req_edited_bytes = render_node(&req_edited).unwrap().into_bytes();
+        let edited_content = content(&req_edited_bytes);
+        assert_ne!(
+            sha(&edited_content),
+            before,
+            "a requirements body edit must move the requirements content sha"
+        );
+        let refused = refusal(&edited_content);
+        for name in ["review:requirements", "lint:requirements"] {
+            assert!(
+                !refused.missing.iter().any(|n| n == name),
+                "`{name}` must not be missing after the body edit: {refused:?}"
+            );
+            assert!(
+                refused.stale.iter().any(|n| n == name),
+                "`{name}` must be stale after the body edit: {refused:?}"
+            );
+        }
+    }
+
+    /// The transient feedback-mirror pre-seed freshness decision (the retired
+    /// e2e arm's decision, pure in memory over the projection double and the
+    /// session `query_rows` fake): a pre-seeded `Feedback` + `Reviews` mirror —
+    /// the first transient record set written to a fresh project's requirements
+    /// tier mirror — projects the `Feedback` row and the `Reviews` edge, and
+    /// the DB-side authored identity over that projected state folds to the
+    /// same digest as the tree's assembled authored identity. No `db.lbug`
+    /// open, no filesystem, git or process I/O.
+    #[test]
+    fn transient_feedback_mirror_preseed_keeps_the_branch_graph_fresh() {
+        let store = "go.fixture.mod.Store";
+        let feedback_fqn = "foo/feedback-1";
+
+        // The pre-seeded mirror's records: the Feedback + Reviews pair, plus the
+        // code placeholder the tree assembly carries for the scanned Struct the
+        // Reviews edge targets (its label resolves the DB rel pair).
+        let placeholder = Record::PlannedNode {
+            fqn: store.to_string(),
+            kind: "struct".to_string(),
+            name: String::new(),
+            parent: String::new(),
+        };
+        let feedback = Record::Feedback {
+            fqn: feedback_fqn.to_string(),
+            body: "review".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        };
+        let reviews = Record::Reviews {
+            from: feedback_fqn.to_string(),
+            to: store.to_string(),
+        };
+        let records = vec![placeholder.clone(), feedback.clone(), reviews];
+
+        // Tree side: the pure ingest the tree authored-digest assembler runs,
+        // folded through `assembled_authored_identity`.
+        let (tree_graph, _) = crate::ingest::ingest(
+            records.clone(),
+            &crate::ingest::IngestOptions {
+                blacklist: &[],
+                language: "",
+                config: None,
+                base: None,
+                ignore: None,
+                stamps: None,
+            },
+            None,
+        );
+        assert!(
+            tree_graph.nodes.contains_key(feedback_fqn),
+            "the tree assembly carries the Feedback node"
+        );
+        assert!(
+            tree_graph
+                .reviews
+                .contains(&(feedback_fqn.to_string(), store.to_string())),
+            "the tree assembly keeps the Reviews edge to the scanned code target"
+        );
+        let tree_identity = crate::splice::seed::assembled_authored_identity(&tree_graph);
+
+        // DB side: the mirror records project into the in-memory projection
+        // double (the Feedback row and the Reviews edge), with no database open.
+        let projection = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let p = projection.clone();
+        project_only(&BTreeSet::new(), &records, &|fqns, recs| {
+            p.borrow_mut().apply(fqns, recs);
+            Ok(())
+        })
+        .unwrap();
+        let projection = projection.borrow();
+        assert!(
+            projection.has_node("Feedback", feedback_fqn),
+            "the transient write must project the Feedback row"
+        );
+        assert!(
+            projection.has_edge("Reviews", feedback_fqn, store),
+            "the transient write must project the Reviews edge"
+        );
+        let db_identity = crate::splice::seed::seed_authored_identity_with(
+            projected_authored_rows(&projection, &records),
+        )
+        .unwrap();
+        assert_eq!(
+            db_identity, tree_identity,
+            "a pre-seeded feedback mirror must fold identically from the projected rows and the tree"
+        );
+
+        // Control: without the Reviews edge in the projection the DB-side fold
+        // disagrees with the tree, so the equality is the Reviews row's doing.
+        let partial = std::rc::Rc::new(std::cell::RefCell::new(MemProjection::new()));
+        let q = partial.clone();
+        project_only(&BTreeSet::new(), &records[..2], &|fqns, recs| {
+            q.borrow_mut().apply(fqns, recs);
+            Ok(())
+        })
+        .unwrap();
+        let partial = partial.borrow();
+        assert!(
+            !partial.has_edge("Reviews", feedback_fqn, store),
+            "the control projection carries no Reviews edge"
+        );
+        let partial_identity = crate::splice::seed::seed_authored_identity_with(
+            projected_authored_rows(&partial, &records),
+        )
+        .unwrap();
+        assert_ne!(
+            partial_identity, tree_identity,
+            "the Reviews edge row must be part of the authored identity"
+        );
     }
 }

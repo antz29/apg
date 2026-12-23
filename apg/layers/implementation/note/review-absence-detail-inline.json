@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "review-absence-detail-inline",
-  "body": "The `searched at project root … on branch …` detail for a genuinely absent review target is built inline at the two absence sites — `apply_review_add`'s absent-target arm and `set_feedback_at`'s not-found bail — rather than through a shared helper, because the change-set declares no new production unit; each site is a three-line `repo_identity` lookup and the wording is pinned by one e2e test. Upgrade when a third absence site needs the same detail: extract one helper and route all of them through it.",
+  "body": "The `searched at project root … on branch …` detail for a genuinely absent review target is now built by the pure `absent_target_refusal` helper (`rust.apg.review_cmd.absent_target_refusal`) for `apply_review_add`'s absent-target arm, while `set_feedback_at`'s not-found bail still builds its detail inline at one remaining site; the two absence messages keep different wording. Upgrade by routing `set_feedback_at` through the same detail when its wording is unified.",
   "properties": {},
   "out": [
     {

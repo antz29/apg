@@ -59,6 +59,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.project-start-and-plan-verify-freshness-arms-use-probes",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-after-a-non-durable-write-is-never-stale-drift",
+      "properties": {}
     }
   ],
   "in": [

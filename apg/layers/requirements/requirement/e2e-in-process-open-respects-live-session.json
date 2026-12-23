@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "e2e-in-process-open-respects-live-session",
-  "body": "An end-to-end test that opens `db.lbug` in-process does so only with no live session holding the worktree database, reading through the session or closing it first.",
+  "body": "An end-to-end test's exclusive read-write in-process `db.lbug` open happens only with no live session holding the worktree database, reading through the session or closing it first; read-only opens coexist with a live session.",
   "properties": {
     "feature": "test-layout"
   },

@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "session-fake-io-in-memory-commit",
-  "body": "`FakeIo::commit_pending` overlays the pending write onto an in-memory node base through `durable::applied_base` rather than writing node files or making a git commit; the real serialise/commit I/O, commit-count and node-file-removal scenarios are asserted in the phase-07 e2e tier `tests/session_e2e.rs` — extend that tier when real git/disk behaviour needs pinning.",
+  "body": "`FakeIo::commit_pending` overlays the pending write onto an in-memory node base through `durable::applied_base` rather than writing node files or making a git commit; the real serialise/commit I/O, commit-count and node-file-removal scenarios are asserted in the phase-07 e2e tier `tests/session_e2e.rs` — extend that tier when real git/disk behaviour needs pinning. The rest of the fake is likewise pure in-memory: node base, transient JSONL files, assembled records, spec-lock/guard/db probes, freshness snapshot, reprojection and pending-removal are held in memory and logged as ordered `Event`s (`SpecLockAcquired`, `MembershipGuard`, `DbPresent`, `GitState`, `FreshnessSnapshot`, `AssembledRecords`, `WriteJsonlAtomic`, `CanonicalPath`, `ReprojectPlanCompletion`, `PendingRemoval`), so `dispatch`'s write-path arms and spec-lock gating run over FakeIo with no filesystem, git or database I/O.",
   "properties": {},
   "out": [
     {

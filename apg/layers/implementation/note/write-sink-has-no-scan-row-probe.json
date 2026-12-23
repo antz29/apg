@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "write-sink-has-no-scan-row-probe",
+  "body": "The layers WriteSink seam has no Scan-row probe, so the post-commit Scan-row refresh of the durable-write contract is pinned only through SessionIo::refresh_scan and ArtifactDb::refresh_scan_row (session/e2e rows), while the layers int rows pin the sink-observable half (node files serialised under apg/layers/** and exactly one commit landing before return). Upgrade when a Scan-row refresh seam lands on WriteSink.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.write.WriteSink",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

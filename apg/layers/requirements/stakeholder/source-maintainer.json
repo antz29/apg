@@ -219,6 +219,66 @@
       "kind": "requires",
       "target": "requirements.requirement.e2e-in-process-open-respects-live-session",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.write-sink-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.layer-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.session-io-fake-drives-the-session-write-path",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.mutation-hook-attaches-to-the-write-sink",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.node-cmd-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.write-ordering-and-precondition-tables-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.validate-change-is-pure-over-its-inputs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.artifacts-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.review-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.write-after-a-non-durable-write-is-never-stale-drift",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.write-project-returns-after-its-durable-step",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.layer-write-default-gate-test-floor",
+      "properties": {}
     }
   ],
   "in": []

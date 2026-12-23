@@ -59,6 +59,26 @@
       "kind": "driven-by",
       "target": "requirements.requirement.genuine-later-tier-write-requires-predecessor-stamp",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-write-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-sink-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-ordering-and-precondition-tables-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.node-cmd-write-decisions-are-pure",
+      "properties": {}
     }
   ],
   "in": [
@@ -70,6 +90,11 @@
     {
       "kind": "contains",
       "source": "domain.group.stage-boundary",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.write-sink",
       "properties": {}
     }
   ]
