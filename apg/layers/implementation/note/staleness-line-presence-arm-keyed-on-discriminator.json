@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "staleness-line-presence-arm-keyed-on-discriminator",
+  "body": "`staleness_line_from_snapshot` keys its presence-probe-failure arm on the explicit `presence_probe_failure` discriminator on `FreshnessSnapshot::Contended` (set true only by `db_presence`, copied by `contended_snapshot`), not on zero budget; every other zero-waited failure — a terminal data read, a zero-budget `seed_freshness_inputs` failure, or a `LockOrderRefusal` through the infallible wrapper — renders the unlabeled `database … is unreadable: <cause>` shape. Replace the bool with an enum if a third Contended render shape is added.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.git.state.staleness_line_from_snapshot",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

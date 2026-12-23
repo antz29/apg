@@ -1,0 +1,76 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "freshness-verdict-evaluation",
+  "body": "The capability that evaluates a checkout's freshness from a captured git state and caller-supplied probes: the gathered facts, the classified verdict, the differing-input labels and the rendered staleness lines.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "reads",
+      "target": "domain.entity.freshness-probes",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.freshness-verdict-is-pure-over-probes",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.freshness-probe-entry-points-are-crate-visible",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.freshness-snapshot",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.staleness-render",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.freshness-facts-take-a-captured-state",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.freshness-snapshot-takes-a-captured-state",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.staleness-line-renders-from-a-snapshot",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.contended-rendering-splits-terminal-from-retried",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.freshness-label-matrix-runs-over-probes",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-start-and-plan-verify-freshness-arms-use-probes",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.freshness-verdict",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.staleness-verdict",
+      "properties": {}
+    }
+  ]
+}

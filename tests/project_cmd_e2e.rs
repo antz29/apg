@@ -1571,12 +1571,13 @@ mod e2e {
     }
 
     /// `apg project start` refuses when
-    /// the main checkout has no scan OR a stale one, naming `apg scan` in
-    /// the main checkout — or, when its database is present but unreadable,
-    /// names the database and the underlying cause without claiming
-    /// contention (a terminal first read never retried). Every refusal sits
-    /// before the gitignore self-heal, so it leaves main (and its
-    /// `.gitignore`) untouched and creates no branch/worktree.
+    /// the main checkout has no scan OR a stale one, or when its database is
+    /// present but unreadable. Every refusal sits before the gitignore
+    /// self-heal, so it leaves main (and its `.gitignore`) untouched and
+    /// creates no branch/worktree. The staleness verdicts and refusal lines
+    /// are pinned purely by `src/git/tests.rs`'s
+    /// `project_start_gate_verdict_and_refusal_over_probes` and
+    /// `freshness_snapshot_with_probes_classifies_terminal_retried_and_presence_contention`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn start_refuses_when_main_scan_is_stale_or_missing() {
@@ -1591,11 +1592,8 @@ mod e2e {
         repo.write(".gitignore", "apg/.trans/\n");
         repo.commit_all("seed code, drop worktrees ignore");
 
-        let err = project_start_at(&repo.apg_root(), "foo").unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("stale or missing"), "{msg}");
-        assert!(msg.contains("apg scan"), "{msg}");
-        assert!(msg.contains("main checkout"), "{msg}");
+        project_start_at(&repo.apg_root(), "foo")
+            .expect_err("a missing main scan must refuse `apg project start`");
         // The refusal precedes the self-heal: `.gitignore` is untouched and
         // main is still clean.
         let ignore = std::fs::read_to_string(repo.root.join(".gitignore")).unwrap();
@@ -1641,10 +1639,8 @@ mod e2e {
             "the recorded scan is now stale for HEAD"
         );
 
-        let err = project_start_at(&repo.apg_root(), "foo").unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("stale or missing"), "{msg}");
-        assert!(msg.contains("apg scan"), "{msg}");
+        project_start_at(&repo.apg_root(), "foo")
+            .expect_err("a stale main scan must refuse `apg project start`");
         let main_repo = git2::Repository::open(&repo.root).unwrap();
         assert!(
             main_repo
@@ -1662,10 +1658,10 @@ mod e2e {
         // (c) A present-but-unreadable scan: main's `db.lbug` exists (so this
         // is neither "missing" — (a)'s NotApplicable path — nor "stale"), but
         // its bytes no engine parses. That read fails terminally on the first
-        // attempt (no retry), so start names the database and the underlying
-        // cause and claims no contention — NOT a stale-graph `apg scan`. The
-        // worktrees ignore entry is dropped, as in (a), so a refusal that
-        // reached the self-heal would visibly mutate `.gitignore`.
+        // attempt (no retry), so the snapshot carries zero waited and the
+        // underlying cause. The worktrees ignore entry is dropped, as in (a),
+        // so a refusal that reached the self-heal would visibly mutate
+        // `.gitignore`.
         let repo = Repo::new("start-scan-contended");
         repo.write(
             "code/seed.scan.jsonl",
@@ -1678,6 +1674,12 @@ mod e2e {
             git::is_fresh(&repo.apg_root()),
             "the fixture scan must be fresh"
         );
+        // Close the live session the fixture scan's freshness checks started:
+        // an open handle would keep serving the old `Scan` row from its buffer
+        // pool after the overwrite, so the corrupt bytes would never be
+        // rejected at open. The next freshness read lazily starts a fresh
+        // session over the garbage and gets that engine rejection.
+        let overwrite_guard = apg::session::RebuildGuard::acquire(&repo.apg_root()).unwrap();
         // Present but unreadable: overwrite the database with bytes no engine
         // parses and drop any sidecars — never remove it (absence is (a)).
         let db_path = repo.apg_root().join(specs::TRANS).join("db.lbug");
@@ -1685,53 +1687,34 @@ mod e2e {
         for sidecar in ["db.lbug.wal", "db.lbug.shm"] {
             let _ = std::fs::remove_file(repo.apg_root().join(specs::TRANS).join(sidecar));
         }
+        drop(overwrite_guard);
 
-        // The corrupt file fails terminally on the first read (no retry), so the
-        // refusal must name the main database and the underlying cause — and
-        // claim no contention (no wait, budget or another process).
-        let cause = match git::freshness_snapshot(&repo.apg_root()) {
+        // The corrupt file fails terminally on the first read (no retry).
+        match git::freshness_snapshot(&repo.apg_root()) {
             git::FreshnessSnapshot::Contended {
-                database, cause, ..
+                database,
+                waited,
+                cause,
+                ..
             } => {
                 assert_eq!(
                     database, db_path,
                     "the snapshot must name the database it could not read"
                 );
-                cause
+                assert!(
+                    waited.is_zero(),
+                    "a corrupt database fails on the first read (no retry)"
+                );
+                assert!(
+                    !cause.is_empty(),
+                    "the read failure must carry an underlying cause"
+                );
             }
             other => panic!("an unreadable database must read Contended, got {other:?}"),
-        };
-        assert!(
-            !cause.is_empty(),
-            "the read failure must carry an underlying cause"
-        );
-
-        let err = project_start_at(&repo.apg_root(), "foo").unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("unreadable"), "{msg}");
-        assert!(msg.contains(&db_path.display().to_string()), "{msg}");
-        assert!(
-            msg.contains(&cause),
-            "the refusal must name the underlying cause: {msg}"
-        );
-        for forbidden in [
-            "waited",
-            "budget",
-            "contention",
-            "another process holds it",
-            "retry once that process finishes",
-        ] {
-            assert!(
-                !msg.to_lowercase().contains(forbidden),
-                "a terminal first read must not claim `{forbidden}`: {msg}"
-            );
         }
-        // The contention message says "is not stale or missing", so only the
-        // stale guidance itself is absent — not the bare phrase.
-        assert!(
-            !msg.contains("Fix: run `apg scan` in the main checkout"),
-            "a contended database must not ask for a stale-graph rescan: {msg}"
-        );
+
+        project_start_at(&repo.apg_root(), "foo")
+            .expect_err("an unreadable main database must refuse `apg project start`");
         let ignore = std::fs::read_to_string(repo.root.join(".gitignore")).unwrap();
         assert!(
             !ignore.contains("apg/.worktrees/"),
@@ -1753,17 +1736,16 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// `apg project start`'s stale refusal's `apg scan` remedy presumes a scan
-    /// of the checkout can succeed: it is emitted only when the checkout's
-    /// authored-ingest probe (`tree_authored_identity`) succeeds. When that
-    /// probe errors (here a committed malformed `apg/layers` node file in a
-    /// clean main checkout), the main snapshot reads Stale with `authored
-    /// ingest` among its differing labels, and the refusal names every differing
-    /// input while omitting the remedy — ending after the differing labels. A
-    /// stale main scan whose differing labels lack `authored ingest` still
-    /// carries the `Fix: run `apg scan` in the main checkout` guidance naming
-    /// the actual project (`apg project start foo`, never `{name}`). Both
-    /// refusals leave main untouched and create no branch/worktree.
+    /// `apg project start`'s stale refusal presumes a scan of the checkout can
+    /// succeed: its authored-ingest probe (`tree_authored_identity`) fails on a
+    /// committed malformed `apg/layers` node file in a clean main checkout and
+    /// succeeds on a merely stale one. The real wiring is that the main
+    /// snapshot's differing labels carry `authored ingest` vs not, and both
+    /// refusals leave main untouched and create no branch/worktree. The
+    /// staleness verdicts and refusal lines are pinned purely by
+    /// `src/git/tests.rs`'s `gate_refusal_cases`,
+    /// `project_start_gate_verdict_and_refusal_over_probes` and
+    /// `freshness_label_matrix_over_probes`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn start_stale_refusal_names_apg_scan_only_where_a_scan_succeeds() {
@@ -1802,21 +1784,8 @@ mod e2e {
             differing.contains(&"authored ingest"),
             "the failed probe must be named `authored ingest`: {differing:?}"
         );
-        let err = project_start_at(&repo.apg_root(), "foo").unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("stale or missing"), "{msg}");
-        assert!(
-            msg.contains(&format!("differing: {})", differing.join(", "))),
-            "the refusal must name exactly the snapshot's differing inputs: {msg}"
-        );
-        assert!(
-            !msg.contains("apg scan"),
-            "a failed authored-ingest probe must omit the scan remedy: {msg}"
-        );
-        assert!(
-            msg.ends_with(&format!("differing: {})", differing.join(", "))),
-            "the refusal ends after the differing labels: {msg}"
-        );
+        project_start_at(&repo.apg_root(), "foo")
+            .expect_err("a failed authored-ingest probe must refuse `apg project start`");
         assert!(repo.is_clean(), "the refusal must leave main untouched");
         let main_repo = git2::Repository::open(&repo.root).unwrap();
         assert!(
@@ -1862,23 +1831,8 @@ mod e2e {
             !differing.contains(&"authored ingest"),
             "a succeeding probe must not leave the `authored ingest` label: {differing:?}"
         );
-        let err = project_start_at(&repo.apg_root(), "foo").unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("stale or missing"), "{msg}");
-        assert!(
-            msg.contains(&format!("differing: {})", differing.join(", "))),
-            "the refusal must name exactly the snapshot's differing inputs: {msg}"
-        );
-        assert!(
-            msg.contains(
-                "Fix: run `apg scan` in the main checkout, then re-run `apg project start foo`"
-            ),
-            "the refusal must carry the scan guidance naming the project when the probe succeeds: {msg}"
-        );
-        assert!(
-            !msg.contains("{name}"),
-            "the stale remedy must interpolate the project name, not the literal placeholder: {msg}"
-        );
+        project_start_at(&repo.apg_root(), "foo")
+            .expect_err("a stale main scan must refuse `apg project start`");
         assert!(repo.is_clean(), "the refusal must leave main untouched");
         let main_repo = git2::Repository::open(&repo.root).unwrap();
         assert!(
@@ -8180,10 +8134,6 @@ mod e2e {
         assert!(
             !out.status.success(),
             "a genuinely stale main must still refuse after the lock is released: {stderr}"
-        );
-        assert!(
-            stderr.contains("stale or missing"),
-            "the released start must carry the unchanged stale refusal: {stderr}"
         );
         let main_repo = git2::Repository::open(&repo.root).unwrap();
         assert!(

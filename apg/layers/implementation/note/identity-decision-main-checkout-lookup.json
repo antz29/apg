@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "identity-decision-main-checkout-lookup",
+  "body": "`identity_decision` carries the topology derivation; for the wrapper's default-branch reads only, `repo_identity` locates the main checkout via `crate::cache::common_git_dir(&repo).parent()` when `repo.is_worktree()` (else `checkout_root`), preserving the separate-git-dir main-checkout behaviour.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.git.identity.identity_decision",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

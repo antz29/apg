@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "staleness-line-renders-from-a-snapshot",
+  "body": "The staleness line and its contended arm render from a captured freshness snapshot's fields with no database presence probe and no freshness re-read, so each verdict shape is pinned in pure tests.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.freshness-verdict-is-pure-over-probes",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.freshness-verdict-evaluation",
+      "properties": {}
+    }
+  ]
+}

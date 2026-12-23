@@ -1,0 +1,32 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "freshness-verdict",
+  "body": "The freshness-verdict subdomain: whether a recorded scan still describes its checkout, evaluated from a captured git state and caller-supplied probes into a snapshot and the staleness lines a gate renders.",
+  "properties": {
+    "attribute": "core"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.entity.freshness-probes",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.freshness-verdict-evaluation",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.freshness-snapshot",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.staleness-render",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

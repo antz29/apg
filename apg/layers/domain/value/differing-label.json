@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "differing-label",
+  "body": "One input a stale verdict names as differing: database, git sha, recorded scan, pending state, schema, authored digest, authored ingest or content key.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.freshness-snapshot",
+      "properties": {}
+    }
+  ]
+}

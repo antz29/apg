@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "render-matrix-gate-timing-reads-libtest-resolution",
+  "body": "The freshness render matrix's gate timing (`freshness_render_table_over_one_snapshot`) is read from libtest's `finished in` line of a single-test filtered run, so its under-one-second figure is pinned only to libtest's display resolution; upgrade to a higher-resolution timer if the gate budget tightens toward that resolution.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.git.tests.int.freshness_render_table_over_one_snapshot",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

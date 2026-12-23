@@ -412,7 +412,9 @@ impl<I: SessionIo> SessionServer<I> {
     /// `path` (the file path), `project` (the project id) and `records` (the
     /// serialised [`Record`] list). The membership guard (project membership,
     /// or any project context for the universal `_invariants.jsonl` ledger) and
-    /// the refuse-on-stale gate run first, then the delta is computed from the
+    /// the refuse-on-stale gate run first — one captured `GitState` passed
+    /// into [`freshness_snapshot_with_probes`](crate::git::freshness_snapshot_with_probes)
+    /// beside the held handle's probes — then the delta is computed from the
     /// assembled transient records before and after this write
     /// ([`assembled_records`](crate::artifacts::project::assembled_records) +
     /// [`transient_delta`](crate::artifacts::project::transient_delta)), the
@@ -701,8 +703,16 @@ impl<I: SessionIo> SessionServer<I> {
                     .join("db.lbug")
                     .exists();
                 if has_db {
+                    // One-capture handoff: the single `GitState` read is taken
+                    // here and passed into the probe seam, which never re-reads
+                    // the tree; its snapshot carries this same value. The
+                    // database facts come from the held handle's probes, so no
+                    // nested session request runs.
+                    let current = crate::git::git_state(&self.apg_root);
                     let snapshot = crate::git::freshness_snapshot_with_probes(
                         &self.apg_root,
+                        current,
+                        || Ok(true),
                         || handle.recorded_scan(),
                         || handle.pending_state(),
                         || handle.schema_compatible(),

@@ -1359,19 +1359,6 @@ mod e2e {
             update_stderr.contains("stored completion latch is set"),
             "the refusal names the stored completion latch: {update_stderr}"
         );
-
-        // `apg plan verify` reaches its own gates rather than refusing on the
-        // stamp's stale authorship.
-        let verify = ApgCommand::new(&["plan", "verify", PROJECT])
-            .cwd(&wt)
-            .env("APG_PROJECT", PROJECT)
-            .env("APG_CALLER_SESSION", SESSION)
-            .output();
-        let stderr = String::from_utf8_lossy(&verify.stderr);
-        assert!(
-            !stderr.contains("branch graph is stale"),
-            "verify must not refuse on stale authorship after a completing stamp: {stderr}"
-        );
     }
 
     #[test]

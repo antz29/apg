@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "git-e2e-runs-sixty-seconds-faster",
+  "body": "The `git_e2e` binary holds only real-I/O integration arms, with the freshness verdict, differing-label, render, identity, membership and context-refusal decision tables running as pure unit or int tests over the probe seam.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.source-contributor",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.freshness-verdict-is-pure-over-probes",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.source-layout",
+      "properties": {}
+    }
+  ]
+}

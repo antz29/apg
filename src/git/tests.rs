@@ -808,6 +808,196 @@ mod unit {
         );
     }
 
+    /// `staleness_line_from_snapshot` keys the three Contended shapes on the
+    /// explicit `presence_probe_failure` discriminator, not on zero
+    /// waited/budget: the presence-probe failure keeps its `CONTENDED
+    /// (database … unreadable: <cause>)` shape, a terminal zero-wait data
+    /// read — including a zero-budget probe failure or a `LockOrderRefusal`
+    /// through the infallible wrapper — renders `database … is unreadable:
+    /// <cause>` with no verdict label, and a retried read keeps its spent
+    /// waited/budget pair. The zero-budget refusal case pins the `is unreadable:
+    /// lock-order refusal` substring `scan --force`'s pre-force line relies on.
+    /// Pure: constructed snapshots, no probe and no database.
+    #[test]
+    fn staleness_line_from_snapshot_keys_the_presence_shape_on_the_discriminator() {
+        let database = Path::new("/repo/apg/.trans/db.lbug");
+        let sha = "2222222222222222222222222222222222222222";
+        let current = GitState {
+            sha: Some(sha.into()),
+            clean: true,
+            content_key: Some("0123456789abcdef".into()),
+        };
+        let prefix = format!("Git state: recorded -@- vs current {sha}@true → ");
+
+        // Presence-probe failure: the no-retry probe keeps its CONTENDED shape.
+        let presence = staleness_line_from_snapshot(FreshnessSnapshot::Contended {
+            current: current.clone(),
+            database: database.to_path_buf(),
+            waited: Duration::ZERO,
+            budget: Duration::ZERO,
+            presence_probe_failure: true,
+            cause: "Permission denied".into(),
+        });
+        assert_eq!(
+            presence,
+            format!(
+                "{prefix}CONTENDED (database `{}` unreadable: Permission denied)",
+                database.display()
+            )
+        );
+
+        // Terminal data read (zero waited, nonzero budget): no verdict label.
+        let terminal = staleness_line_from_snapshot(FreshnessSnapshot::Contended {
+            current: current.clone(),
+            database: database.to_path_buf(),
+            waited: Duration::ZERO,
+            budget: Duration::from_millis(500),
+            presence_probe_failure: false,
+            cause: "not a database".into(),
+        });
+        assert_eq!(
+            terminal,
+            format!(
+                "{prefix}database `{}` is unreadable: not a database",
+                database.display()
+            )
+        );
+
+        // A LockOrderRefusal through the infallible wrapper: zero waited and
+        // zero budget, yet not a presence failure — the `is unreadable:
+        // lock-order refusal` shape the forced-scan e2e assertion expects.
+        let cause = format!(
+            "{:#}",
+            anyhow::Error::new(crate::session::LockOrderRefusal::new(Path::new(
+                "/repo/apg"
+            )))
+        );
+        let refused = staleness_line_from_snapshot(FreshnessSnapshot::Contended {
+            current: current.clone(),
+            database: database.to_path_buf(),
+            waited: Duration::ZERO,
+            budget: Duration::ZERO,
+            presence_probe_failure: false,
+            cause: cause.clone(),
+        });
+        assert_eq!(
+            refused,
+            format!(
+                "{prefix}database `{}` is unreadable: {cause}",
+                database.display()
+            )
+        );
+        assert!(
+            refused.contains("is unreadable: lock-order refusal"),
+            "the forced-scan assertion's substring must be produced: {refused}"
+        );
+
+        // Retried contention keeps the spent pair and the CONTENDED label.
+        let waited = Duration::from_millis(250);
+        let budget = Duration::from_secs(1);
+        let retried = staleness_line_from_snapshot(FreshnessSnapshot::Contended {
+            current,
+            database: database.to_path_buf(),
+            waited,
+            budget,
+            presence_probe_failure: false,
+            cause: "Could not set lock on file db.lbug".into(),
+        });
+        assert_eq!(
+            retried,
+            format!(
+                "{prefix}CONTENDED (database `{}` unreadable; waited {waited:?} of a {budget:?} budget)",
+                database.display()
+            )
+        );
+    }
+
+    /// `contended_snapshot` carries the presence-probe discriminator from the
+    /// typed `FreshnessReadFailure` into the snapshot: a presence-marked
+    /// failure keeps it, while a zero-budget data probe failure and a
+    /// non-typed `LockOrderRefusal` through the infallible wrapper are both
+    /// non-presence. The rendered lines restore the old shapes: `CONTENDED
+    /// (database … unreadable: <cause>)` for the presence probe, and
+    /// `database … is unreadable: <cause>` (no verdict label) for the other
+    /// two. Pure: constructed failures, no probe and no database.
+    #[test]
+    fn contended_snapshot_carries_the_presence_probe_discriminator() {
+        let apg_root = Path::new("/repo/apg");
+        let database = apg_root.join(".trans/db.lbug");
+        let current = GitState {
+            sha: Some("0123456789abcdef".into()),
+            clean: true,
+            content_key: Some("content-key".into()),
+        };
+        let rendered = |snapshot: FreshnessSnapshot| {
+            let presence = match &snapshot {
+                FreshnessSnapshot::Contended {
+                    presence_probe_failure,
+                    ..
+                } => *presence_probe_failure,
+                other => panic!("expected Contended, got {other:?}"),
+            };
+            (presence, staleness_line_from_snapshot(snapshot))
+        };
+
+        let (presence, line) = rendered(crate::git::state::contended_snapshot(
+            current.clone(),
+            database.clone(),
+            anyhow::Error::new(FreshnessReadFailure {
+                database: database.clone(),
+                waited: Duration::ZERO,
+                budget: Duration::ZERO,
+                presence_probe_failure: true,
+                source: anyhow::Error::msg("Permission denied"),
+            }),
+        ));
+        assert!(presence, "a presence-probe failure keeps its discriminator");
+        assert!(
+            line.contains("CONTENDED (database ") && line.contains("unreadable: Permission denied"),
+            "{line}"
+        );
+
+        // A zero-budget data probe failure (seed_freshness_inputs' shape) is
+        // not the presence probe.
+        let (presence, line) = rendered(crate::git::state::contended_snapshot(
+            current.clone(),
+            database.clone(),
+            anyhow::Error::new(FreshnessReadFailure {
+                database: database.clone(),
+                waited: Duration::ZERO,
+                budget: Duration::ZERO,
+                presence_probe_failure: false,
+                source: anyhow::Error::msg("db.lbug is locked"),
+            }),
+        ));
+        assert!(
+            !presence,
+            "a zero-budget data probe failure is not presence"
+        );
+        assert_eq!(
+            line,
+            format!(
+                "Git state: recorded -@- vs current 0123456789abcdef@true → database `{}` is unreadable: db.lbug is locked",
+                database.display()
+            )
+        );
+
+        let (presence, line) = rendered(crate::git::state::contended_snapshot(
+            current,
+            database.clone(),
+            anyhow::Error::new(crate::session::LockOrderRefusal::new(apg_root)),
+        ));
+        assert!(!presence, "a lock-order refusal is not a presence failure");
+        assert!(
+            line.contains("is unreadable: lock-order refusal"),
+            "the forced-scan assertion's substring must be produced: {line}"
+        );
+        assert!(
+            !line.contains("CONTENDED"),
+            "a lock-order refusal keeps the unlabeled terminal shape: {line}"
+        );
+    }
+
     /// `StatusCollection::is_clean` is exactly "no status entry": an empty
     /// collection is clean, one entry of any shape is not, and the index
     /// entries (which never fold into the content key) never dirty it. Pure:
@@ -1198,6 +1388,7 @@ mod unit {
             database: database.to_path_buf(),
             waited,
             budget,
+            presence_probe_failure: false,
             cause: cause.into(),
         })
         .expect("a retried contended snapshot refuses");
@@ -1222,6 +1413,7 @@ mod unit {
             database: database.to_path_buf(),
             waited: Duration::ZERO,
             budget: Duration::ZERO,
+            presence_probe_failure: false,
             cause: cause.into(),
         })
         .expect("a terminal contended snapshot refuses");
@@ -1252,5 +1444,1943 @@ mod unit {
             }),
             None
         );
+    }
+}
+
+// ---- The probe-driven freshness label matrix (int tier) ---------------------
+
+const MATRIX_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const MATRIX_OTHER_SHA: &str = "1111111111111111111111111111111111111111";
+const MATRIX_KEY: &str = "0123456789abcdef";
+const MATRIX_OTHER_KEY: &str = "fedcba9876543210";
+const MATRIX_DIGEST: &str = "authored-digest";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FreshnessLabelVerdict {
+    Fresh,
+    Stale,
+    NotApplicable,
+}
+
+/// One row of the in-memory freshness label matrix: the probe outcomes the
+/// pure `freshness_facts_with_probes` gather sees, plus the differing-label set
+/// and verdict it must produce. Every field is a constructed value, so a row
+/// costs no filesystem, database or repository read.
+struct FreshnessLabelCase {
+    name: &'static str,
+    present: bool,
+    sha: Option<&'static str>,
+    clean: bool,
+    content_key: Option<&'static str>,
+    /// `(sha, clean, content_key)` of the recorded `Scan` row, when read.
+    recorded: Option<(&'static str, bool, Option<&'static str>)>,
+    pending: bool,
+    schema_broken: bool,
+    authored: &'static str,
+    tree: Result<&'static str, &'static str>,
+    verdict: FreshnessLabelVerdict,
+    differing: &'static [&'static str],
+}
+
+/// Run one matrix row through the pure probe gather and fold it through the
+/// pure classifier: pins the database-present flag, the recorded row carried,
+/// the differing-label set and the resulting `FreshnessSnapshot` verdict.
+fn check_freshness_label_case(case: &FreshnessLabelCase) {
+    use crate::splice::seed::SeedFallback;
+
+    let state = GitState {
+        sha: case.sha.map(str::to_string),
+        clean: case.clean,
+        content_key: case.content_key.map(str::to_string),
+    };
+    let recorded = case.recorded.map(|(sha, clean, key)| RecordedScan {
+        sha: sha.to_string(),
+        clean,
+        content_key: key.map(str::to_string),
+    });
+    let (present, got_recorded, differing) = freshness_facts_with_probes(
+        std::path::Path::new("/repo/apg"),
+        &state,
+        || Ok(case.present),
+        || Ok(recorded.clone()),
+        || Ok(case.pending),
+        || {
+            if case.schema_broken {
+                Err(SeedFallback::IncompatibleSchema("missing table Foo".into()))
+            } else {
+                Ok(())
+            }
+        },
+        || Ok(case.authored.to_string()),
+        || match case.tree {
+            Ok(digest) => Ok(digest.to_string()),
+            Err(msg) => Err(anyhow::Error::msg(msg)),
+        },
+    )
+    .unwrap_or_else(|err| {
+        panic!(
+            "{}: the probes must yield a verdict, not a read failure: {err:#}",
+            case.name
+        )
+    });
+
+    let want_recorded = if case.present && case.sha.is_some() {
+        recorded.clone()
+    } else {
+        None
+    };
+    assert_eq!(present, case.present, "{}: database present", case.name);
+    assert_eq!(got_recorded, want_recorded, "{}: recorded scan", case.name);
+    assert_eq!(
+        differing, case.differing,
+        "{}: differing-label set",
+        case.name
+    );
+    match case.verdict {
+        FreshnessLabelVerdict::Fresh => assert!(
+            differing.is_empty(),
+            "{}: a fresh verdict names no differing input",
+            case.name
+        ),
+        FreshnessLabelVerdict::Stale => assert!(
+            !differing.is_empty(),
+            "{}: a stale verdict always names at least one differing input",
+            case.name
+        ),
+        FreshnessLabelVerdict::NotApplicable => {}
+    }
+
+    let snapshot = classify_freshness(
+        state.clone(),
+        got_recorded.clone(),
+        present,
+        differing.clone(),
+    );
+    match (case.verdict, &snapshot) {
+        (FreshnessLabelVerdict::Fresh, FreshnessSnapshot::Fresh { current, recorded }) => {
+            assert_eq!(
+                current, &state,
+                "{}: Fresh carries the captured state",
+                case.name
+            );
+            assert_eq!(
+                recorded, &got_recorded,
+                "{}: Fresh carries the recorded scan",
+                case.name
+            );
+        }
+        (
+            FreshnessLabelVerdict::Stale,
+            FreshnessSnapshot::Stale {
+                current,
+                recorded,
+                differing: stale,
+            },
+        ) => {
+            assert_eq!(
+                current, &state,
+                "{}: Stale carries the captured state",
+                case.name
+            );
+            assert_eq!(
+                recorded, &got_recorded,
+                "{}: Stale carries the recorded scan",
+                case.name
+            );
+            assert_eq!(
+                stale, &differing,
+                "{}: Stale names the gathered labels",
+                case.name
+            );
+        }
+        (
+            FreshnessLabelVerdict::NotApplicable,
+            FreshnessSnapshot::NotApplicable {
+                current,
+                recorded,
+                differing: not_applicable,
+            },
+        ) => {
+            assert_eq!(
+                current, &state,
+                "{}: NotApplicable carries the captured state",
+                case.name
+            );
+            assert_eq!(
+                recorded, &got_recorded,
+                "{}: NotApplicable carries the recorded scan",
+                case.name
+            );
+            assert_eq!(
+                not_applicable, &differing,
+                "{}: NotApplicable names the precondition label",
+                case.name
+            );
+        }
+        (want, other) => panic!("{}: expected {want:?}, got {other:?}", case.name),
+    }
+}
+
+/// Run the pure probe freshness snapshot with the given presence, recorded-scan
+/// and schema probes and otherwise agreeing in-memory probes, so the
+/// contention-classification tests drive `freshness_snapshot_with_probes` over
+/// caller-supplied probes alone (no filesystem, database, git or clock read).
+fn probed_freshness_snapshot(
+    current: GitState,
+    presence: impl FnMut() -> Result<bool, FreshnessReadFailure>,
+    recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
+    schema: impl FnMut() -> Result<(), crate::splice::seed::SeedFallback>,
+) -> FreshnessSnapshot {
+    freshness_snapshot_with_probes(
+        std::path::Path::new("/repo/apg"),
+        current,
+        presence,
+        recorded_scan,
+        || Ok(false),
+        schema,
+        || Ok(MATRIX_DIGEST.to_string()),
+        || Ok(MATRIX_DIGEST.to_string()),
+    )
+}
+
+/// One row of the merged freshness render table: one `FreshnessSnapshot` and
+/// the exact staleness line and refusal message both pure renderers must
+/// produce from it.
+struct FreshnessRenderCase {
+    name: &'static str,
+    snapshot: FreshnessSnapshot,
+    line: String,
+    refusal: Option<String>,
+}
+
+// ---- The freshness-gate refusal table (int tier) ----------------------------
+
+/// One row of the freshness-gate refusal table: the `FreshnessSnapshot` built
+/// by the probe seam and the exact refusal line `freshness_gate_refusal` must
+/// return at each gate site for `project` (`None` when that gate proceeds).
+struct GateRefusalCase {
+    name: &'static str,
+    snapshot: FreshnessSnapshot,
+    project: &'static str,
+    project_start: Option<String>,
+    plan_verify: Option<String>,
+}
+
+/// Run the pure probe freshness snapshot with a caller-supplied tree-authored
+/// digest probe and otherwise agreeing in-memory probes, so a tree-probe error
+/// yields a Stale snapshot whose differing labels include `authored ingest` —
+/// no filesystem, database, git or clock read.
+fn probed_freshness_snapshot_with_tree(
+    current: GitState,
+    recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
+    tree_authored_digest: impl FnMut() -> anyhow::Result<String>,
+) -> FreshnessSnapshot {
+    freshness_snapshot_with_probes(
+        std::path::Path::new("/repo/apg"),
+        current,
+        || Ok(true),
+        recorded_scan,
+        || Ok(false),
+        || Ok(()),
+        || Ok(MATRIX_DIGEST.to_string()),
+        tree_authored_digest,
+    )
+}
+
+/// Build the freshness-gate refusal rows, every snapshot constructed by the
+/// pure probe seam (`freshness_snapshot_with_probes`) from in-memory probes —
+/// no filesystem, database, git or clock read.
+fn gate_refusal_cases() -> Vec<GateRefusalCase> {
+    let project = "demo";
+    let current = GitState {
+        sha: Some(MATRIX_SHA.to_string()),
+        clean: true,
+        content_key: Some(MATRIX_KEY.to_string()),
+    };
+    let recorded = RecordedScan {
+        sha: MATRIX_SHA.to_string(),
+        clean: true,
+        content_key: Some(MATRIX_KEY.to_string()),
+    };
+    let stale_recorded = RecordedScan {
+        sha: MATRIX_SHA.to_string(),
+        clean: true,
+        content_key: Some(MATRIX_OTHER_KEY.to_string()),
+    };
+    let database = std::path::Path::new("/repo/apg/.trans/db.lbug");
+    let database_text = database.display().to_string();
+    let not_applicable_line = format!(
+        "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan. Fix: run `apg scan` in the main checkout, then re-run `apg project start {project}`."
+    );
+
+    let fresh = probed_freshness_snapshot(
+        current.clone(),
+        || Ok(true),
+        || Ok(Some(recorded.clone())),
+        || Ok(()),
+    );
+    assert!(
+        matches!(&fresh, FreshnessSnapshot::Fresh { .. }),
+        "the agreeing probes must yield Fresh"
+    );
+
+    let absent = probed_freshness_snapshot(
+        current.clone(),
+        || Ok(false),
+        || Ok(Some(recorded.clone())),
+        || Ok(()),
+    );
+    assert!(
+        matches!(&absent, FreshnessSnapshot::NotApplicable { .. }),
+        "an absent database must yield NotApplicable"
+    );
+
+    let unborn = probed_freshness_snapshot(
+        GitState {
+            sha: None,
+            clean: false,
+            content_key: None,
+        },
+        || Ok(true),
+        || Ok(Some(recorded.clone())),
+        || Ok(()),
+    );
+    assert!(
+        matches!(&unborn, FreshnessSnapshot::NotApplicable { .. }),
+        "an unborn checkout must yield NotApplicable"
+    );
+
+    let stale = probed_freshness_snapshot(
+        current.clone(),
+        || Ok(true),
+        || Ok(Some(stale_recorded.clone())),
+        || Ok(()),
+    );
+    assert!(
+        matches!(&stale, FreshnessSnapshot::Stale { .. }),
+        "a differing content key must yield Stale"
+    );
+
+    let stale_authored_ingest = probed_freshness_snapshot_with_tree(
+        current.clone(),
+        || Ok(Some(recorded.clone())),
+        || Err(anyhow::Error::msg("tree read failed")),
+    );
+    assert!(
+        matches!(&stale_authored_ingest, FreshnessSnapshot::Stale { .. }),
+        "a failing tree-authored probe must yield Stale"
+    );
+
+    let contended_terminal = probed_freshness_snapshot(
+        current.clone(),
+        || Ok(true),
+        || Err(anyhow::Error::msg("not a database")),
+        || Ok(()),
+    );
+    assert!(
+        matches!(
+            &contended_terminal,
+            FreshnessSnapshot::Contended { waited, .. } if waited.is_zero()
+        ),
+        "a terminal read must yield zero-waited Contended"
+    );
+
+    let contended_retried = probed_freshness_snapshot(
+        current.clone(),
+        || {
+            Err(FreshnessReadFailure {
+                database: database.to_path_buf(),
+                waited: std::time::Duration::from_millis(250),
+                budget: std::time::Duration::from_secs(1),
+                presence_probe_failure: false,
+                source: anyhow::Error::msg("Could not set lock on file db.lbug"),
+            })
+        },
+        || Ok(Some(recorded.clone())),
+        || Ok(()),
+    );
+    assert!(
+        matches!(
+            &contended_retried,
+            FreshnessSnapshot::Contended { waited, .. } if !waited.is_zero()
+        ),
+        "a retried presence failure must yield waited Contended"
+    );
+
+    vec![
+        GateRefusalCase {
+            name: "fresh snapshot proceeds on both sites",
+            snapshot: fresh,
+            project,
+            project_start: None,
+            plan_verify: None,
+        },
+        GateRefusalCase {
+            name: "absent database is refused at project start and proceeds at plan verify",
+            snapshot: absent,
+            project,
+            project_start: Some(not_applicable_line.clone()),
+            plan_verify: None,
+        },
+        GateRefusalCase {
+            name: "unborn checkout is refused at project start and proceeds at plan verify",
+            snapshot: unborn,
+            project,
+            project_start: Some(not_applicable_line),
+            plan_verify: None,
+        },
+        GateRefusalCase {
+            name: "stale without authored ingest keeps the scan remedy on both sites",
+            snapshot: stale,
+            project,
+            project_start: Some(format!(
+                "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan (differing: content key). Fix: run `apg scan` in the main checkout, then re-run `apg project start {project}`"
+            )),
+            plan_verify: Some(format!(
+                "cannot verify `{project}`: the branch graph is stale (differing: content key) — run `apg scan` inside the project worktree first (a verdict is only meaningful against a fresh branch graph)"
+            )),
+        },
+        GateRefusalCase {
+            name: "stale with authored ingest omits the scan remedy on both sites",
+            snapshot: stale_authored_ingest,
+            project,
+            project_start: Some(
+                "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan (differing: authored digest, authored ingest)"
+                    .to_string(),
+            ),
+            plan_verify: Some(format!(
+                "cannot verify `{project}`: the branch graph is stale (differing: authored digest, authored ingest)"
+            )),
+        },
+        GateRefusalCase {
+            name: "terminal contention names the cause without a wait claim",
+            snapshot: contended_terminal,
+            project,
+            project_start: Some(format!(
+                "refused: the main checkout's scan is not stale or missing — its database at `{database_text}` is unreadable: not a database"
+            )),
+            plan_verify: Some(format!(
+                "cannot verify `{project}`: the branch database at `{database_text}` is unreadable: not a database"
+            )),
+        },
+        GateRefusalCase {
+            name: "retried contention carries the waited/budget refusal on both sites",
+            snapshot: contended_retried,
+            project,
+            project_start: Some(format!(
+                "refused: the main checkout's scan is not stale or missing — its database at `{database_text}` is unreadable because another process holds it (waited 250ms of a 1s budget for the contention to clear). Fix: retry `apg project start {project}` once that process finishes; a stale-graph `apg scan` is not the fix."
+            )),
+            plan_verify: Some(format!(
+                "cannot verify `{project}`: the branch database at `{database_text}` is unreadable — waited 250ms of a 1s budget for the contention to clear; retry once the other process finishes (a stale-graph `apg scan` is not the fix)"
+            )),
+        },
+    ]
+}
+
+// ---- The identity/membership/context decision table (int tier) --------------
+
+const MAIN_ROOT: &str = "/main";
+const MAIN_LAYOUT: &str = "/main/apg";
+const MAIN_GITDIR: &str = "/main/.git";
+const FOO_WORKTREE: &str = "/main/apg/.worktrees/foo";
+const FOO_LAYOUT: &str = "/main/apg/.worktrees/foo/apg";
+const FOO_GITDIR: &str = "/main/.git/worktrees/foo";
+const BAR_WORKTREE: &str = "/main/apg/.worktrees/bar";
+const BAR_LAYOUT: &str = "/main/apg/.worktrees/bar/apg";
+const BAR_GITDIR: &str = "/main/.git/worktrees/bar";
+
+/// Build a [`RepoIdentity`] through the pure `identity_decision` seam from
+/// constructed topology inputs — no filesystem, git or process read.
+fn decided_identity(
+    layout: &str,
+    checkout_root: &str,
+    gitdir: &str,
+    branch: Option<&str>,
+    head_sha: Option<&str>,
+    origin_default: Option<&str>,
+    main_checkout_head: Option<&str>,
+) -> anyhow::Result<RepoIdentity> {
+    identity_decision(
+        std::path::Path::new(layout),
+        std::path::Path::new(checkout_root),
+        std::path::Path::new(gitdir),
+        branch.map(str::to_string),
+        head_sha.map(str::to_string),
+        origin_default.map(str::to_string),
+        main_checkout_head.map(str::to_string),
+    )
+}
+
+/// One row of the pure identity decision table: the topology inputs handed to
+/// `identity_decision` and the `RepoIdentity` it must produce — or the layout
+/// path the divergence refusal must name when the layout sits outside the
+/// checkout.
+struct IdentityDecisionCase {
+    name: &'static str,
+    layout: &'static str,
+    checkout_root: &'static str,
+    gitdir: &'static str,
+    branch: Option<&'static str>,
+    head_sha: Option<&'static str>,
+    origin_default: Option<&'static str>,
+    main_checkout_head: Option<&'static str>,
+    /// `Ok((main_root, is_worktree, default_branch))` or `Err(divergent layout)`.
+    want: Result<(&'static str, bool, Option<&'static str>), &'static str>,
+}
+
+/// Run one identity row through the pure `identity_decision` seam.
+fn check_identity_decision_case(case: &IdentityDecisionCase) {
+    let got = decided_identity(
+        case.layout,
+        case.checkout_root,
+        case.gitdir,
+        case.branch,
+        case.head_sha,
+        case.origin_default,
+        case.main_checkout_head,
+    );
+    match (case.want, got) {
+        (Ok((main_root, is_worktree, default_branch)), Ok(identity)) => {
+            assert_eq!(
+                identity.main_root,
+                std::path::PathBuf::from(main_root),
+                "{}: main_root",
+                case.name
+            );
+            assert_eq!(
+                identity.checkout_root,
+                std::path::PathBuf::from(case.checkout_root),
+                "{}: checkout_root",
+                case.name
+            );
+            assert_eq!(
+                identity.is_worktree, is_worktree,
+                "{}: is_worktree",
+                case.name
+            );
+            assert_eq!(
+                identity.branch.as_deref(),
+                case.branch,
+                "{}: branch carried through",
+                case.name
+            );
+            assert_eq!(
+                identity.head_sha.as_deref(),
+                case.head_sha,
+                "{}: head_sha carried through",
+                case.name
+            );
+            assert_eq!(
+                identity.default_branch.as_deref(),
+                default_branch,
+                "{}: default_branch",
+                case.name
+            );
+        }
+        (Err(layout), Err(err)) => {
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("layout divergence"),
+                "{}: divergence marker: {msg}",
+                case.name
+            );
+            assert!(
+                msg.contains(layout),
+                "{}: the refusal names the divergent layout `{layout}`: {msg}",
+                case.name
+            );
+            assert!(
+                msg.contains(case.checkout_root),
+                "{}: the refusal names the checkout: {msg}",
+                case.name
+            );
+        }
+        (Ok(_), Err(err)) => panic!("{}: expected an identity, got refusal: {err:#}", case.name),
+        (Err(_), Ok(identity)) => panic!("{}: expected divergence, got {identity:?}", case.name),
+    }
+}
+
+/// One row of the pure project-context decision table: the topology inputs
+/// that build a [`RepoIdentity`] through `identity_decision`, the optional
+/// named-project guard, and the optional bound registry row handed to
+/// `project_context_decision`, beside the `membership_holds` verdict. A
+/// refusal marker prefixed `!` must be absent from the message.
+struct ContextDecisionCase {
+    name: &'static str,
+    layout: &'static str,
+    checkout_root: &'static str,
+    gitdir: &'static str,
+    branch: Option<&'static str>,
+    origin_default: Option<&'static str>,
+    main_checkout_head: Option<&'static str>,
+    /// `Some(project)` judges the named-membership guard, `None` the universal
+    /// project context.
+    project: Option<&'static str>,
+    /// The project whose `membership_holds` verdict the row pins.
+    membership: (&'static str, bool),
+    /// `(name, worktree, branch)` of the bound registry row, when bound.
+    bound_row: Option<(&'static str, &'static str, Option<&'static str>)>,
+    /// `Ok(())` for a pass, or the markers the refusal must carry (or omit,
+    /// when prefixed `!`) — every refusal carries exactly one `Fix:` line.
+    want: Result<(), &'static [&'static str]>,
+}
+
+/// Run one context row: build the identity through the pure
+/// `identity_decision` seam, then drive `membership_holds` and
+/// `project_context_decision` over it and the row's optional bound registry
+/// row. No filesystem, git, process or registry access.
+fn check_context_decision_case(case: &ContextDecisionCase) {
+    let identity = decided_identity(
+        case.layout,
+        case.checkout_root,
+        case.gitdir,
+        case.branch,
+        Some("abc"),
+        case.origin_default,
+        case.main_checkout_head,
+    )
+    .unwrap_or_else(|err| panic!("{}: identity must resolve: {err:#}", case.name));
+
+    assert_eq!(
+        membership_holds(&identity, case.membership.0),
+        case.membership.1,
+        "{}: membership_holds({:?})",
+        case.name,
+        case.membership.0
+    );
+
+    let row = case
+        .bound_row
+        .map(|(name, worktree, branch)| crate::registry::RegistryEntry {
+            name: name.to_string(),
+            worktree: std::path::PathBuf::from(worktree),
+            branch: branch.map(str::to_string),
+            owner: None,
+            created_at: 0,
+        });
+    let got = project_context_decision(&identity, case.project, row.as_ref());
+    match (case.want, got) {
+        (Ok(()), Ok(())) => {}
+        (Err(markers), Err(err)) => {
+            let msg = format!("{err:#}");
+            assert!(
+                msg.starts_with("mutation refused — "),
+                "{}: refusal prefix: {msg}",
+                case.name
+            );
+            assert_eq!(
+                msg.matches("Fix:").count(),
+                1,
+                "{}: exactly one Fix line: {msg}",
+                case.name
+            );
+            assert!(
+                msg.contains("apg project start"),
+                "{}: the Fix line names `apg project start`: {msg}",
+                case.name
+            );
+            for marker in markers {
+                if let Some(forbidden) = marker.strip_prefix('!') {
+                    assert!(
+                        !msg.contains(forbidden),
+                        "{}: the refusal must omit `{forbidden}`: {msg}",
+                        case.name
+                    );
+                } else {
+                    assert!(
+                        msg.contains(marker),
+                        "{}: the refusal names `{marker}`: {msg}",
+                        case.name
+                    );
+                }
+            }
+        }
+        (Ok(()), Err(err)) => panic!("{}: expected a pass, got refusal: {err:#}", case.name),
+        (Err(markers), Ok(())) => {
+            panic!(
+                "{}: expected refusal carrying {markers:?}, got Ok",
+                case.name
+            )
+        }
+    }
+}
+
+mod int {
+    use super::*;
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// The probe-driven freshness label matrix: every row drives the pure
+    /// `freshness_facts_with_probes` gather over in-memory presence,
+    /// recorded-scan, pending-state, schema, authored-digest and tree-digest
+    /// probes and pins its differing-label set and `classify_freshness`
+    /// verdict — no filesystem, database or repository read. Each differing
+    /// input appears alone, the display-only recorded sha and cleanliness stay
+    /// fresh, the short-circuits report their precondition alone, and the
+    /// combinations report every differing label in the gather's order.
+    #[test]
+    fn freshness_label_matrix_over_probes() {
+        use FreshnessLabelVerdict::{Fresh, NotApplicable, Stale};
+
+        let fresh = |name: &'static str| FreshnessLabelCase {
+            name,
+            present: true,
+            sha: Some(MATRIX_SHA),
+            clean: true,
+            content_key: Some(MATRIX_KEY),
+            recorded: Some((MATRIX_SHA, true, Some(MATRIX_KEY))),
+            pending: false,
+            schema_broken: false,
+            authored: MATRIX_DIGEST,
+            tree: Ok(MATRIX_DIGEST),
+            verdict: Fresh,
+            differing: &[],
+        };
+
+        let cases = vec![
+            // All probes agree: the all-fresh baseline.
+            fresh("all probes agree"),
+            // Recorded sha and cleanliness are display-only under content identity.
+            FreshnessLabelCase {
+                recorded: Some((MATRIX_OTHER_SHA, true, Some(MATRIX_KEY))),
+                ..fresh("recorded sha differs, content key matches")
+            },
+            FreshnessLabelCase {
+                recorded: Some((MATRIX_SHA, false, Some(MATRIX_KEY))),
+                ..fresh("recorded dirty, current clean, content key matches")
+            },
+            FreshnessLabelCase {
+                clean: false,
+                ..fresh("recorded clean, current dirty, content key matches")
+            },
+            // NotApplicable preconditions: each reported alone, in precedence order.
+            FreshnessLabelCase {
+                present: false,
+                verdict: NotApplicable,
+                differing: &["database"],
+                ..fresh("database absent")
+            },
+            FreshnessLabelCase {
+                present: false,
+                sha: None,
+                recorded: None,
+                pending: true,
+                schema_broken: true,
+                tree: Err("tree read failed"),
+                verdict: NotApplicable,
+                differing: &["database"],
+                ..fresh("database absent wins over every other probe")
+            },
+            FreshnessLabelCase {
+                sha: None,
+                verdict: NotApplicable,
+                differing: &["git sha"],
+                ..fresh("git sha absent")
+            },
+            FreshnessLabelCase {
+                sha: None,
+                recorded: None,
+                pending: true,
+                schema_broken: true,
+                authored: "db-digest",
+                tree: Ok("tree-digest"),
+                content_key: Some(MATRIX_OTHER_KEY),
+                verdict: NotApplicable,
+                differing: &["git sha"],
+                ..fresh("git sha absent wins over every other probe")
+            },
+            // recorded scan: absent row, and the pre-hardening row without a key.
+            FreshnessLabelCase {
+                recorded: None,
+                verdict: Stale,
+                differing: &["recorded scan"],
+                ..fresh("recorded scan absent")
+            },
+            FreshnessLabelCase {
+                recorded: None,
+                pending: true,
+                schema_broken: true,
+                authored: "db-digest",
+                content_key: Some(MATRIX_OTHER_KEY),
+                verdict: Stale,
+                differing: &["recorded scan"],
+                ..fresh("recorded scan absent short-circuits the remaining probes")
+            },
+            FreshnessLabelCase {
+                recorded: Some((MATRIX_SHA, true, None)),
+                verdict: Stale,
+                differing: &["content key"],
+                ..fresh("recorded scan without a content key")
+            },
+            // Each remaining differing input alone.
+            FreshnessLabelCase {
+                pending: true,
+                verdict: Stale,
+                differing: &["pending state"],
+                ..fresh("pending state differs")
+            },
+            FreshnessLabelCase {
+                schema_broken: true,
+                verdict: Stale,
+                differing: &["schema"],
+                ..fresh("schema shape differs")
+            },
+            FreshnessLabelCase {
+                authored: "db-digest",
+                verdict: Stale,
+                differing: &["authored digest"],
+                ..fresh("authored digest differs")
+            },
+            FreshnessLabelCase {
+                tree: Err("tree read failed"),
+                verdict: Stale,
+                differing: &["authored digest", "authored ingest"],
+                ..fresh("tree digest probe errors")
+            },
+            FreshnessLabelCase {
+                content_key: Some(MATRIX_OTHER_KEY),
+                verdict: Stale,
+                differing: &["content key"],
+                ..fresh("current content key differs")
+            },
+            FreshnessLabelCase {
+                content_key: None,
+                verdict: Stale,
+                differing: &["content key"],
+                ..fresh("current content key absent")
+            },
+            // recorded-scan short-circuit beside a failed tree probe.
+            FreshnessLabelCase {
+                recorded: None,
+                tree: Err("tree read failed"),
+                verdict: Stale,
+                differing: &["recorded scan", "authored ingest"],
+                ..fresh("recorded scan absent with a failed tree digest probe")
+            },
+            // Combinations: every differing label in the gather's order.
+            FreshnessLabelCase {
+                pending: true,
+                content_key: Some(MATRIX_OTHER_KEY),
+                verdict: Stale,
+                differing: &["pending state", "content key"],
+                ..fresh("pending state and content key both differ")
+            },
+            FreshnessLabelCase {
+                schema_broken: true,
+                authored: "db-digest",
+                content_key: Some(MATRIX_OTHER_KEY),
+                verdict: Stale,
+                differing: &["schema", "authored digest", "content key"],
+                ..fresh("schema, authored digest and content key all differ")
+            },
+            FreshnessLabelCase {
+                pending: true,
+                schema_broken: true,
+                authored: "db-digest",
+                content_key: Some(MATRIX_OTHER_KEY),
+                verdict: Stale,
+                differing: &["pending state", "schema", "authored digest", "content key"],
+                ..fresh("pending state, schema, authored digest and content key all differ")
+            },
+            FreshnessLabelCase {
+                pending: true,
+                tree: Err("tree read failed"),
+                verdict: Stale,
+                differing: &["pending state", "authored digest", "authored ingest"],
+                ..fresh("pending state with a failed tree digest probe")
+            },
+        ];
+
+        for case in &cases {
+            check_freshness_label_case(case);
+        }
+
+        // The matrix covers the whole label universe: every documented label
+        // appears in at least one row's differing set, and no row invents one.
+        let labels = [
+            "database",
+            "git sha",
+            "recorded scan",
+            "pending state",
+            "schema",
+            "authored digest",
+            "authored ingest",
+            "content key",
+        ];
+        for case in &cases {
+            for label in case.differing {
+                assert!(
+                    labels.contains(label),
+                    "{}: unknown differing label `{label}`",
+                    case.name
+                );
+            }
+        }
+        for label in labels {
+            assert!(
+                cases.iter().any(|case| case.differing.contains(&label)),
+                "the matrix must cover the `{label}` label"
+            );
+        }
+    }
+
+    /// Terminal-vs-retried contention through the pure probe seam: every arm
+    /// drives `freshness_snapshot_with_probes` over in-memory probe closures
+    /// (no filesystem, database, git or clock read). An absent database is the
+    /// N/A precondition, a presence-probe metadata failure keeps its
+    /// discriminator, a terminal data read and a zero-budget probe failure stay
+    /// unlabeled and claim no wait, and a retried failure keeps the waited/budget
+    /// pair the pure retry loop spends — with `is_transient_read_error`
+    /// classifying the lock/busy cause the retry acts on.
+    #[test]
+    fn freshness_snapshot_with_probes_classifies_terminal_retried_and_presence_contention() {
+        use crate::splice::seed::SeedFallback;
+
+        let database = Path::new("/repo/apg/.trans/db.lbug");
+        let current = GitState {
+            sha: Some(MATRIX_SHA.to_string()),
+            clean: true,
+            content_key: Some(MATRIX_KEY.to_string()),
+        };
+        let recorded = RecordedScan {
+            sha: MATRIX_SHA.to_string(),
+            clean: true,
+            content_key: Some(MATRIX_KEY.to_string()),
+        };
+        let contended = |snapshot: FreshnessSnapshot| match snapshot {
+            FreshnessSnapshot::Contended {
+                database,
+                waited,
+                budget,
+                presence_probe_failure,
+                cause,
+                ..
+            } => (database, waited, budget, presence_probe_failure, cause),
+            other => panic!("expected Contended, got {other:?}"),
+        };
+
+        // The absent arm is the N/A precondition, not contention.
+        let absent = probed_freshness_snapshot(
+            current.clone(),
+            || Ok(false),
+            || Ok(Some(recorded.clone())),
+            || Ok(()),
+        );
+        assert_eq!(
+            absent,
+            FreshnessSnapshot::NotApplicable {
+                current: current.clone(),
+                recorded: None,
+                differing: vec!["database"],
+            }
+        );
+
+        // Presence-probe metadata failure: the no-retry probe keeps its
+        // discriminator and its zero waited/budget pair.
+        let presence_snapshot = probed_freshness_snapshot(
+            current.clone(),
+            || {
+                Err(FreshnessReadFailure {
+                    database: database.to_path_buf(),
+                    waited: Duration::ZERO,
+                    budget: Duration::ZERO,
+                    presence_probe_failure: true,
+                    source: anyhow::Error::msg("Permission denied"),
+                })
+            },
+            || Ok(Some(recorded.clone())),
+            || Ok(()),
+        );
+        let (db, waited, budget, presence, cause) = contended(presence_snapshot.clone());
+        assert_eq!(db, database.to_path_buf());
+        assert_eq!(waited, Duration::ZERO);
+        assert_eq!(budget, Duration::ZERO);
+        assert!(presence, "the presence failure keeps its discriminator");
+        assert_eq!(cause, "Permission denied");
+        assert_eq!(
+            staleness_line_from_snapshot(presence_snapshot.clone()),
+            format!(
+                "Git state: recorded -@- vs current {MATRIX_SHA}@true → CONTENDED (database `{}` unreadable: Permission denied)",
+                database.display()
+            )
+        );
+        let presence_refusal =
+            refusal_message_from_snapshot(presence_snapshot).expect("a presence failure refuses");
+        assert_eq!(
+            presence_refusal,
+            format!(
+                "database `{}` is unreadable: Permission denied",
+                database.display()
+            )
+        );
+
+        // A terminal data read fails on the first read: the wrapper reports the
+        // budget it never spent, with zero waited and no presence marker.
+        let terminal_snapshot = probed_freshness_snapshot(
+            current.clone(),
+            || Ok(true),
+            || Err(anyhow::Error::msg("not a database")),
+            || Ok(()),
+        );
+        let (db, waited, budget, presence, cause) = contended(terminal_snapshot.clone());
+        assert_eq!(db, database.to_path_buf());
+        assert_eq!(waited, Duration::ZERO, "a terminal read never waits");
+        assert_eq!(
+            budget, FRESHNESS_READ_BUDGET,
+            "the data-read wrapper reports its retry budget even on a terminal first read"
+        );
+        assert!(!presence, "a terminal data read is not a presence failure");
+        assert_eq!(cause, "not a database");
+        let terminal_line = staleness_line_from_snapshot(terminal_snapshot.clone());
+        assert_eq!(
+            terminal_line,
+            format!(
+                "Git state: recorded -@- vs current {MATRIX_SHA}@true → database `{}` is unreadable: not a database",
+                database.display()
+            )
+        );
+        for forbidden in ["CONTENDED", "waited", "budget", "STALE"] {
+            assert!(
+                !terminal_line.contains(forbidden),
+                "a terminal read must not claim `{forbidden}`: {terminal_line}"
+            );
+        }
+        let terminal_refusal =
+            refusal_message_from_snapshot(terminal_snapshot).expect("a terminal read refuses");
+        assert_eq!(
+            terminal_refusal,
+            format!(
+                "database `{}` is unreadable: not a database",
+                database.display()
+            )
+        );
+        for forbidden in [
+            "graph is stale",
+            "waited",
+            "budget",
+            "contention",
+            "another process",
+            "apg scan",
+        ] {
+            assert!(
+                !terminal_refusal.to_lowercase().contains(forbidden),
+                "a terminal read must not claim `{forbidden}`: {terminal_refusal}"
+            );
+        }
+
+        // A zero-budget probe failure (the schema fold's unreadable arm) is
+        // terminal too: zero waited, zero budget, no presence marker.
+        let probe_failure = probed_freshness_snapshot(
+            current.clone(),
+            || Ok(true),
+            || Ok(Some(recorded.clone())),
+            || Err(SeedFallback::Unreadable("db.lbug is corrupt".into())),
+        );
+        let (db, waited, budget, presence, cause) = contended(probe_failure.clone());
+        assert_eq!(db, database.to_path_buf());
+        assert_eq!(waited, Duration::ZERO);
+        assert_eq!(
+            budget,
+            Duration::ZERO,
+            "a zero-budget probe carries no budget"
+        );
+        assert!(
+            !presence,
+            "a zero-budget probe failure is not a presence failure"
+        );
+        assert_eq!(cause, "db.lbug is corrupt");
+        let probe_failure_line = staleness_line_from_snapshot(probe_failure.clone());
+        assert_eq!(
+            probe_failure_line,
+            format!(
+                "Git state: recorded -@- vs current {MATRIX_SHA}@true → database `{}` is unreadable: db.lbug is corrupt",
+                database.display()
+            )
+        );
+        assert!(
+            !probe_failure_line.contains("CONTENDED"),
+            "zero budget alone must not select the CONTENDED shape: {probe_failure_line}"
+        );
+
+        // The retry loop's own classification: a lock/busy cause is transient,
+        // a corrupt or unparseable cause is terminal.
+        assert!(is_transient_read_error(&anyhow::Error::msg(
+            "Could not set lock on file /repo/apg/.trans/db.lbug"
+        )));
+        assert!(!is_transient_read_error(&anyhow::Error::msg(
+            "not a database"
+        )));
+
+        // The retried contention arm: the pure retry loop over an injected
+        // sleeper (no real clock) exhausts its budget on a transient lock
+        // failure, yielding the waited/budget pair and the non-presence
+        // discriminator.
+        let retry_err = freshness_read_retry::<()>(
+            database,
+            || Err(anyhow::Error::msg("Could not set lock on file db.lbug")),
+            |_| {},
+        )
+        .expect_err("an always-locked read exhausts the retry budget");
+        let retried_failure = retry_err
+            .downcast::<FreshnessReadFailure>()
+            .expect("an exhausted retry is a FreshnessReadFailure");
+        assert_eq!(retried_failure.database, database.to_path_buf());
+        assert_eq!(retried_failure.waited, FRESHNESS_READ_BUDGET);
+        assert_eq!(retried_failure.budget, FRESHNESS_READ_BUDGET);
+        assert!(!retried_failure.presence_probe_failure);
+        assert_eq!(
+            format!("{:#}", retried_failure.source),
+            "Could not set lock on file db.lbug"
+        );
+
+        // The probe seam carries the pair through unchanged: the presence probe
+        // is unwrapped, so a constructed retried failure reaches
+        // `contended_snapshot` as-is with no sleep.
+        let retried_snapshot = probed_freshness_snapshot(
+            current.clone(),
+            || {
+                Err(FreshnessReadFailure {
+                    database: database.to_path_buf(),
+                    waited: retried_failure.waited,
+                    budget: retried_failure.budget,
+                    presence_probe_failure: false,
+                    source: anyhow::Error::msg("Could not set lock on file db.lbug"),
+                })
+            },
+            || Ok(Some(recorded.clone())),
+            || Ok(()),
+        );
+        let (db, waited, budget, presence, cause) = contended(retried_snapshot.clone());
+        assert_eq!(db, database.to_path_buf());
+        assert_eq!(waited, FRESHNESS_READ_BUDGET);
+        assert_eq!(budget, FRESHNESS_READ_BUDGET);
+        assert!(!presence);
+        assert_eq!(cause, "Could not set lock on file db.lbug");
+        let retried_line = staleness_line_from_snapshot(retried_snapshot.clone());
+        assert_eq!(
+            retried_line,
+            format!(
+                "Git state: recorded -@- vs current {MATRIX_SHA}@true → CONTENDED (database `{}` unreadable; waited {:?} of a {:?} budget)",
+                database.display(),
+                FRESHNESS_READ_BUDGET,
+                FRESHNESS_READ_BUDGET
+            )
+        );
+        let retried_refusal =
+            refusal_message_from_snapshot(retried_snapshot).expect("retried contention refuses");
+        assert_eq!(
+            retried_refusal,
+            format!(
+                "database `{}` is unreadable — waited {:?} of a {:?} budget for the contention to clear; retry once the other process finishes (a stale-graph scan is not the fix)",
+                database.display(),
+                FRESHNESS_READ_BUDGET,
+                FRESHNESS_READ_BUDGET
+            )
+        );
+        for forbidden in ["graph is stale", "apg scan"] {
+            assert!(
+                !retried_refusal.contains(forbidden),
+                "retried contention must not claim `{forbidden}`: {retried_refusal}"
+            );
+        }
+    }
+
+    /// The one merged freshness render table: each row is **one**
+    /// `FreshnessSnapshot` driven through both pure renderers
+    /// (`staleness_line_from_snapshot` and `refusal_message_from_snapshot`),
+    /// pinning the exact line and refusal for N/A (no git sha), the absent
+    /// database (`no scan yet`), FRESH, STALE with a differing list (the scan
+    /// remedy present and omitted when authored ingest differs),
+    /// presence-probe-failure contention, terminal unreadable (zero-waited data
+    /// read and zero-budget probe failure) and retried contention. No
+    /// filesystem, database, git or process read.
+    #[test]
+    fn freshness_render_table_over_one_snapshot() {
+        let current = GitState {
+            sha: Some(MATRIX_SHA.to_string()),
+            clean: true,
+            content_key: Some(MATRIX_KEY.to_string()),
+        };
+        let unborn = GitState {
+            sha: None,
+            clean: false,
+            content_key: None,
+        };
+        let recorded = RecordedScan {
+            sha: MATRIX_OTHER_SHA.to_string(),
+            clean: false,
+            content_key: Some(MATRIX_KEY.to_string()),
+        };
+        let cur = format!("{MATRIX_SHA}@true");
+        let rec = format!("{MATRIX_OTHER_SHA}@false");
+        let database = Path::new("/repo/apg/.trans/db.lbug");
+        let database_text = database.display().to_string();
+        let terminal_cause = "not a database";
+
+        let cases = vec![
+            FreshnessRenderCase {
+                name: "not a git repo",
+                snapshot: FreshnessSnapshot::NotApplicable {
+                    current: unborn.clone(),
+                    recorded: None,
+                    differing: vec!["git sha"],
+                },
+                line: "Git state: N/A (not a git repo)".to_string(),
+                refusal: None,
+            },
+            FreshnessRenderCase {
+                name: "no db.lbug (the database precondition)",
+                snapshot: FreshnessSnapshot::NotApplicable {
+                    current: current.clone(),
+                    recorded: None,
+                    differing: vec!["database"],
+                },
+                line: format!("Git state: no scan yet (current {cur})"),
+                refusal: None,
+            },
+            FreshnessRenderCase {
+                name: "fresh",
+                snapshot: FreshnessSnapshot::Fresh {
+                    current: current.clone(),
+                    recorded: Some(recorded.clone()),
+                },
+                line: format!("Git state: recorded {rec} vs current {cur} → FRESH"),
+                refusal: None,
+            },
+            FreshnessRenderCase {
+                name: "stale differing list keeps the scan remedy",
+                snapshot: FreshnessSnapshot::Stale {
+                    current: current.clone(),
+                    recorded: Some(recorded.clone()),
+                    differing: vec!["pending state", "content key"],
+                },
+                line: format!(
+                    "Git state: recorded {rec} vs current {cur} → STALE (differing: pending state, content key)"
+                ),
+                refusal: Some(format!(
+                    "graph is stale (recorded {rec}, current {cur}; differing: pending state, content key) — run `apg scan` before mutating"
+                )),
+            },
+            FreshnessRenderCase {
+                name: "stale authored digest with failed ingest omits the scan remedy",
+                snapshot: FreshnessSnapshot::Stale {
+                    current: current.clone(),
+                    recorded: Some(recorded.clone()),
+                    differing: vec!["authored digest", "authored ingest"],
+                },
+                line: format!(
+                    "Git state: recorded {rec} vs current {cur} → STALE (differing: authored digest, authored ingest)"
+                ),
+                refusal: Some(format!(
+                    "graph is stale (recorded {rec}, current {cur}; differing: authored digest, authored ingest)"
+                )),
+            },
+            FreshnessRenderCase {
+                name: "recorded-scan short-circuit with failed ingest omits the scan remedy",
+                snapshot: FreshnessSnapshot::Stale {
+                    current: current.clone(),
+                    recorded: None,
+                    differing: vec!["recorded scan", "authored ingest"],
+                },
+                line: format!(
+                    "Git state: recorded -@- vs current {cur} → STALE (differing: recorded scan, authored ingest)"
+                ),
+                refusal: Some(format!(
+                    "graph is stale (recorded -@-, current {cur}; differing: recorded scan, authored ingest)"
+                )),
+            },
+            FreshnessRenderCase {
+                name: "presence-probe failure contention",
+                snapshot: FreshnessSnapshot::Contended {
+                    current: current.clone(),
+                    database: database.to_path_buf(),
+                    waited: Duration::ZERO,
+                    budget: Duration::ZERO,
+                    presence_probe_failure: true,
+                    cause: "Permission denied".to_string(),
+                },
+                line: format!(
+                    "Git state: recorded -@- vs current {cur} → CONTENDED (database `{database_text}` unreadable: Permission denied)"
+                ),
+                refusal: Some(format!(
+                    "database `{database_text}` is unreadable: Permission denied"
+                )),
+            },
+            FreshnessRenderCase {
+                name: "terminal unreadable database",
+                snapshot: FreshnessSnapshot::Contended {
+                    current: current.clone(),
+                    database: database.to_path_buf(),
+                    waited: Duration::ZERO,
+                    budget: FRESHNESS_READ_BUDGET,
+                    presence_probe_failure: false,
+                    cause: terminal_cause.to_string(),
+                },
+                line: format!(
+                    "Git state: recorded -@- vs current {cur} → database `{database_text}` is unreadable: {terminal_cause}"
+                ),
+                refusal: Some(format!(
+                    "database `{database_text}` is unreadable: {terminal_cause}"
+                )),
+            },
+            FreshnessRenderCase {
+                name: "zero-budget probe failure stays unlabeled",
+                snapshot: FreshnessSnapshot::Contended {
+                    current: current.clone(),
+                    database: database.to_path_buf(),
+                    waited: Duration::ZERO,
+                    budget: Duration::ZERO,
+                    presence_probe_failure: false,
+                    cause: "db.lbug is corrupt".to_string(),
+                },
+                line: format!(
+                    "Git state: recorded -@- vs current {cur} → database `{database_text}` is unreadable: db.lbug is corrupt"
+                ),
+                refusal: Some(format!(
+                    "database `{database_text}` is unreadable: db.lbug is corrupt"
+                )),
+            },
+            FreshnessRenderCase {
+                name: "retried contention keeps the waited/budget pair",
+                snapshot: FreshnessSnapshot::Contended {
+                    current: current.clone(),
+                    database: database.to_path_buf(),
+                    waited: Duration::from_millis(250),
+                    budget: Duration::from_secs(1),
+                    presence_probe_failure: false,
+                    cause: "Could not set lock on file db.lbug".to_string(),
+                },
+                line: format!(
+                    "Git state: recorded -@- vs current {cur} → CONTENDED (database `{database_text}` unreadable; waited 250ms of a 1s budget)"
+                ),
+                refusal: Some(format!(
+                    "database `{database_text}` is unreadable — waited 250ms of a 1s budget for the contention to clear; retry once the other process finishes (a stale-graph scan is not the fix)"
+                )),
+            },
+        ];
+
+        for case in &cases {
+            let line = staleness_line_from_snapshot(case.snapshot.clone());
+            assert_eq!(line, case.line, "{}: staleness line", case.name);
+            let refusal = refusal_message_from_snapshot(case.snapshot.clone());
+            assert_eq!(refusal, case.refusal, "{}: refusal message", case.name);
+
+            match &case.snapshot {
+                FreshnessSnapshot::NotApplicable { .. } => {
+                    assert!(refusal.is_none(), "{}: N/A refuses nothing", case.name);
+                    assert!(!line.contains("STALE"), "{}: {line}", case.name);
+                    assert!(!line.contains("CONTENDED"), "{}: {line}", case.name);
+                }
+                FreshnessSnapshot::Fresh { .. } => {
+                    assert!(refusal.is_none(), "{}: Fresh refuses nothing", case.name);
+                    assert!(line.ends_with("→ FRESH"), "{}: {line}", case.name);
+                    assert!(
+                        !line.contains("differing:"),
+                        "{}: a fresh line stays bare: {line}",
+                        case.name
+                    );
+                }
+                FreshnessSnapshot::Stale { differing, .. } => {
+                    let labels = differing.join(", ");
+                    let msg = refusal.as_ref().expect("Stale refuses");
+                    assert!(
+                        line.contains(&format!("→ STALE (differing: {labels})")),
+                        "{}: {line}",
+                        case.name
+                    );
+                    assert!(!line.contains("FRESH"), "{}: {line}", case.name);
+                    assert!(!line.contains("CONTENDED"), "{}: {line}", case.name);
+                    assert!(
+                        msg.contains(&format!("differing: {labels})")),
+                        "{}: {msg}",
+                        case.name
+                    );
+                    assert!(
+                        msg.starts_with("graph is stale (recorded "),
+                        "{}: {msg}",
+                        case.name
+                    );
+                    if differing.contains(&"authored ingest") {
+                        assert!(
+                            !msg.contains("apg scan"),
+                            "{}: a failed authored-ingest probe omits the scan remedy: {msg}",
+                            case.name
+                        );
+                        assert!(
+                            msg.ends_with(&format!("differing: {labels})")),
+                            "{}: {msg}",
+                            case.name
+                        );
+                    } else {
+                        assert!(
+                            msg.ends_with(&format!(
+                                "differing: {labels}) — run `apg scan` before mutating"
+                            )),
+                            "{}: {msg}",
+                            case.name
+                        );
+                    }
+                }
+                FreshnessSnapshot::Contended {
+                    database,
+                    waited,
+                    presence_probe_failure,
+                    ..
+                } => {
+                    let msg = refusal.as_ref().expect("Contended refuses");
+                    let db_text = database.display().to_string();
+                    assert!(
+                        msg.contains(&db_text),
+                        "{}: refusal names the database: {msg}",
+                        case.name
+                    );
+                    assert!(msg.contains("unreadable"), "{}: {msg}", case.name);
+                    assert!(!line.contains("STALE"), "{}: {line}", case.name);
+                    assert!(!msg.contains("graph is stale"), "{}: {msg}", case.name);
+                    assert!(!msg.contains("apg scan"), "{}: {msg}", case.name);
+                    if *presence_probe_failure {
+                        assert!(
+                            line.contains("CONTENDED"),
+                            "{}: the presence probe keeps its CONTENDED shape: {line}",
+                            case.name
+                        );
+                        for claim in ["waited", "budget"] {
+                            assert!(
+                                !line.contains(claim),
+                                "{}: a presence failure claims no `{claim}`: {line}",
+                                case.name
+                            );
+                        }
+                    } else if waited.is_zero() {
+                        for claim in ["CONTENDED", "waited", "budget"] {
+                            assert!(
+                                !line.contains(claim),
+                                "{}: a zero-waited terminal failure claims no `{claim}`: {line}",
+                                case.name
+                            );
+                        }
+                    } else {
+                        assert!(line.contains("CONTENDED"), "{}: {line}", case.name);
+                        assert!(line.contains("waited"), "{}: {line}", case.name);
+                        assert!(line.contains("budget"), "{}: {line}", case.name);
+                        assert!(
+                            msg.contains("waited") && msg.contains("budget"),
+                            "{}: a retried refusal keeps the waited/budget pair: {msg}",
+                            case.name
+                        );
+                    }
+                    if waited.is_zero() {
+                        for claim in [
+                            "waited",
+                            "budget",
+                            "contention",
+                            "another process",
+                            "retry once the other process",
+                        ] {
+                            assert!(
+                                !msg.to_lowercase().contains(claim),
+                                "{}: a zero-waited failure must not claim `{claim}`: {msg}",
+                                case.name
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The pure identity decision table: every row drives `identity_decision`
+    /// over constructed topology inputs — main-root derivation from the gitdir,
+    /// the worktree flag, branch/HEAD carry-through, origin-first default
+    /// branch precedence (the bootstrap state included) and the layout
+    /// divergence refusal — with no filesystem, git or process read.
+    #[test]
+    fn identity_decision_table_over_topology_and_default_branch_precedence() {
+        let cases = [
+            IdentityDecisionCase {
+                name: "main checkout",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("main"),
+                head_sha: Some("abc"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                want: Ok((MAIN_ROOT, false, Some("main"))),
+            },
+            IdentityDecisionCase {
+                name: "main checkout without origin falls back to its own HEAD",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("main"),
+                head_sha: Some("abc"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                want: Ok((MAIN_ROOT, false, Some("main"))),
+            },
+            IdentityDecisionCase {
+                name: "project worktree derives the main root from its gitdir",
+                layout: FOO_LAYOUT,
+                checkout_root: FOO_WORKTREE,
+                gitdir: FOO_GITDIR,
+                branch: Some("foo"),
+                head_sha: Some("abc"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                want: Ok((MAIN_ROOT, true, Some("main"))),
+            },
+            IdentityDecisionCase {
+                name: "origin default beats the main checkout's project branch (bootstrap)",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("apg-feature"),
+                head_sha: Some("abc"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("apg-feature"),
+                want: Ok((MAIN_ROOT, false, Some("main"))),
+            },
+            IdentityDecisionCase {
+                name: "main checkout head is the fallback without an origin default",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("apg-feature"),
+                head_sha: Some("abc"),
+                origin_default: None,
+                main_checkout_head: Some("apg-feature"),
+                want: Ok((MAIN_ROOT, false, Some("apg-feature"))),
+            },
+            IdentityDecisionCase {
+                name: "no origin and no main-checkout branch leaves the default absent",
+                layout: FOO_LAYOUT,
+                checkout_root: FOO_WORKTREE,
+                gitdir: FOO_GITDIR,
+                branch: Some("foo"),
+                head_sha: Some("abc"),
+                origin_default: None,
+                main_checkout_head: None,
+                want: Ok((MAIN_ROOT, true, None)),
+            },
+            IdentityDecisionCase {
+                name: "detached or unborn HEAD carries no branch or sha",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: None,
+                head_sha: None,
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                want: Ok((MAIN_ROOT, false, Some("main"))),
+            },
+            IdentityDecisionCase {
+                name: "layout outside the checkout is a divergence refusal",
+                layout: "/outside/apg",
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("main"),
+                head_sha: Some("abc"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                want: Err("/outside/apg"),
+            },
+            IdentityDecisionCase {
+                name: "worktree layout outside its checkout is a divergence refusal",
+                layout: "/outside/apg",
+                checkout_root: FOO_WORKTREE,
+                gitdir: FOO_GITDIR,
+                branch: Some("foo"),
+                head_sha: Some("abc"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                want: Err("/outside/apg"),
+            },
+        ];
+        for case in &cases {
+            check_identity_decision_case(case);
+        }
+    }
+
+    /// The pure membership/context decision table: every row builds its
+    /// `RepoIdentity` through `identity_decision` and drives `membership_holds`
+    /// and `project_context_decision` over constructed inputs — no filesystem,
+    /// git, process or registry access. Covers a passing project worktree and
+    /// universal context, the branch-half refusal on the default branch and
+    /// from another project's worktree, the worktree-half refusal, the
+    /// bootstrap carve-out and its exclusion of the default branch, the
+    /// detached-checkout refusals, and the bound registry row's mismatch
+    /// precedence over the membership decision.
+    #[test]
+    fn project_context_decision_table_over_membership_context_and_bound_rows() {
+        let cases = [
+            ContextDecisionCase {
+                name: "project worktree on its branch passes the named guard",
+                layout: FOO_LAYOUT,
+                checkout_root: FOO_WORKTREE,
+                gitdir: FOO_GITDIR,
+                branch: Some("foo"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                project: Some("foo"),
+                membership: ("foo", true),
+                bound_row: None,
+                want: Ok(()),
+            },
+            ContextDecisionCase {
+                name: "project worktree on its branch is a universal project context",
+                layout: FOO_LAYOUT,
+                checkout_root: FOO_WORKTREE,
+                gitdir: FOO_GITDIR,
+                branch: Some("foo"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                project: None,
+                membership: ("foo", true),
+                bound_row: None,
+                want: Ok(()),
+            },
+            ContextDecisionCase {
+                name: "another project's worktree refuses the branch half",
+                layout: BAR_LAYOUT,
+                checkout_root: BAR_WORKTREE,
+                gitdir: BAR_GITDIR,
+                branch: Some("bar"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                project: Some("foo"),
+                membership: ("foo", false),
+                bound_row: None,
+                want: Err(&[
+                    "half 1 (branch)",
+                    "branch `bar`",
+                    "branch `foo`",
+                    "apg project start foo",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "worktree on the right branch but not the project's worktree refuses the worktree half",
+                layout: BAR_LAYOUT,
+                checkout_root: BAR_WORKTREE,
+                gitdir: BAR_GITDIR,
+                branch: Some("foo"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                project: Some("foo"),
+                membership: ("foo", false),
+                bound_row: None,
+                want: Err(&[
+                    "half 2 (worktree)",
+                    "branch `foo`",
+                    BAR_WORKTREE,
+                    FOO_WORKTREE,
+                ]),
+            },
+            ContextDecisionCase {
+                name: "default branch refuses the named guard with the branch half",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("main"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                project: Some("foo"),
+                membership: ("foo", false),
+                bound_row: None,
+                want: Err(&[
+                    "half 1 (branch)",
+                    "branch `main`",
+                    "default branch is never a mutation place",
+                    "apg project start foo",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "default branch never passes under its own name",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("main"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                project: Some("main"),
+                membership: ("main", false),
+                bound_row: None,
+                want: Err(&[
+                    "half 1 (branch)",
+                    "branch `main`",
+                    "default branch is never a mutation place",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "default branch is no universal project context",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("main"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                project: None,
+                membership: ("main", false),
+                bound_row: None,
+                want: Err(&[
+                    "no project context",
+                    "branch `main`",
+                    "the repo's default branch",
+                    "default branch is never a mutation place",
+                    "apg project start <name>",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "bootstrap branch in the main checkout is a project context",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("apg-feature"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("apg-feature"),
+                project: Some("apg-feature"),
+                membership: ("apg-feature", true),
+                bound_row: None,
+                want: Ok(()),
+            },
+            ContextDecisionCase {
+                name: "bootstrap branch in the main checkout is a universal project context",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("apg-feature"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("apg-feature"),
+                project: None,
+                membership: ("apg-feature", true),
+                bound_row: None,
+                want: Ok(()),
+            },
+            ContextDecisionCase {
+                name: "bootstrap branch is refused as the default without an origin default",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("apg-feature"),
+                origin_default: None,
+                main_checkout_head: Some("apg-feature"),
+                project: Some("apg-feature"),
+                membership: ("apg-feature", false),
+                bound_row: None,
+                want: Err(&[
+                    "half 1 (branch)",
+                    "branch `apg-feature`",
+                    "default branch is never a mutation place",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "main checkout on the default branch refuses a project branch by the branch half",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("main"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                project: Some("apg-feature"),
+                membership: ("apg-feature", false),
+                bound_row: None,
+                want: Err(&[
+                    "half 1 (branch)",
+                    "branch `main`",
+                    "default branch is never a mutation place",
+                    "apg project start apg-feature",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "detached checkout refuses the named guard",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: None,
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                project: Some("foo"),
+                membership: ("foo", false),
+                bound_row: None,
+                want: Err(&["half 1 (branch)", "branch `<detached>`", "branch `foo`"]),
+            },
+            ContextDecisionCase {
+                name: "detached checkout holds no branch and no universal project context",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: None,
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                project: None,
+                membership: ("foo", false),
+                bound_row: None,
+                want: Err(&[
+                    "no project context",
+                    "holds no branch",
+                    "detached or unborn HEAD",
+                    "!branch `",
+                    "apg project start <name>",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "bound row mismatch on worktree refuses before the context decision",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("main"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                project: None,
+                membership: ("foo", false),
+                bound_row: Some(("foo", FOO_WORKTREE, Some("foo"))),
+                want: Err(&[
+                    "project `foo` is registered at /main/apg/.worktrees/foo on branch `foo`",
+                    "you are on branch `main` at /main",
+                    "apg project start foo",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "bound-row mismatch precedes the default-branch refusal",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("main"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                project: Some("main"),
+                membership: ("main", false),
+                bound_row: Some(("foo", FOO_WORKTREE, Some("foo"))),
+                want: Err(&[
+                    "project `foo` is registered at",
+                    "!half 1 (branch)",
+                    "!default branch",
+                    "apg project start foo",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "bound row mismatch on branch refuses",
+                layout: FOO_LAYOUT,
+                checkout_root: FOO_WORKTREE,
+                gitdir: FOO_GITDIR,
+                branch: Some("foo"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                project: Some("foo"),
+                membership: ("foo", true),
+                bound_row: Some(("foo", FOO_WORKTREE, Some("bar"))),
+                want: Err(&[
+                    "registered at /main/apg/.worktrees/foo on branch `bar`",
+                    "you are on branch `foo` at /main/apg/.worktrees/foo",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "bound row without a branch refuses a branch checkout",
+                layout: FOO_LAYOUT,
+                checkout_root: FOO_WORKTREE,
+                gitdir: FOO_GITDIR,
+                branch: Some("foo"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                project: Some("foo"),
+                membership: ("foo", true),
+                bound_row: Some(("foo", FOO_WORKTREE, None)),
+                want: Err(&[
+                    "registered at /main/apg/.worktrees/foo on branch `<detached>`",
+                    "you are on branch `foo` at /main/apg/.worktrees/foo",
+                ]),
+            },
+            ContextDecisionCase {
+                name: "matching bound row passes the named guard",
+                layout: FOO_LAYOUT,
+                checkout_root: FOO_WORKTREE,
+                gitdir: FOO_GITDIR,
+                branch: Some("foo"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                project: Some("foo"),
+                membership: ("foo", true),
+                bound_row: Some(("foo", FOO_WORKTREE, Some("foo"))),
+                want: Ok(()),
+            },
+            ContextDecisionCase {
+                name: "matching bound row leaves the named guard to judge the project",
+                layout: FOO_LAYOUT,
+                checkout_root: FOO_WORKTREE,
+                gitdir: FOO_GITDIR,
+                branch: Some("foo"),
+                origin_default: None,
+                main_checkout_head: Some("main"),
+                project: Some("bar"),
+                membership: ("bar", false),
+                bound_row: Some(("foo", FOO_WORKTREE, Some("foo"))),
+                want: Err(&["half 1 (branch)", "branch `foo`", "branch `bar`"]),
+            },
+            ContextDecisionCase {
+                name: "matching bound row does not make the default branch a context",
+                layout: MAIN_LAYOUT,
+                checkout_root: MAIN_ROOT,
+                gitdir: MAIN_GITDIR,
+                branch: Some("main"),
+                origin_default: Some("main"),
+                main_checkout_head: Some("main"),
+                project: None,
+                membership: ("main", false),
+                bound_row: Some(("main", MAIN_ROOT, Some("main"))),
+                want: Err(&[
+                    "no project context",
+                    "branch `main`",
+                    "default branch is never a mutation place",
+                ]),
+            },
+        ];
+        for case in &cases {
+            check_context_decision_case(case);
+        }
+    }
+
+    /// The project-start freshness gate over the probe seam: every row drives
+    /// `freshness_gate_refusal` with `FreshnessGateSite::ProjectStart` over a
+    /// probe-built `FreshnessSnapshot` (no filesystem, database or repository
+    /// read), pinning Fresh proceeding, NotApplicable refused with the stale or
+    /// missing line, Stale differing labels with the scan remedy present or
+    /// omitted when `authored ingest` differs, and the terminal-cause vs
+    /// retried waited/budget contention refusal lines.
+    #[test]
+    fn project_start_gate_verdict_and_refusal_over_probes() {
+        for case in &gate_refusal_cases() {
+            assert_eq!(
+                freshness_gate_refusal(
+                    case.snapshot.clone(),
+                    FreshnessGateSite::ProjectStart,
+                    case.project,
+                ),
+                case.project_start,
+                "{}: project-start gate refusal",
+                case.name
+            );
+        }
+    }
+
+    /// The plan-verify freshness gate over the probe seam: every row drives
+    /// `freshness_gate_refusal` with `FreshnessGateSite::PlanVerify` over the
+    /// same probe-built snapshots (no filesystem, database or repository read),
+    /// pinning Fresh and NotApplicable proceeding, Stale differing labels with
+    /// the scan remedy present or omitted when `authored ingest` differs, and
+    /// the terminal-cause vs retried waited/budget contention refusal lines.
+    #[test]
+    fn plan_verify_gate_verdict_and_refusal_over_probes() {
+        for case in &gate_refusal_cases() {
+            assert_eq!(
+                freshness_gate_refusal(
+                    case.snapshot.clone(),
+                    FreshnessGateSite::PlanVerify,
+                    case.project,
+                ),
+                case.plan_verify,
+                "{}: plan-verify gate refusal",
+                case.name
+            );
+        }
     }
 }

@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "freshness-probes",
+  "body": "The caller-supplied probes a freshness evaluation reads instead of the repository: database presence, the recorded scan, pending state, schema shape, authored digest and tree digest over a captured git state.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.captured-git-state",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.freshness-verdict",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.freshness-verdict-evaluation",
+      "properties": {}
+    }
+  ]
+}

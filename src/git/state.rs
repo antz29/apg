@@ -584,13 +584,21 @@ pub enum FreshnessSnapshot {
     /// retried: `waited` is the total the retry sleeper was asked to wait (zero
     /// when the read never retried — a terminal first read, or the no-retry
     /// presence probe) and `budget` the configured bound it exhausted
-    /// ([`FRESHNESS_READ_BUDGET`]; zero for the presence probe, which carries
-    /// no budget), so a presence failure with no retry is zero for both.
+    /// ([`FRESHNESS_READ_BUDGET`]; zero for the presence probe and the
+    /// zero-budget data probes, which carry no budget). `presence_probe_failure`
+    /// is the explicit discriminator: only the no-retry [`db_presence`]
+    /// metadata failure is `true` (it keeps its `CONTENDED (database …
+    /// unreadable: <cause>)` render shape); every data read failure — a
+    /// terminal first read, a zero-budget probe failure, or any other error
+    /// reaching the infallible wrapper — is `false` and renders as an
+    /// unreadable database with no verdict label.
     Contended {
         current: GitState,
         database: PathBuf,
         waited: Duration,
         budget: Duration,
+        /// True only for the [`db_presence`] metadata probe's own failure.
+        presence_probe_failure: bool,
         /// The underlying read failure, rendered (`{:#}`) so a refusal site
         /// names the cause from this one snapshot instead of re-probing.
         cause: String,
@@ -669,7 +677,9 @@ pub const FRESHNESS_READ_STEP: Duration = Duration::from_millis(25);
 /// ([`is_transient_read_error`] false) carries `waited == Duration::ZERO` — so
 /// downstream contention rendering reads one uniform value instead of
 /// re-deriving the wait. `waited` is the sum of the injected sleeps, never a
-/// clock reading.
+/// clock reading. `presence_probe_failure` marks the [`db_presence`] metadata
+/// probe's failure, whose render shape differs from a zero-budget terminal
+/// data read's.
 #[derive(Debug)]
 pub struct FreshnessReadFailure {
     /// The database the read targeted (e.g. `<apg_root>/.trans/db.lbug`).
@@ -679,6 +689,9 @@ pub struct FreshnessReadFailure {
     /// The retry budget that bounded `waited` ([`FRESHNESS_READ_BUDGET`]);
     /// `Duration::ZERO` for a probe that performs no retry.
     pub budget: Duration,
+    /// True only for the [`db_presence`] metadata probe's failure; every data
+    /// read failure carries `false`.
+    pub presence_probe_failure: bool,
     /// The last read error (transient on exhaustion, terminal otherwise).
     pub source: anyhow::Error,
 }
@@ -747,6 +760,7 @@ pub fn freshness_read_retry<T>(
                         database: database.to_path_buf(),
                         waited,
                         budget: FRESHNESS_READ_BUDGET,
+                        presence_probe_failure: false,
                         source,
                     }));
                 }
@@ -781,6 +795,7 @@ fn freshness_read<T>(
                 database: database.to_path_buf(),
                 waited: Duration::ZERO,
                 budget: FRESHNESS_READ_BUDGET,
+                presence_probe_failure: false,
                 source,
             }),
         }
@@ -890,6 +905,7 @@ pub fn db_presence(apg_root: &Path) -> Result<bool, FreshnessReadFailure> {
             database,
             waited: Duration::ZERO,
             budget: Duration::ZERO,
+            presence_probe_failure: true,
             source: source.into(),
         })
 }
@@ -934,6 +950,7 @@ pub fn seed_freshness_inputs(
             database: database.to_path_buf(),
             waited: Duration::ZERO,
             budget: Duration::ZERO,
+            presence_probe_failure: false,
             source: anyhow::Error::msg(source),
         })
     };
@@ -1163,11 +1180,12 @@ pub fn classify_freshness(
 }
 
 /// The [`FreshnessSnapshot::Contended`] arm for a gather `Err`: a typed
-/// [`FreshnessReadFailure`] keeps its database, waited/budget pair and rendered
-/// cause, while any other error — a [`crate::session::LockOrderRefusal`]
-/// reaching an infallible wrapper — renders with zero waited/budget and its
+/// [`FreshnessReadFailure`] keeps its database, waited/budget pair, presence-
+/// probe discriminator and rendered cause, while any other error — a
+/// [`crate::session::LockOrderRefusal`] reaching an infallible wrapper —
+/// renders with zero waited/budget, the terminal (non-presence) shape, and its
 /// rendered text as the cause.
-fn contended_snapshot(
+pub(crate) fn contended_snapshot(
     current: GitState,
     database: PathBuf,
     failure: anyhow::Error,
@@ -1178,6 +1196,7 @@ fn contended_snapshot(
             database: failure.database,
             waited: failure.waited,
             budget: failure.budget,
+            presence_probe_failure: failure.presence_probe_failure,
             cause: format!("{:#}", failure.source),
         },
         Err(err) => FreshnessSnapshot::Contended {
@@ -1185,36 +1204,43 @@ fn contended_snapshot(
             database,
             waited: Duration::ZERO,
             budget: Duration::ZERO,
+            presence_probe_failure: false,
             cause: format!("{:#}", err),
         },
     }
 }
 
-/// The probe-injected freshness evaluation: **one** [`git_state`] read over
-/// `apg_root` plus **one** pass over the caller-supplied probes
+/// The probe-injected freshness evaluation: **one** pass over the
+/// caller-captured [`GitState`] and the caller-supplied probes
 /// ([`freshness_facts_with_probes`]), folded by the pure
-/// [`classify_freshness`] into a [`FreshnessSnapshot`]. Mirrors
-/// [`freshness_snapshot`] so the session server can evaluate the identical
-/// verdict from its held handle with zero nested `crate::session::request`
-/// calls.
+/// [`classify_freshness`] into a [`FreshnessSnapshot`]. Reads no repository
+/// itself. Mirrors [`freshness_snapshot`] so the session server can evaluate
+/// the identical verdict from its held handle with zero nested
+/// `crate::session::request` calls.
+///
+/// `presence` is the caller's database-presence probe (production passes
+/// [`db_presence`] over `apg_root`; the session server passes its held-handle
+/// probe), so a pure int test can supply it without filesystem I/O.
 ///
 /// A facts read failure ([`FreshnessReadFailure`]) is
 /// [`Contended`](FreshnessSnapshot::Contended), carrying the captured
 /// [`GitState`], the path the read targeted, the failure's rendered cause and
 /// the waited/budget pair, exactly as in [`freshness_snapshot`].
+#[allow(clippy::too_many_arguments)]
 pub fn freshness_snapshot_with_probes(
     apg_root: &Path,
+    current: GitState,
+    presence: impl FnMut() -> Result<bool, FreshnessReadFailure>,
     recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
     pending_state: impl FnMut() -> anyhow::Result<bool>,
     schema: impl FnMut() -> Result<(), crate::splice::seed::SeedFallback>,
     authored_digest: impl FnMut() -> Result<String, crate::splice::seed::SeedFallback>,
     tree_authored_digest: impl FnMut() -> anyhow::Result<String>,
 ) -> FreshnessSnapshot {
-    let current = git_state(apg_root);
     match freshness_facts_with_probes(
         apg_root,
         &current,
-        || db_presence(apg_root),
+        presence,
         recorded_scan,
         pending_state,
         schema,
@@ -1234,9 +1260,13 @@ pub fn freshness_snapshot_with_probes(
 /// carrying the verdict, the captured current [`GitState`] and the recorded
 /// [`RecordedScan`]. Delegates to [`freshness_snapshot_with_probes`] with the
 /// session-request probes, so a session-server caller and this client entry
-/// point evaluate the identical verdict. Nothing in the path re-reads, so a
-/// later projection derives its refusal message from this one capture rather
-/// than re-evaluating freshness.
+/// point evaluate the identical verdict. The one-capture contract: the
+/// [`GitState`] is captured into the single local `current` before the call
+/// and that same value is passed into [`freshness_snapshot_with_probes`] and
+/// carried by the returned snapshot — nothing in the path re-reads, so the
+/// verdict, the snapshot's carried state, and any later projection's refusal
+/// message all derive from this one capture rather than re-evaluating
+/// freshness.
 ///
 /// A facts read failure ([`FreshnessReadFailure`]) — a transient lock/busy read
 /// that exhausted the bounded retry, or a terminal read (or presence-probe)
@@ -1248,8 +1278,11 @@ pub fn freshness_snapshot_with_probes(
 /// [`classify_freshness`] exactly as before.
 pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
     let database = db_path(apg_root);
+    let current = git_state(apg_root);
     freshness_snapshot_with_probes(
         apg_root,
+        current,
+        || db_presence(apg_root),
         || db_recorded_scan_result(apg_root),
         || crate::artifacts::db::db_has_pending_state_result(apg_root),
         || crate::splice::seed::validate_compatible(&database),
@@ -1624,42 +1657,70 @@ pub fn refusal_message_from_snapshot(snapshot: FreshnessSnapshot) -> Option<Stri
 /// index and rebuilds anyway, so a FRESH line there is followed by a full
 /// pipeline run by design — the forced scan is the only path that overrides the
 /// verdict it just printed.
+///
+/// It builds one [`FreshnessSnapshot`] from the caller's captured `current`
+/// ([`freshness_differences_with`] — no separate presence probe or re-read) and
+/// renders it through the pure [`staleness_line_from_snapshot`], so every line
+/// shape is that renderer's.
 pub fn staleness_line(apg_root: &Path, current: &GitState) -> String {
+    staleness_line_from_snapshot(freshness_differences_with(apg_root, current))
+}
+
+/// The one-line staleness summary rendered from one already-captured
+/// [`FreshnessSnapshot`] — **PURE** data-in/string-out, calling no presence
+/// probe and performing no freshness read, so every verdict shape can be
+/// pinned in memory. The line shapes are exactly those of [`staleness_line`]:
+///
+/// - `Git state: N/A (not a git repo)` — the captured state carries no HEAD
+///   sha ([`FreshnessSnapshot::NotApplicable`]'s `"git sha"` precondition, or
+///   any arm carrying a sha-less state);
+/// - `Git state: no scan yet (current <sha>@<clean>)` —
+///   [`NotApplicable`](FreshnessSnapshot::NotApplicable) with a HEAD sha (no
+///   `db.lbug`: the `"database"` precondition);
+/// - `Git state: recorded <rec> vs current <cur> → FRESH` — [`Fresh`](FreshnessSnapshot::Fresh);
+/// - `Git state: recorded <rec> vs current <cur> → STALE (differing: <labels>)`
+///   — [`Stale`](FreshnessSnapshot::Stale), its differing labels joined by
+///   `, `;
+/// - `Git state: recorded -@- vs current <cur> → database `<path>` is
+///   unreadable: <cause>` — a terminal data read that never retried
+///   (`waited` zero, `presence_probe_failure` false — whether `budget` is the
+///   retry budget, zero for a zero-budget probe failure, or zero for a
+///   [`crate::session::LockOrderRefusal`] through the infallible wrapper):
+///   names the database and its underlying cause and claims no contention;
+/// - `Git state: recorded -@- vs current <cur> → CONTENDED (database `<path>`
+///   unreadable; waited <waited> of a <budget> budget)` — a read retried to
+///   the budget (`waited` non-zero), keeping the pair it spent;
+/// - `Git state: recorded -@- vs current <cur> → CONTENDED (database `<path>`
+///   unreadable: <cause>)` — the no-retry presence probe failed
+///   (`presence_probe_failure` true): names only the path and cause, never a
+///   wait/budget it did not spend.
+///
+/// `<rec>`/`<cur>` are [`state_str`]; the contention arms print `-@-` for the
+/// recorded side because nothing about the database is known.
+pub fn staleness_line_from_snapshot(snapshot: FreshnessSnapshot) -> String {
+    let current = match &snapshot {
+        FreshnessSnapshot::NotApplicable { current, .. }
+        | FreshnessSnapshot::Fresh { current, .. }
+        | FreshnessSnapshot::Stale { current, .. }
+        | FreshnessSnapshot::Contended { current, .. } => current,
+    };
     let Some(cur_sha) = current.sha.as_deref() else {
         return "Git state: N/A (not a git repo)".to_string();
     };
     let cur = state_str(Some(cur_sha), current.clean);
-    match db_presence(apg_root) {
-        Ok(false) => return format!("Git state: no scan yet (current {cur})"),
-        Ok(true) => {}
-        Err(failure) => {
-            // `db_presence` never retries, so its `Display`'s "waited … for the
-            // contention to clear" would misstate the probe; render the path and
-            // cause directly instead.
-            return format!(
-                "Git state: recorded -@- vs current {cur} → CONTENDED (database `{}` unreadable: {:#})",
-                failure.database.display(),
-                failure.source
-            );
-        }
-    }
     let rec = |recorded: Option<&RecordedScan>| match recorded {
         Some(rec) => state_str(Some(&rec.sha), rec.clean),
         None => state_str(None, false),
     };
-    match freshness_differences_with(apg_root, current) {
-        FreshnessSnapshot::Fresh { recorded, .. } => {
-            format!(
-                "Git state: recorded {} vs current {cur} → FRESH",
-                rec(recorded.as_ref())
-            )
+    match snapshot {
+        FreshnessSnapshot::NotApplicable { .. } => {
+            format!("Git state: no scan yet (current {cur})")
         }
-        FreshnessSnapshot::NotApplicable {
-            recorded,
-            differing,
-            ..
-        }
-        | FreshnessSnapshot::Stale {
+        FreshnessSnapshot::Fresh { recorded, .. } => format!(
+            "Git state: recorded {} vs current {cur} → FRESH",
+            rec(recorded.as_ref())
+        ),
+        FreshnessSnapshot::Stale {
             recorded,
             differing,
             ..
@@ -1673,12 +1734,24 @@ pub fn staleness_line(apg_root: &Path, current: &GitState) -> String {
             waited,
             budget,
             cause,
+            presence_probe_failure,
             ..
-        } => format!(
-            "Git state: recorded {} vs current {cur} → {}",
-            rec(None),
-            contended_staleness_line(&database, waited, budget, &cause)
-        ),
+        } => {
+            let verdict = if presence_probe_failure {
+                // The no-retry presence probe carries no budget; name only the path and cause.
+                format!(
+                    "CONTENDED (database `{}` unreadable: {cause})",
+                    database.display()
+                )
+            } else {
+                // A terminal data read claims no contention; a retried one keeps its pair.
+                contended_staleness_line(&database, waited, budget, &cause)
+            };
+            format!(
+                "Git state: recorded {} vs current {cur} → {verdict}",
+                rec(None)
+            )
+        }
     }
 }
 
@@ -1708,4 +1781,150 @@ pub fn contended_staleness_line(
         "CONTENDED (database `{}` unreadable; waited {waited:?} of a {budget:?} budget)",
         database.display()
     )
+}
+
+/// Which freshness gate is rendering its refusal — the two call sites that
+/// refuse on a non-fresh [`FreshnessSnapshot`].
+///
+/// The two gates word the same verdict differently (`apg project start`
+/// refuses a missing main scan as well as a stale one; `apg plan verify` lets
+/// a missing branch graph proceed), so the site selects both the refusing arms
+/// and the wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreshnessGateSite {
+    /// `apg project start`: the main checkout must have a current scan (start
+    /// copies it into the branch), so [`FreshnessSnapshot::NotApplicable`] is
+    /// refused too.
+    ProjectStart,
+    /// `apg plan verify`: the branch graph must be current;
+    /// [`FreshnessSnapshot::NotApplicable`] (no DB or no git repo) proceeds.
+    PlanVerify,
+}
+
+/// The freshness gate's decision and refusal line from one already-captured
+/// [`FreshnessSnapshot`] — **PURE** data-in/string-out, performing no
+/// filesystem, database or git read, so both gates can delegate their verdict
+/// and message to it.
+///
+/// `None` when the gate proceeds: [`Fresh`](FreshnessSnapshot::Fresh) on both
+/// sites, and [`NotApplicable`](FreshnessSnapshot::NotApplicable) on
+/// [`FreshnessGateSite::PlanVerify`]. `Some(line)` otherwise, reproducing the
+/// gate's inline refusal line verbatim, with `project` interpolated only where
+/// that line names it:
+///
+/// `FreshnessGateSite::ProjectStart`:
+/// - stale: `refused: the main checkout's scan is stale or missing — `apg
+///   project start` copies main's scan into the branch, so main must have a
+///   current scan (differing: <labels>)` plus `. Fix: run `apg scan` in the
+///   main checkout, then re-run `apg project start <project>`` when `<labels>`
+///   lacks `authored ingest` (omitted when it includes it: the authored-ingest
+///   probe errored, so a scan of the checkout cannot succeed);
+/// - not applicable: the same `stale or missing` line ending `. Fix: run `apg
+///   scan` in the main checkout, then re-run `apg project start <project>`.`;
+/// - contended, terminal (`waited` zero): `refused: the main checkout's scan
+///   is not stale or missing — its database at `<path>` is unreadable:
+///   <cause>`;
+/// - contended, retried: `refused: the main checkout's scan is not stale or
+///   missing — its database at `<path>` is unreadable because another process
+///   holds it (waited <waited> of a <budget> budget for the contention to
+///   clear). Fix: retry `apg project start <project>` once that process
+///   finishes; a stale-graph `apg scan` is not the fix.`
+///
+/// `FreshnessGateSite::PlanVerify`:
+/// - stale: `cannot verify `<project>`: the branch graph is stale (differing:
+///   <labels>)` plus ` — run `apg scan` inside the project worktree first (a
+///   verdict is only meaningful against a fresh branch graph)` when `<labels>`
+///   lacks `authored ingest` (omitted when it includes it);
+/// - contended, terminal (`waited` zero): `cannot verify `<project>`: the
+///   branch database at `<path>` is unreadable: <cause>`;
+/// - contended, retried: `cannot verify `<project>`: the branch database at
+///   `<path>` is unreadable — waited <waited> of a <budget> budget for the
+///   contention to clear; retry once the other process finishes (a stale-graph
+///   `apg scan` is not the fix)`.
+///
+/// `<labels>` is the snapshot's differing labels joined by `, `, and the
+/// contention lines render `waited`/`budget` with `{:?}` — the exact inline
+/// formats.
+pub fn freshness_gate_refusal(
+    snapshot: FreshnessSnapshot,
+    site: FreshnessGateSite,
+    project: &str,
+) -> Option<String> {
+    match (site, snapshot) {
+        (_, FreshnessSnapshot::Fresh { .. }) => None,
+        (FreshnessGateSite::PlanVerify, FreshnessSnapshot::NotApplicable { .. }) => None,
+        (FreshnessGateSite::ProjectStart, FreshnessSnapshot::NotApplicable { .. }) => {
+            Some(format!(
+                "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan. Fix: run `apg scan` in the main checkout, then re-run `apg project start {project}`."
+            ))
+        }
+        (FreshnessGateSite::ProjectStart, FreshnessSnapshot::Stale { differing, .. }) => {
+            let labels = differing.join(", ");
+            let remedy = if differing.contains(&"authored ingest") {
+                String::new()
+            } else {
+                format!(
+                    ". Fix: run `apg scan` in the main checkout, then re-run `apg project start {project}`"
+                )
+            };
+            Some(format!(
+                "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan (differing: {labels}){remedy}"
+            ))
+        }
+        (FreshnessGateSite::PlanVerify, FreshnessSnapshot::Stale { differing, .. }) => {
+            let remedy = if differing.contains(&"authored ingest") {
+                ""
+            } else {
+                " — run `apg scan` inside the project worktree first (a verdict is only meaningful against a fresh branch graph)"
+            };
+            Some(format!(
+                "cannot verify `{project}`: the branch graph is stale (differing: {}){remedy}",
+                differing.join(", ")
+            ))
+        }
+        (
+            FreshnessGateSite::ProjectStart,
+            FreshnessSnapshot::Contended {
+                database,
+                waited,
+                budget,
+                cause,
+                ..
+            },
+        ) => {
+            // A terminal first read never retried, so a contention claim would misstate it.
+            if waited.is_zero() {
+                return Some(format!(
+                    "refused: the main checkout's scan is not stale or missing — its database at `{}` is unreadable: {cause}",
+                    database.display()
+                ));
+            }
+            Some(format!(
+                "refused: the main checkout's scan is not stale or missing — its database at `{}` is unreadable because another process holds it (waited {waited:?} of a {budget:?} budget for the contention to clear). Fix: retry `apg project start {project}` once that process finishes; a stale-graph `apg scan` is not the fix.",
+                database.display()
+            ))
+        }
+        (
+            FreshnessGateSite::PlanVerify,
+            FreshnessSnapshot::Contended {
+                database,
+                waited,
+                budget,
+                cause,
+                ..
+            },
+        ) => {
+            // A terminal first read never retried, so a wait/budget contention claim would misstate it.
+            if waited.is_zero() {
+                return Some(format!(
+                    "cannot verify `{project}`: the branch database at `{}` is unreadable: {cause}",
+                    database.display()
+                ));
+            }
+            Some(format!(
+                "cannot verify `{project}`: the branch database at `{}` is unreadable — waited {waited:?} of a {budget:?} budget for the contention to clear; retry once the other process finishes (a stale-graph `apg scan` is not the fix)",
+                database.display()
+            ))
+        }
+    }
 }

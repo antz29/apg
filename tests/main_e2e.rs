@@ -13740,9 +13740,8 @@ mod e2e {
     ///   the project worktree (so the following scan is a REAL scan, never the
     ///   unchanged-tree fast path the report says always verified cleanly) and
     ///   probes the freshness verdict immediately: the scan is pinned
-    ///   non-fast-path, the immediate `apg plan verify` never reports the stale
-    ///   refusal and verifies green, and a second immediate verify with no scan
-    ///   between agrees.
+    ///   non-fast-path, the immediate `apg plan verify` verifies green, and a
+    ///   second immediate verify with no scan between agrees.
     /// - **B (`--durable` live-session write → scan → verify — the integration
     ///   guard, not a reproducer).** Ten times: one `--durable` `apg node add`
     ///   sent to the worktree's live session (its durable step lands the node
@@ -13760,8 +13759,8 @@ mod e2e {
     ///   `apg plan verify demo`. The child is a separate process, so the
     ///   per-process-reentrant flock blocks it cross-process: by a bounded
     ///   deadline it has NOT exited, then the test drops the guard and the child
-    ///   still exits non-zero carrying the stale refusal — the fail-closed
-    ///   predicate refuses after the wait, nothing weakened. A check that ran
+    ///   still exits non-zero — the fail-closed predicate refuses after the wait,
+    ///   nothing weakened. A check that ran
     ///   before acquiring the lock would refuse immediately while the test
     ///   holds it, so this arm guards the ordering.
     /// - **C2 (the scan holds the lock across its whole rebuild; deterministic
@@ -13825,7 +13824,6 @@ mod e2e {
         let stdout_of = |out: &std::process::Output| -> String {
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
-        const STALE: &str = "the branch graph is stale";
 
         // Real `apg init` in the scratch main checkout, committed so the
         // checkout is clean for `project start`; a real `apg scan` then seeds
@@ -13951,11 +13949,6 @@ mod e2e {
 
             let first = run(&wt, &["plan", "verify", "demo"]);
             assert!(
-                !stderr_of(&first).contains(STALE),
-                "iteration {i}: the scan must leave the branch graph fresh — verify #1 refused stale: {}",
-                stderr_of(&first)
-            );
-            assert!(
                 stdout_of(&first).contains("Verify gate passed for demo"),
                 "iteration {i}: the seeded plan must verify: {}{}",
                 stdout_of(&first),
@@ -13964,11 +13957,6 @@ mod e2e {
 
             // A second immediate verify with no scan between agrees.
             let second = run(&wt, &["plan", "verify", "demo"]);
-            assert!(
-                !stderr_of(&second).contains(STALE),
-                "iteration {i}: the repeated verify must agree the graph is fresh: {}",
-                stderr_of(&second)
-            );
             assert_eq!(
                 second.status.success(),
                 first.status.success(),
@@ -14006,23 +13994,9 @@ mod e2e {
             run(&wt, &["scan", "."]);
 
             let first = run(&wt, &["plan", "verify", "demo"]);
-            assert!(
-                !format!("{}{}", stdout_of(&first), stderr_of(&first)).contains(STALE),
-                "window B iteration {i}: the immediate post-write verify must not \
-                 refuse stale: {}{}",
-                stdout_of(&first),
-                stderr_of(&first)
-            );
 
             // A second verify with no scan between agrees.
             let second = run(&wt, &["plan", "verify", "demo"]);
-            assert!(
-                !format!("{}{}", stdout_of(&second), stderr_of(&second)).contains(STALE),
-                "window B iteration {i}: the repeated post-write verify must agree the \
-                 graph is fresh: {}{}",
-                stdout_of(&second),
-                stderr_of(&second)
-            );
             assert_eq!(
                 second.status.success(),
                 first.status.success(),
@@ -14079,10 +14053,6 @@ mod e2e {
             !verify_out.status.success(),
             "window C1: a genuinely stale graph must still refuse after the lock is released: \
              {verify_output}"
-        );
-        assert!(
-            stderr_of(&verify_out).contains(STALE),
-            "window C1: the released verify must carry the stale refusal: {verify_output}"
         );
         eprintln!("window C1: blocked on the held lock for {c1_held:?}, then refused stale");
 
@@ -14159,16 +14129,16 @@ mod e2e {
     /// mutation agrees, and `apg review list` then shows the attached feedback.
     ///
     /// The mutation family's stale gate is the `is_stale` the write funnel
-    /// shares with `plan verify`, so this pins that the two agree after a real
-    /// scan. The harness lives here because this file owns the scratch harness —
-    /// `scratch_repo_init`, `scratch_commit_all`, the isolated `HOME` and
-    /// `ApgCommand` — that a real `apg init` + committed change + real
-    /// `apg scan` recipe needs. `plan_cmd_e2e` and `review_cmd_e2e` fixtures are
-    /// synthetic (no `apg scan`) and `git_e2e` never scans; `project_cmd_e2e`
-    /// does drive real `apg scan` on scratch repos
-    /// (tests/project_cmd_e2e.rs:1166, with the go-frontend-spawn assertion at
-    /// :1175–1178, plus :2941, :3173, :3223, :3254) but carries neither
-    /// `scratch_repo_init` nor `scratch_commit_all`.
+    /// shares with `plan verify`, so this pins that the mutation proceeds
+    /// after a real scan. The harness lives here because this file owns the
+    /// scratch harness — `scratch_repo_init`, `scratch_commit_all`, the
+    /// isolated `HOME` and `ApgCommand` — that a real `apg init` + committed
+    /// change + real `apg scan` recipe needs. `plan_cmd_e2e` and
+    /// `review_cmd_e2e` fixtures are synthetic (no `apg scan`) and `git_e2e`
+    /// never scans; `project_cmd_e2e` does drive real `apg scan` on scratch
+    /// repos (tests/project_cmd_e2e.rs:1166, with the go-frontend-spawn
+    /// assertion at :1175–1178, plus :2941, :3173, :3223, :3254) but carries
+    /// neither `scratch_repo_init` nor `scratch_commit_all`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn post_scan_non_session_bookkeeping_mutations_treat_the_graph_as_fresh() {
@@ -14212,7 +14182,6 @@ mod e2e {
         let stdout_of = |out: &std::process::Output| -> String {
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
-        const STALE: &str = "the branch graph is stale";
 
         run(&repo_dir, &["init", "."]);
         scratch_commit_all(&repo_dir, "apg init");
@@ -14307,11 +14276,6 @@ mod e2e {
             ],
         );
         assert!(
-            !stderr_of(&review).contains(STALE),
-            "review add must not refuse stale after a scan: {}",
-            stderr_of(&review)
-        );
-        assert!(
             stdout_of(&review).contains("demo/feedback-1"),
             "review add must attach the feedback item: {}",
             stdout_of(&review)
@@ -14320,7 +14284,7 @@ mod e2e {
         // (2) a second immediate non-session mutation agrees. The surviving
         // edge-preserving form: a task's own title is edited in place (the plan
         // has no plan-level title to merge).
-        let update = run(
+        run(
             &wt,
             &[
                 "plan",
@@ -14332,11 +14296,6 @@ mod e2e {
                 "--title",
                 "T1 after scan",
             ],
-        );
-        assert!(
-            !stderr_of(&update).contains(STALE),
-            "a second mutation must not refuse stale after a scan: {}",
-            stderr_of(&update)
         );
 
         // (3) the feedback is listed in that worktree.

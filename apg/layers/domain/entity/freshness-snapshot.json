@@ -1,0 +1,38 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "freshness-snapshot",
+  "body": "One freshness evaluation: the caller's captured git state, the gathered freshness facts, the classified verdict and every differing input it names.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.differing-label",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.contention-classification",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.freshness-verdict",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.freshness-verdict",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.freshness-verdict-evaluation",
+      "properties": {}
+    }
+  ]
+}

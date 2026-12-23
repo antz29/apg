@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "bound-refusal-row-path-spelling",
-  "body": "The bound project-context refusal prints the row's worktree exactly as stored, non-canonical, while the mismatch test compares canonical paths; print the canonicalised row path when a spelling-different row must read as the caller's own path.",
+  "body": "The bound project-context refusal in `project_context_decision` prints the row's worktree as handed in; the `require_project_context` wrapper canonicalises the bound registry row before the decision, so the CLI refusal prints the canonical path, while a direct caller passing a raw row sees its stored spelling. Print the stored spelling alongside when a spelling-different row must read as written.",
   "properties": {},
   "out": [
     {

@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "freshness-render-matrix-completes-within-a-second",
+  "body": "The default `cargo test --lib` gate passes with the freshness verdict, label and render tests, and the freshness render matrix completes in under one second.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.source-contributor",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.freshness-verdict-is-pure-over-probes",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.source-layout",
+      "properties": {}
+    }
+  ]
+}

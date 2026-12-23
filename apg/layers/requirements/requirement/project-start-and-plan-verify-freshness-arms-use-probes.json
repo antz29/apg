@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "project-start-and-plan-verify-freshness-arms-use-probes",
+  "body": "The project-start and plan-verify staleness verdicts and refusal lines run as int tests over the probe seam, with their end-to-end tests holding only real-I/O arms.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.source-contributor",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.freshness-verdict-is-pure-over-probes",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.freshness-verdict-evaluation",
+      "properties": {}
+    }
+  ]
+}

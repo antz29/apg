@@ -1,0 +1,93 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "freshness-verdict-is-pure-over-probes",
+  "body": "The freshness evaluation, differing-label set, verdict classification and staleness renderers run over caller-supplied probes and a captured git state; with the decision tables pure unit and int tests and end-to-end keeping only real-I/O arms.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.freshness-probe-entry-points-are-crate-visible",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.freshness-snapshot-takes-a-captured-state",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.freshness-facts-take-a-captured-state",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.freshness-verdict-tests-are-unit-or-int",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.freshness-label-matrix-runs-over-probes",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.contended-rendering-splits-terminal-from-retried",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.staleness-line-renders-from-a-snapshot",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.freshness-render-matrices-are-one-table-test",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.git-e2e-holds-at-most-twenty-tests",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.identity-membership-context-decisions-are-unit-tested",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.git-e2e-runs-sixty-seconds-faster",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.freshness-render-matrix-completes-within-a-second",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.project-start-and-plan-verify-freshness-arms-use-probes",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.source-contributor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.freshness-verdict-evaluation",
+      "properties": {}
+    }
+  ]
+}

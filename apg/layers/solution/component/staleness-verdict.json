@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "staleness-verdict",
-  "body": "The staleness verdict: one captured git state and one freshness evaluation yield each gate's verdict and differing inputs; the refusal names `apg scan` only where a scan succeeds, and a retried unreadable database is named as contention.",
+  "body": "The staleness verdict: probes over one captured git state yield the freshness snapshot, differing inputs, staleness line and refusal; `apg scan` is named only where a scan succeeds, and a retried unreadable database is named as contention.",
   "properties": {},
   "out": [
     {
@@ -28,6 +28,41 @@
     {
       "kind": "realises",
       "target": "domain.service.splice-eligibility",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.freshness-verdict-evaluation",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.git.state.freshness_facts_with_probes",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.git.state.freshness_snapshot_with_probes",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.git.state.staleness_line",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.git.state.freshness_snapshot",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.start_refuses_when_main_scan_is_stale_or_missing",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.plan_cmd_e2e.e2e.plan_verify_stale_refusal_names_apg_scan_only_where_a_scan_succeeds",
       "properties": {}
     }
   ],

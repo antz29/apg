@@ -286,42 +286,16 @@ pub fn plan_verify_at_with_durable(
         // cause with no contention claim. Neither is staleness — a stale-graph `apg
         // scan` is not the fix — and `Fresh`/`NotApplicable` (no DB or no git repo)
         // proceed as before.
-        match crate::git::freshness_differences_with_result(
+        let snapshot = crate::git::freshness_differences_with_result(
             apg_root,
             &crate::git::git_state(apg_root),
-        )? {
-            crate::git::FreshnessSnapshot::Stale { differing, .. } => {
-                let remedy = if differing.contains(&"authored ingest") {
-                    ""
-                } else {
-                    " — run `apg scan` inside the project worktree first (a verdict is only meaningful against a fresh branch graph)"
-                };
-                anyhow::bail!(
-                    "cannot verify `{project}`: the branch graph is stale (differing: {}){remedy}",
-                    differing.join(", ")
-                );
-            }
-            crate::git::FreshnessSnapshot::Contended {
-                database,
-                waited,
-                budget,
-                cause,
-                ..
-            } => {
-                // A terminal first read never retried, so a wait/budget contention claim would misstate it.
-                if waited.is_zero() {
-                    anyhow::bail!(
-                        "cannot verify `{project}`: the branch database at `{}` is unreadable: {cause}",
-                        database.display()
-                    );
-                }
-                anyhow::bail!(
-                    "cannot verify `{project}`: the branch database at `{}` is unreadable — waited {waited:?} of a {budget:?} budget for the contention to clear; retry once the other process finishes (a stale-graph `apg scan` is not the fix)",
-                    database.display()
-                );
-            }
-            crate::git::FreshnessSnapshot::Fresh { .. }
-            | crate::git::FreshnessSnapshot::NotApplicable { .. } => {}
+        )?;
+        if let Some(line) = crate::git::freshness_gate_refusal(
+            snapshot,
+            crate::git::FreshnessGateSite::PlanVerify,
+            project,
+        ) {
+            anyhow::bail!("{line}");
         }
         let records = load_plan(apg_root, project)?;
 

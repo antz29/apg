@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "freshness-logic-tests-stay-pure",
+  "body": "The freshness verdict, differing-label, render, identity, membership and context-refusal decision tables run as pure unit or int tests over the probe seam, and the end-to-end tier holds only its real-I/O integration arms.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

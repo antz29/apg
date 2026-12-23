@@ -54,6 +54,46 @@
       "kind": "requires",
       "target": "requirements.requirement.code-claim-deadlock-regression-coverage",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-verdict-tests-are-unit-or-int",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-render-matrices-are-one-table-test",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-verdict-is-pure-over-probes",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-start-and-plan-verify-freshness-arms-use-probes",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.identity-membership-context-decisions-are-unit-tested",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.git-e2e-holds-at-most-twenty-tests",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.git-e2e-runs-sixty-seconds-faster",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-render-matrix-completes-within-a-second",
+      "properties": {}
     }
   ],
   "in": []

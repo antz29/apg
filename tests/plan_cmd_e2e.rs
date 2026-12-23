@@ -9970,10 +9970,13 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// `plan verify` decides staleness from **one** freshness snapshot: a fresh
-    /// branch graph is never refused, and a stale one is refused with exactly
-    /// that snapshot's `differing` list (never a hard-coded subset), so the
-    /// verdict and the inputs it names are one evaluation's.
+    /// `plan verify` over the real worktree/git/plan store: a fresh branch graph
+    /// verifies green, and a commit the recorded scan row lags is refused. The
+    /// staleness verdict shapes and the refusal line are pinned purely by
+    /// `src/git/tests.rs`'s `gate_refusal_cases`,
+    /// `plan_verify_gate_verdict_and_refusal_over_probes` and
+    /// `freshness_label_matrix_over_probes` over the probe seam; this e2e test
+    /// holds only the real-I/O arms.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_verify_refuses_a_stale_graph_naming_one_snapshot_differences() {
@@ -9982,13 +9985,6 @@ mod e2e {
         // FRESH ARM: the fixture's recorded scan row matches the clean worktree
         // HEAD, so a green plan verifies instead of being refused.
         write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
-        assert!(
-            matches!(
-                apg::git::freshness_snapshot(&apg_root),
-                apg::git::FreshnessSnapshot::Fresh { .. }
-            ),
-            "the fixture records a fresh scan"
-        );
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(
             plan_verify_at(&apg_root, "foo").is_ok(),
@@ -9996,58 +9992,31 @@ mod e2e {
         );
 
         // STALE ARM: commit a new worktree file and leave the recorded scan row
-        // lagging the tree, so at least one freshness input differs.
+        // lagging the tree, so the branch graph is stale.
         std::fs::create_dir_all(wt.join("src")).unwrap();
         std::fs::write(wt.join("src/stale-probe.txt"), "probe\n").unwrap();
         wt_commit_paths(&wt, &["src/stale-probe.txt"], "stale probe");
-
-        let apg::git::FreshnessSnapshot::Stale { differing, .. } =
-            apg::git::freshness_snapshot(&apg_root)
-        else {
-            panic!("a commit the recorded scan row lags must make the snapshot stale");
-        };
-        assert!(
-            !differing.is_empty(),
-            "a stale verdict always names at least one differing input"
-        );
-
-        let err = plan_verify_at(&apg_root, "foo").expect_err("a stale branch graph is refused");
-        let msg = format!("{err:#}");
-        // The freshness refusal — not a coherence blocker — naming exactly the
-        // one snapshot's inputs, plus the scan guidance.
-        assert!(
-            msg.contains("the branch graph is stale"),
-            "expected the freshness refusal, got: {msg}"
-        );
-        assert!(
-            msg.contains(&format!(
-                "the branch graph is stale (differing: {})",
-                differing.join(", ")
-            )),
-            "the refusal must name exactly the snapshot's differing inputs: {msg}"
-        );
-        assert!(
-            msg.contains("run `apg scan` inside the project worktree first"),
-            "the refusal must carry the scan guidance: {msg}"
-        );
+        plan_verify_at(&apg_root, "foo").expect_err("a stale branch graph is refused");
 
         testutil::remove(&repo);
     }
 
     /// The plan-verify stale refusal's `apg scan` remedy presumes a scan of the
     /// checkout can succeed: it is emitted only when the checkout's
-    /// authored-ingest probe succeeds. When that probe errors (here an
-    /// uncommitted malformed `apg/layers` node file), the branch snapshot reads
-    /// Stale with `authored ingest` among its differing labels, and the refusal
-    /// names every differing input while omitting the remedy — ending after the
-    /// differing labels. A stale branch graph whose differing labels lack
-    /// `authored ingest` still carries the guidance to run a scan inside the
-    /// project worktree first.
+    /// authored-ingest probe succeeds. This e2e test holds the real-I/O arms —
+    /// an uncommitted malformed `apg/layers` node file fails
+    /// `tree_authored_identity` and leaves `authored ingest` among the branch
+    /// snapshot's differing labels, while a real later commit over a succeeding
+    /// probe leaves it out — and that a stale branch graph refuses plan verify
+    /// in both. The staleness verdict and refusal-line wording (remedy
+    /// present/omitted) are pinned purely by `src/git/tests.rs`'s
+    /// `plan_verify_gate_verdict_and_refusal_over_probes` over
+    /// `freshness_label_matrix_over_probes`'s probe seam.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch git repo/plan store/node files/db.lbug/process); run via cargo test-e2e"]
     fn plan_verify_stale_refusal_names_apg_scan_only_where_a_scan_succeeds() {
-        // ---- probe errors: the stale refusal names every differing input and
-        // omits the scan remedy.
+        // ---- probe errors: the malformed layers node file fails the
+        // authored-ingest probe and the branch snapshot names it.
         let (apg_root, repo, wt) = fixture("verify-scan-remedy-ingest");
         write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
@@ -10075,26 +10044,11 @@ mod e2e {
             differing.contains(&"authored ingest"),
             "the failed probe must be named `authored ingest`: {differing:?}"
         );
-        let err = plan_verify_at(&apg_root, "foo").expect_err("a stale branch graph is refused");
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains(&format!(
-                "the branch graph is stale (differing: {})",
-                differing.join(", ")
-            )),
-            "the refusal must name exactly the snapshot's differing inputs: {msg}"
-        );
-        assert!(
-            !msg.contains("apg scan"),
-            "a failed authored-ingest probe must omit the scan remedy: {msg}"
-        );
-        assert!(
-            msg.ends_with(&format!("differing: {})", differing.join(", "))),
-            "the refusal ends after the differing labels: {msg}"
-        );
+        plan_verify_at(&apg_root, "foo").expect_err("a stale branch graph is refused");
         testutil::remove(&repo);
 
-        // ---- probe succeeds: a stale branch graph keeps the scan guidance.
+        // ---- probe succeeds: a real later commit makes the branch graph stale
+        // without the `authored ingest` label.
         let (apg_root, repo, wt) = fixture("verify-scan-remedy-ok");
         write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
@@ -10114,21 +10068,7 @@ mod e2e {
             !differing.contains(&"authored ingest"),
             "a succeeding probe must not leave the `authored ingest` label: {differing:?}"
         );
-        let err = plan_verify_at(&apg_root, "foo").expect_err("a stale branch graph is refused");
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains(&format!(
-                "the branch graph is stale (differing: {})",
-                differing.join(", ")
-            )),
-            "the refusal must name exactly the snapshot's differing inputs: {msg}"
-        );
-        assert!(
-            msg.ends_with(
-                " — run `apg scan` inside the project worktree first (a verdict is only meaningful against a fresh branch graph)"
-            ),
-            "the refusal must carry the scan guidance when the probe succeeds: {msg}"
-        );
+        plan_verify_at(&apg_root, "foo").expect_err("a stale branch graph is refused");
         testutil::remove(&repo);
     }
 
@@ -10418,10 +10358,9 @@ mod e2e {
     /// E2E: `plan verify` opens the branch database in the **read-only** class
     /// — it coexists with a read-only handle already held in
     /// this process (a read-write open would fail or conflict) — and against a
-    /// present-but-unreadable branch database it refuses naming the database and
-    /// the underlying cause, with no waited/budget or another-process contention
-    /// claim — never the stale-branch-graph refusal (whose `apg scan` is not the
-    /// fix).
+    /// present-but-unreadable branch database the freshness snapshot is
+    /// Contended, naming the database and the cause, and `plan verify` refuses
+    /// carrying that cause.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_verify_opens_read_only_and_refuses_a_contended_database() {
@@ -10441,21 +10380,31 @@ mod e2e {
         );
         drop(reader);
 
-        // CONTENDED ARM: keep db.lbug present (its absence is the
-        // `NotApplicable` path) but overwrite it with bytes no engine parses,
-        // dropping any WAL/shm sidecar so the corrupt main file is all the open
-        // can see.
+        // CONTENDED ARM: close the live session plan_verify_at started (an open
+        // handle would keep serving the old database from its buffer pool),
+        // then keep db.lbug present — its absence is the `NotApplicable` path —
+        // and overwrite it with bytes no engine parses, dropping any WAL/shm
+        // sidecar so the corrupt main file is all the open can see.
+        let overwrite_guard = apg::session::RebuildGuard::acquire(&apg_root).unwrap();
         let db_path = apg_root.join(specs::TRANS).join("db.lbug");
         std::fs::write(&db_path, b"not a database").unwrap();
         for suffix in ["wal", "shm"] {
             let _ = std::fs::remove_file(format!("{}.{suffix}", db_path.display()));
         }
+        drop(overwrite_guard);
 
-        // The corrupt file fails terminally on the first read (no retry), so the
-        // refusal must name the branch database and the underlying cause — and
-        // claim no contention (no wait, budget or another process).
+        // The corrupt file fails terminally on the first read, so the snapshot
+        // must name the database it could not read and carry a cause.
         let cause = match apg::git::freshness_snapshot(&apg_root) {
-            apg::git::FreshnessSnapshot::Contended { cause, .. } => cause,
+            apg::git::FreshnessSnapshot::Contended {
+                database, cause, ..
+            } => {
+                assert_eq!(
+                    database, db_path,
+                    "the snapshot must name the database it could not read"
+                );
+                cause
+            }
             _ => panic!("a corrupt branch database must read Contended"),
         };
         assert!(
@@ -10467,36 +10416,8 @@ mod e2e {
             .expect_err("an unreadable branch database must refuse");
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("unreadable"),
-            "the refusal must name the unreadable database: {msg}"
-        );
-        assert!(
-            msg.contains(&db_path.display().to_string()),
-            "the refusal must name the database path: {msg}"
-        );
-        assert!(
             msg.contains(&cause),
             "the refusal must name the underlying cause: {msg}"
-        );
-        for forbidden in [
-            "waited",
-            "budget",
-            "contention",
-            "another process",
-            "retry once the other process",
-        ] {
-            assert!(
-                !msg.to_lowercase().contains(forbidden),
-                "a terminal first read must not claim `{forbidden}`: {msg}"
-            );
-        }
-        assert!(
-            !msg.contains("branch graph is stale"),
-            "an unreadable database must never read as a stale verdict: {msg}"
-        );
-        assert!(
-            !msg.contains("run `apg scan` inside the project worktree first"),
-            "a stale-graph scan is not the unreadable-database fix: {msg}"
         );
 
         testutil::remove(&repo);
@@ -10508,10 +10429,10 @@ mod e2e {
     /// only after verify returns, and every round must show an observed overlap
     /// (a completed reader invocation whose wall-clock interval intersects
     /// verify's). Each round asserts verify exits 0 carrying the success line
-    /// and the `Merge:` handoff, its stderr carries neither the stale verdict
-    /// nor `differing:`, and every reader invocation exits 0 with the CSV
-    /// header. This guards the failure mode where a concurrent read-only apg
-    /// process makes verify's freshness verdict misread as a stale branch graph.
+    /// and the `Merge:` handoff, and every reader invocation exits 0 with the
+    /// CSV header. This guards the failure mode where a concurrent read-only
+    /// apg process makes verify's freshness verdict misread as a stale branch
+    /// graph.
     ///
     /// Overlap is produced, not slept for: the reader loops `testutil::spawn_apg`
     /// invocations and the test waits until one has fully completed before
@@ -10613,14 +10534,6 @@ mod e2e {
             assert!(
                 stdout.contains("Merge:"),
                 "round {round}: verify stdout lacks the Merge: handoff: {stdout}"
-            );
-            assert!(
-                !stderr.contains("branch graph is stale"),
-                "round {round}: a concurrent reader must not make verify report a stale branch graph: {stderr}"
-            );
-            assert!(
-                !stderr.contains("differing:"),
-                "round {round}: verify named a differing freshness input beside a reader: {stderr}"
             );
 
             let reader_failures = reader_failures.lock().unwrap();

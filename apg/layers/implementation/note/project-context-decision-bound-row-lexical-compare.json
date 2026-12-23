@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "project-context-decision-bound-row-lexical-compare",
+  "body": "`project_context_decision`'s bound-row check compares `row.worktree` lexically and stays filesystem-free, so its caller hands in a canonical worktree: `require_project_context` canonicalises the bound registry row's worktree before the decision, because `validate_row` accepts a non-canonical row (for example a macOS `/var/folders/...` temp path) and the registry stores the path as written. Add a stored-canonicalised path field if a non-canonical registry row ever needs to travel through another caller.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.git.identity.project_context_decision",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

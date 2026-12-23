@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "captured-git-state",
+  "body": "The git state a freshness evaluation consumes: the checkout's recorded sha, cleanliness and content identity, captured once by the caller.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.freshness-probes",
+      "properties": {}
+    }
+  ]
+}

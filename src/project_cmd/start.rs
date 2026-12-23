@@ -256,45 +256,11 @@ pub fn project_start_at_with_durable(
         // (dirty/collision/in-worktree refusals keep precedence) and the version
         // gate, and BEFORE the gitignore self-heal, so a refusal never mutates
         // the main checkout and never creates a branch/worktree.
-        match git::freshness_differences_with_result(apg_root, &git::git_state(apg_root))? {
-            git::FreshnessSnapshot::Fresh { .. } => {}
-            git::FreshnessSnapshot::Contended {
-                database,
-                waited,
-                budget,
-                cause,
-                ..
-            } => {
-                // A terminal first read never retried, so a contention claim would misstate it.
-                if waited.is_zero() {
-                    anyhow::bail!(
-                        "refused: the main checkout's scan is not stale or missing — its database at `{}` is unreadable: {cause}",
-                        database.display()
-                    );
-                }
-                anyhow::bail!(
-                    "refused: the main checkout's scan is not stale or missing — its database at `{}` is unreadable because another process holds it (waited {waited:?} of a {budget:?} budget for the contention to clear). Fix: retry `apg project start {name}` once that process finishes; a stale-graph `apg scan` is not the fix.",
-                    database.display()
-                )
-            }
-            git::FreshnessSnapshot::Stale { differing, .. } => {
-                let labels = differing.join(", ");
-                let remedy = if differing.contains(&"authored ingest") {
-                    String::new()
-                } else {
-                    format!(
-                        ". Fix: run `apg scan` in the main checkout, then re-run `apg project start {name}`"
-                    )
-                };
-                anyhow::bail!(
-                    "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan (differing: {labels}){remedy}"
-                );
-            }
-            git::FreshnessSnapshot::NotApplicable { .. } => {
-                anyhow::bail!(
-                    "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan. Fix: run `apg scan` in the main checkout, then re-run `apg project start {name}`."
-                );
-            }
+        let snapshot = git::freshness_differences_with_result(apg_root, &git::git_state(apg_root))?;
+        if let Some(line) =
+            git::freshness_gate_refusal(snapshot, git::FreshnessGateSite::ProjectStart, name)
+        {
+            anyhow::bail!("{line}");
         }
 
         // Self-heal (R9): when either apg layout location — the worktree dir or

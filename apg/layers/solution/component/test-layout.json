@@ -24,6 +24,11 @@
       "kind": "realises",
       "target": "domain.service.source-layout",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/git/tests.rs",
+      "properties": {}
     }
   ],
   "in": [

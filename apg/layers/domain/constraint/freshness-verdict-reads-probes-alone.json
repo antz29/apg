@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "freshness-verdict-reads-probes-alone",
+  "body": "A freshness evaluation, its differing-label set and its staleness renders read one captured git state and caller-supplied probes alone, so pure unit and int tests pin their verdict shapes while the end-to-end tier keeps only real-I/O arms.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

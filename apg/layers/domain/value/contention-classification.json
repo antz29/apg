@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "contention-classification",
+  "body": "The classification of a freshness read failure: a terminal error naming its cause with no contention claim, or a retried unreadable database keeping its waited and budget pair.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.freshness-snapshot",
+      "properties": {}
+    }
+  ]
+}

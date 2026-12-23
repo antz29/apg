@@ -114,6 +114,56 @@
       "kind": "requires",
       "target": "requirements.requirement.parallel-in-process-e2e-fixtures-share-no-spec-lock-refusal",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-verdict-is-pure-over-probes",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-facts-take-a-captured-state",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-snapshot-takes-a-captured-state",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-label-matrix-runs-over-probes",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-probe-entry-points-are-crate-visible",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.staleness-line-renders-from-a-snapshot",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.contended-rendering-splits-terminal-from-retried",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.identity-membership-context-decisions-are-unit-tested",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-render-matrices-are-one-table-test",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.freshness-verdict-tests-are-unit-or-int",
+      "properties": {}
     }
   ],
   "in": []

@@ -114,6 +114,36 @@
       "kind": "driven-by",
       "target": "requirements.requirement.parallel-in-process-e2e-fixtures-share-no-spec-lock-refusal",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.freshness-verdict-tests-are-unit-or-int",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.git-e2e-runs-sixty-seconds-faster",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.identity-membership-context-decisions-are-unit-tested",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.git-e2e-holds-at-most-twenty-tests",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.freshness-render-matrices-are-one-table-test",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.freshness-render-matrix-completes-within-a-second",
+      "properties": {}
     }
   ],
   "in": [

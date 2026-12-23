@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "freshness-verdict",
+  "body": "The verdict a snapshot classifies: fresh, stale with the inputs that differ, or not applicable to the checkout.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.freshness-snapshot",
+      "properties": {}
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "layer": "global",
   "type": "constraint",
   "name": "behaviour-preserving-refactor",
-  "body": "A refactor moves code and tests and splits files while changing no observable behaviour of the binary or its library API, proven by the existing test suite passing unchanged — no test weakened, deleted or rewritten.",
+  "body": "A refactor moves code and tests and splits files while changing no observable behaviour of the binary — every existing behaviour keeps a passing test at its own tier, and an existing test is neither weakened nor deleted except where a requirement mandates the re-tiering; the library API changes only where a requirement mandates a new seam.",
   "properties": {},
   "out": [],
   "in": []

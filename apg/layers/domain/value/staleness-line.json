@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "staleness-line",
+  "body": "The rendered staleness sentence naming each differing input a snapshot carries.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.staleness-render",
+      "properties": {}
+    }
+  ]
+}

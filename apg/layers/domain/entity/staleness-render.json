@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "staleness-render",
+  "body": "The staleness line and refusal message a gate renders from a freshness snapshot, with the contended arm for a retried unreadable database.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.staleness-line",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.freshness-verdict",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.freshness-verdict-evaluation",
+      "properties": {}
+    }
+  ]
+}

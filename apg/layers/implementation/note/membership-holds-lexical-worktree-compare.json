@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "membership-holds-lexical-worktree-compare",
+  "body": "`membership_holds` compares the constructed worktree path lexically rather than canonicalising it, so a symlinked `<main>/apg/.worktrees/<project>` path is not resolved (the identity's `checkout_root` and `main_root` paths are canonical in normal operation); add a canonicalising seam only if symlinked worktree locations become supported.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.git.identity.membership_holds",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

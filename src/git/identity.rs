@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::registry::RegistryEntry;
 use crate::specs;
 
 use super::state::{canonical, discover_repo, head_sha};
@@ -30,9 +31,11 @@ pub struct RepoIdentity {
 }
 
 /// Resolves the identity of the git checkout containing the walked-up layout
-/// root `apg_root` (R7). Verifies the invariant cheaply: the checkout root
-/// must contain the walked-up `apg/` — an `apg_root` that git does not see as
-/// inside the checkout is a divergence and an error.
+/// root `apg_root` (R7). Gathers the git2 facts — repo discovery, checkout
+/// root, worktree topology, HEAD branch/sha and the two default-branch
+/// candidates — and delegates the in-memory decision (main-root/worktree
+/// topology, layout-divergence refusal, default-branch precedence) to the pure
+/// [`identity_decision`].
 pub fn repo_identity(apg_root: &Path) -> anyhow::Result<RepoIdentity> {
     let repo = discover_repo(apg_root)?;
     if repo.is_bare() {
@@ -45,33 +48,21 @@ pub fn repo_identity(apg_root: &Path) -> anyhow::Result<RepoIdentity> {
         .workdir()
         .ok_or_else(|| anyhow::anyhow!("repository has no working directory"))?;
     let checkout_root = canonical(workdir);
-
-    // Main checkout root: a linked worktree's gitdir is
-    // `<main>/.git/worktrees/<name>`; the main checkout's gitdir is
-    // `<main>/.git`. Deriving from the gitdir keeps the worktree case exact.
     let gitdir = canonical(repo.path());
-    let gitdir_parent = gitdir.parent().unwrap_or(&gitdir);
-    let main_root = if gitdir_parent.file_name().is_some_and(|n| n == "worktrees") {
-        // <main>/.git/worktrees → <main>/.git → <main>
-        canonical(
-            gitdir_parent
-                .parent()
-                .and_then(|g| g.parent())
-                .unwrap_or(&gitdir),
-        )
+
+    // The default-branch candidates are git2 reads against the main checkout:
+    // a linked worktree's common git dir is `<main>/.git`, so its parent is
+    // the main root; the main checkout is its own main root.
+    let main_root = if repo.is_worktree() {
+        crate::cache::common_git_dir(&repo)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| checkout_root.clone())
     } else {
         checkout_root.clone()
     };
-
-    // R7 invariant: the walked-up apg/ must sit inside the checkout.
-    let layout = canonical(apg_root);
-    if !layout.starts_with(&checkout_root) {
-        anyhow::bail!(
-            "layout divergence: the walked-up apg/ ({}) is not inside the git checkout ({}) — move the apg/ layout under the checkout root",
-            layout.display(),
-            checkout_root.display()
-        );
-    }
+    let origin_default = origin_default_branch(&main_root);
+    let main_checkout_head = main_checkout_head(&main_root);
 
     let head = repo.head().ok();
     let detached = repo.head_detached().unwrap_or(true);
@@ -81,20 +72,79 @@ pub fn repo_identity(apg_root: &Path) -> anyhow::Result<RepoIdentity> {
     };
     let head_sha = head_sha(&repo);
 
-    // The DEFAULT branch. Resolved origin-first: `refs/remotes/origin/HEAD` is
-    // the repo's true default and stays authoritative even while the main
-    // checkout itself holds a project branch (the R20 bootstrap state — the
-    // branch-without-worktree case git cannot host anywhere else). Without an
-    // origin default, the main checkout's own symbolic HEAD is the fallback.
-    let default_branch =
-        origin_default_branch(&main_root).or_else(|| main_checkout_head(&main_root));
+    identity_decision(
+        &canonical(apg_root),
+        &checkout_root,
+        &gitdir,
+        branch,
+        head_sha,
+        origin_default,
+        main_checkout_head,
+    )
+}
+
+/// The pure identity decision behind [`repo_identity`]: data-in/data-out over
+/// the git2 facts, with no filesystem, git or process access, so every topology
+/// arm can be pinned in memory.
+///
+/// - `layout` — the canonical walked-up `apg/` layout root;
+/// - `checkout_root` — the canonical workdir of the discovered checkout;
+/// - `gitdir` — the canonical gitdir (`<main>/.git` for the main checkout,
+///   `<main>/.git/worktrees/<name>` for a linked worktree), whose `worktrees`
+///   parent component identifies the main root;
+/// - `branch` — the current branch shorthand (`None` when detached or unborn);
+/// - `head_sha` — the current HEAD commit sha (`None` when unborn);
+/// - `origin_default` — the branch `refs/remotes/origin/HEAD` names, if any;
+/// - `main_checkout_head` — the main checkout's own symbolic HEAD branch, if
+///   any.
+///
+/// Decides the main-root/worktree topology: a linked worktree's gitdir
+/// `<main>/.git/worktrees/<name>` yields `<main>`, any other gitdir yields
+/// `checkout_root`; `is_worktree` is `checkout_root != main_root`. Refuses a
+/// `layout` that does not sit inside `checkout_root` (R7 divergence). Folds the
+/// DEFAULT branch origin-first: `origin_default` is authoritative even while
+/// the main checkout itself holds a project branch (the R20 bootstrap state —
+/// the branch-without-worktree case git cannot host anywhere else); without an
+/// origin default, `main_checkout_head` is the fallback.
+pub fn identity_decision(
+    layout: &Path,
+    checkout_root: &Path,
+    gitdir: &Path,
+    branch: Option<String>,
+    head_sha: Option<String>,
+    origin_default: Option<String>,
+    main_checkout_head: Option<String>,
+) -> anyhow::Result<RepoIdentity> {
+    // Main checkout root: a linked worktree's gitdir is
+    // `<main>/.git/worktrees/<name>`; the main checkout's gitdir is
+    // `<main>/.git`. Deriving from the gitdir keeps the worktree case exact.
+    let gitdir_parent = gitdir.parent().unwrap_or(gitdir);
+    let main_root = if gitdir_parent.file_name().is_some_and(|n| n == "worktrees") {
+        // <main>/.git/worktrees → <main>/.git → <main>
+        gitdir_parent
+            .parent()
+            .and_then(|g| g.parent())
+            .unwrap_or(gitdir)
+            .to_path_buf()
+    } else {
+        checkout_root.to_path_buf()
+    };
+
+    // R7 invariant: the walked-up apg/ must sit inside the checkout.
+    if !layout.starts_with(checkout_root) {
+        anyhow::bail!(
+            "layout divergence: the walked-up apg/ ({}) is not inside the git checkout ({}) — move the apg/ layout under the checkout root",
+            layout.display(),
+            checkout_root.display()
+        );
+    }
 
     Ok(RepoIdentity {
-        is_worktree: checkout_root != main_root,
+        is_worktree: checkout_root != main_root.as_path(),
         main_root,
-        checkout_root,
+        checkout_root: checkout_root.to_path_buf(),
         branch,
-        default_branch,
+        default_branch: origin_default.or(main_checkout_head),
         head_sha,
     })
 }
@@ -219,38 +269,47 @@ pub fn delete_branch(main_root: &Path, name: &str) -> anyhow::Result<()> {
 ///   branch-without-worktree state this change-set bootstraps in; git cannot
 ///   host that branch in any other checkout while the main checkout holds
 ///   it). The default branch is excluded from the carve-out by half 1.
-fn membership_holds(identity: &RepoIdentity, project: &str) -> bool {
+///
+/// Pure: the identity's paths are compared as constructed, with no filesystem
+/// canonicalisation. [`repo_identity`] canonicalizes `checkout_root` and
+/// `main_root` (and `identity_decision` carries those canonical paths through),
+/// so `<main>/apg/.worktrees/<project>` is already the canonical worktree
+/// location. `pub(crate)` so the unit/int tiers can exercise the decision on
+/// constructed identities.
+pub(crate) fn membership_holds(identity: &RepoIdentity, project: &str) -> bool {
     identity.branch.as_deref() == Some(project)
         && identity.default_branch.as_deref() != Some(project)
-        && (identity.checkout_root
-            == canonical(&project_worktree_dir(&identity.main_root, project))
+        && (identity.checkout_root == project_worktree_dir(&identity.main_root, project)
             || !identity.is_worktree)
 }
 
-/// The project membership guard (R3): `project` mutations may only run from
-/// the project's worktree on the project's branch. Errors name which
-/// membership half failed plus one fix line (exit 1 at the CLI).
-pub fn require_membership(apg_root: &Path, project: &str) -> anyhow::Result<()> {
-    let identity = repo_identity(apg_root)?;
-    if membership_holds(&identity, project) {
-        return Ok(());
-    }
-    Err(membership_refusal(&identity, project))
-}
-
-/// Universal-scope mutations (e.g. the shared `_invariants.jsonl` ledger) have
-/// no project argument: R3 — universal artifacts are authored from inside a
-/// project like any mutation; scope is orthogonal to mutation context. Any
-/// project context satisfies the guard; the default branch still never does.
-pub fn require_project_context(apg_root: &Path) -> anyhow::Result<()> {
-    let identity = repo_identity(apg_root)?;
-    // The registry binding is env-gated: `require_project` returns `None` when
-    // `APG_PROJECT` is absent, leaving a raw CLI call's behaviour unchanged.
-    // An env-bound caller must be standing in the row's worktree on the row's
-    // branch *before* membership is judged, so a refusal names the project the
-    // caller asked for rather than the branch it happens to be on.
-    if let Some(row) = crate::registry::require_project(apg_root)?
-        && (identity.checkout_root != canonical(&row.worktree)
+/// The pure project-context decision behind [`require_membership`] and
+/// [`require_project_context`]: data-in/data-out over a constructed
+/// [`RepoIdentity`], with no filesystem, git, process or registry access, so
+/// every membership and context-refusal arm can be pinned in memory.
+///
+/// - `project` — `Some(name)` judges the named-membership guard (R3: the
+///   project's branch and worktree, or the main-checkout carve-out) and
+///   refuses through [`membership_refusal`]; `None` judges the universal
+///   project context (any project context satisfies it, the default branch
+///   never does, a detached or unborn HEAD refuses as no context), deriving
+///   the project from the current branch.
+/// - `bound_row` — the env-bound registry row (from
+///   `crate::registry::require_project`), when present: the checkout root and
+///   branch must match the row before any membership or context decision is
+///   judged, and a mismatch refuses naming the row's worktree and branch.
+///
+/// Paths are compared as constructed: [`repo_identity`] yields canonical
+/// `checkout_root`/`main_root` paths and the wrapper ([`require_project_context`])
+/// canonicalises the bound row's worktree before handing it in, so no filesystem
+/// canonicalisation happens in the decision itself.
+pub fn project_context_decision(
+    identity: &RepoIdentity,
+    project: Option<&str>,
+    bound_row: Option<&RegistryEntry>,
+) -> anyhow::Result<()> {
+    if let Some(row) = bound_row
+        && (identity.checkout_root != row.worktree
             || identity.branch.as_deref() != row.branch.as_deref())
     {
         // A bound caller refused because it stands outside the row's worktree
@@ -267,20 +326,51 @@ pub fn require_project_context(apg_root: &Path) -> anyhow::Result<()> {
             row.name
         ));
     }
-    let Some(branch) = identity.branch.clone() else {
-        anyhow::bail!(
-            "mutation refused — no project context: the checkout holds no branch (detached or unborn HEAD). Fix: run `apg project start <name>` from the main checkout and work inside its worktree."
-        );
+    let target = match project {
+        Some(project) => project.to_string(),
+        None => match identity.branch.clone() {
+            Some(branch) => branch,
+            None => anyhow::bail!(
+                "mutation refused — no project context: the checkout holds no branch (detached or unborn HEAD). Fix: run `apg project start <name>` from the main checkout and work inside its worktree."
+            ),
+        },
     };
-    if membership_holds(&identity, &branch) {
+    if membership_holds(identity, &target) {
         return Ok(());
     }
-    if identity.default_branch.as_deref() == Some(branch.as_str()) {
+    if project.is_none() && identity.default_branch.as_deref() == Some(target.as_str()) {
         anyhow::bail!(
-            "mutation refused — no project context: you are on branch `{branch}`, the repo's default branch, and the default branch is never a mutation place. Fix: run `apg project start <name>` from the main checkout and work inside its worktree."
+            "mutation refused — no project context: you are on branch `{target}`, the repo's default branch, and the default branch is never a mutation place. Fix: run `apg project start <name>` from the main checkout and work inside its worktree."
         );
     }
-    Err(membership_refusal(&identity, &branch))
+    Err(membership_refusal(identity, &target))
+}
+
+/// The project membership guard (R3): `project` mutations may only run from
+/// the project's worktree on the project's branch. Errors name which
+/// membership half failed plus one fix line (exit 1 at the CLI).
+pub fn require_membership(apg_root: &Path, project: &str) -> anyhow::Result<()> {
+    let identity = repo_identity(apg_root)?;
+    project_context_decision(&identity, Some(project), None)
+}
+
+/// Universal-scope mutations (e.g. the shared `_invariants.jsonl` ledger) have
+/// no project argument: R3 — universal artifacts are authored from inside a
+/// project like any mutation; scope is orthogonal to mutation context. Any
+/// project context satisfies the guard; the default branch still never does.
+pub fn require_project_context(apg_root: &Path) -> anyhow::Result<()> {
+    let identity = repo_identity(apg_root)?;
+    // The registry binding is env-gated: `require_project` returns `None` when
+    // `APG_PROJECT` is absent, leaving a raw CLI call's behaviour unchanged.
+    let row = crate::registry::require_project(apg_root)?;
+    // The registry may store a non-canonical spelling of the worktree (e.g.
+    // `/var/folders/...` on macOS), so canonicalise it to match the canonical
+    // `checkout_root` before the filesystem-free decision compares them.
+    let bound_row = row.map(|mut entry| {
+        entry.worktree = canonical(&entry.worktree);
+        entry
+    });
+    project_context_decision(&identity, None, bound_row.as_ref())
 }
 
 /// The two-part refusal message (R3 error UX): which membership half failed
