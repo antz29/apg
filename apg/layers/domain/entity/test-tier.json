@@ -11,12 +11,27 @@
       "kind": "contains",
       "target": "domain.value.tier-selection",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.decision-coverage-rule",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.e2e-binary-test-bound",
+      "properties": {}
     }
   ],
   "in": [
     {
       "kind": "contains",
       "source": "domain.group.source-layout",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.source-layout",
       "properties": {}
     }
   ]

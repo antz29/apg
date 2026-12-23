@@ -21,12 +21,11 @@ mod common;
 use std::path::Path;
 use std::process::Output;
 
-use apg::backlog::{BacklogItem, BacklogState, BlockedReason, DoingStatus};
+use apg::backlog::{BacklogItem, BacklogState};
 use apg::layers::{LAYERS_DIR, NodeFile, write_node};
 use apg::specs;
 use apg::testutil::{
-    ApgCommand, Repo, apg_bin, git2_repo, in_edge, node, out_edge, remove, scan_checkout,
-    valid_model,
+    ApgCommand, Repo, apg_bin, git2_repo, node, out_edge, remove, scan_checkout, valid_model,
 };
 
 /// Writes `node` as JSON to `path`. The driver parses all three inputs; only
@@ -92,14 +91,6 @@ fn backlog_item(state: BacklogState, rank: i64, body: &str) -> BacklogItem {
         kind: None,
         ..Default::default()
     }
-}
-
-/// Writes a backlog item's canonical markdown to `path` (creating its dir).
-fn write_item(path: &Path, item: &BacklogItem) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    std::fs::write(path, item.render()).unwrap();
 }
 
 /// A scratch repo left in a genuine unmerged state over one `apg/layers/**`
@@ -284,119 +275,6 @@ fn seed_start_item_ignored(repo: &Repo, id: &str) {
 mod e2e {
     use super::*;
 
-    /// Two-sided disjoint body/property/edge additions union into one node,
-    /// and the driver writes `%A` back through the canonical node-file writer
-    /// (pretty JSON, `BTreeMap`-ordered properties, sorted edges). The scratch
-    /// repo carries no `db.lbug` and no project context: the driver merges from
-    /// the three paths alone, outside the session lock.
-    #[test]
-    #[ignore = "e2e tier: real I/O (node files in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn disjoint_additions_union_and_write_canonically() {
-        let repo = Repo::new("merge-union");
-        let apg_root = repo.apg_root();
-        assert!(
-            !apg_root.join(".trans").join("db.lbug").exists(),
-            "the merge driver must run outside the session lock, with no graph to open"
-        );
-
-        let mut base = node("domain", "service", "order-handler");
-        base.body = "base prose".to_string();
-        base.out
-            .push(out_edge("driven-by", "requirements.requirement.base"));
-
-        let mut ours = base.clone();
-        ours.body = "ours prose".to_string();
-        ours.properties.insert("ours".to_string(), "1".to_string());
-        ours.out
-            .push(out_edge("driven-by", "requirements.requirement.ours"));
-
-        let mut theirs = base.clone();
-        theirs
-            .properties
-            .insert("theirs".to_string(), "2".to_string());
-        theirs
-            .out
-            .push(out_edge("driven-by", "requirements.requirement.theirs"));
-        theirs
-            .in_edges
-            .push(in_edge("is-role", "solution.role.base"));
-
-        let ours_path = write_node(&apg_root, &ours).unwrap();
-        let base_path = repo.root.join("base.json");
-        let theirs_path = repo.root.join("theirs.json");
-        write_json(&base_path, &base);
-        write_json(&theirs_path, &theirs);
-
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            out.status.success(),
-            "disjoint changes must merge: {}",
-            stderr(&out)
-        );
-
-        // The union, independent of the driver: the one-sided body change, both
-        // property additions, both edge additions (base kept).
-        let mut expected = ours.clone();
-        expected
-            .properties
-            .insert("theirs".to_string(), "2".to_string());
-        expected
-            .out
-            .push(out_edge("driven-by", "requirements.requirement.theirs"));
-        expected
-            .in_edges
-            .push(in_edge("is-role", "solution.role.base"));
-
-        let text = std::fs::read_to_string(&ours_path).unwrap();
-        let written: NodeFile = serde_json::from_str(&text).unwrap();
-        assert_eq!(written, expected);
-        assert_eq!(
-            text,
-            serde_json::to_string_pretty(&expected).unwrap(),
-            "the driver must write through the canonical node-file serializer"
-        );
-    }
-
-    /// A body changed on both sides to different values is refused with a
-    /// non-zero exit (what makes git leave the path conflicted), and `%A` is
-    /// left byte-identical — no side is silently chosen.
-    #[test]
-    #[ignore = "e2e tier: real I/O (node files in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn a_same_field_body_conflict_fails_and_leaves_the_path_untouched() {
-        let repo = Repo::new("merge-conflict");
-        let apg_root = repo.apg_root();
-
-        let mut base = node("requirements", "requirement", "place-order");
-        base.body = "base prose".to_string();
-        let mut ours = base.clone();
-        ours.body = "ours prose".to_string();
-        let mut theirs = base.clone();
-        theirs.body = "theirs prose".to_string();
-
-        let ours_path = write_node(&apg_root, &ours).unwrap();
-        let base_path = repo.root.join("base.json");
-        let theirs_path = repo.root.join("theirs.json");
-        write_json(&base_path, &base);
-        write_json(&theirs_path, &theirs);
-        let before = std::fs::read(&ours_path).unwrap();
-
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            !out.status.success(),
-            "a same-field body conflict must exit non-zero"
-        );
-        let err = stderr(&out);
-        assert!(
-            err.contains("body") && err.contains("conflict"),
-            "the refusal must name the conflicting field and the conflict: {err}"
-        );
-        assert_eq!(
-            std::fs::read(&ours_path).unwrap(),
-            before,
-            "a refused merge must not land a chosen side into %A"
-        );
-    }
-
     /// A merged result the shared durable-spec validators reject (an edge shape
     /// the §4 matrix does not allow) exits non-zero and lands nothing: no
     /// invalid node file is written over `%A`.
@@ -569,419 +447,33 @@ mod e2e {
         remove(&repo);
     }
 
-    /// Two sides of a conflicted `apg/backlog/<id>.md` that change **disjoint**
-    /// metadata fields and **disjoint** body regions merge structurally into one
-    /// canonical item: the metadata merges per field and the body per line, not
-    /// as a text union.
-    #[test]
-    #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn backlog_disjoint_fields_and_body_regions_merge_structurally() {
-        let repo = Repo::new("backlog-merge-union");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-
-        let base = backlog_item(BacklogState::Next, 10, "alpha\nbravo\ncharlie\ndelta\necho");
-        let mut ours = base.clone();
-        ours.state = BacklogState::Now;
-        ours.body = "alpha\nBRAVO\ncharlie\ndelta\necho".to_string();
-        let mut theirs = base.clone();
-        theirs.rank = 20;
-        theirs.body = "alpha\nbravo\ncharlie\ndelta\nECHO".to_string();
-
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            out.status.success(),
-            "disjoint metadata fields and body regions must merge: {}",
-            stderr(&out)
-        );
-
-        let mut expected = ours.clone();
-        expected.rank = 20;
-        expected.body = "alpha\nBRAVO\ncharlie\ndelta\nECHO".to_string();
-        let text = std::fs::read_to_string(&ours_path).unwrap();
-        let written = BacklogItem::parse(&ours_path, &text).unwrap();
-        assert_eq!(written, expected);
-        assert_eq!(
-            text,
-            expected.render(),
-            "the driver must write the canonical rendered item"
-        );
-    }
-
-    /// A metadata field both sides changed to different values is refused with a
-    /// non-zero exit and leaves `%A` byte-identical — no side is silently chosen.
-    #[test]
-    #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn backlog_same_metadata_field_conflict_leaves_the_path_untouched() {
-        let repo = Repo::new("backlog-merge-field-conflict");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-
-        let base = backlog_item(BacklogState::Next, 10, "alpha\nbravo");
-        let mut ours = base.clone();
-        ours.state = BacklogState::Now;
-        let mut theirs = base.clone();
-        theirs.state = BacklogState::Done;
-
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-        let before = std::fs::read(&ours_path).unwrap();
-
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            !out.status.success(),
-            "a same-field metadata conflict must exit non-zero"
-        );
-        let err = stderr(&out);
-        assert!(
-            err.contains("state") && err.contains("conflict"),
-            "the refusal must name the conflicting field and the conflict: {err}"
-        );
-        assert_eq!(
-            std::fs::read(&ours_path).unwrap(),
-            before,
-            "a refused merge must not land a chosen side into %A"
-        );
-    }
-
-    /// The two sides changing the same body line is an overlapping region, not a
-    /// disjoint one: the merge exits non-zero and `%A` stays byte-identical.
-    #[test]
-    #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn backlog_overlapping_body_region_conflicts_and_leaves_the_path_untouched() {
-        let repo = Repo::new("backlog-merge-body-conflict");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-
-        let base = backlog_item(BacklogState::Next, 10, "alpha\nbravo\ncharlie\ndelta");
-        let mut ours = base.clone();
-        ours.body = "alpha\nBRAVO\ncharlie\ndelta".to_string();
-        let mut theirs = base.clone();
-        theirs.body = "alpha\nCHANGED\ncharlie\ndelta".to_string();
-
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-        let before = std::fs::read(&ours_path).unwrap();
-
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            !out.status.success(),
-            "an overlapping body region must exit non-zero"
-        );
-        let err = stderr(&out);
-        assert!(
-            err.contains("body") && err.contains("conflict"),
-            "the refusal must name the conflicting body field: {err}"
-        );
-        assert_eq!(
-            std::fs::read(&ours_path).unwrap(),
-            before,
-            "a refused merge must not land a chosen side into %A"
-        );
-    }
-
-    /// `depends-on` merges as one metadata field: a one-sided dependency edit
-    /// lands the changed side's list and leaves every other field the unchanged
-    /// side held, two sides changing the list differently conflict (naming
-    /// `depends-on` and leaving `%A` byte-identical), and an identical change on
-    /// both sides agrees.
-    #[test]
-    #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn backlog_depends_on_one_side_wins_and_both_sides_conflict() {
-        // One-sided: only theirs edits the list, so its new list lands and the
-        // unchanged side's state, rank and body survive.
-        let repo = Repo::new("backlog-merge-depends-one-sided");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-
-        let mut base = backlog_item(BacklogState::Next, 10, "alpha\nbravo");
-        base.depends_on = vec!["a".to_string()];
-        let ours = base.clone();
-        let mut theirs = base.clone();
-        theirs.depends_on = vec!["a".to_string(), "b".to_string()];
-
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            out.status.success(),
-            "a one-sided dependency edit must merge: {}",
-            stderr(&out)
-        );
-        let text = std::fs::read_to_string(&ours_path).unwrap();
-        let merged = BacklogItem::parse(&ours_path, &text).unwrap();
-        assert_eq!(
-            merged.depends_on,
-            ["a", "b"],
-            "the changed side's dependency list must land"
-        );
-        assert_eq!(
-            (merged.state, merged.rank, merged.body.as_str()),
-            (ours.state, ours.rank, ours.body.as_str()),
-            "a one-sided dependency edit must leave the unchanged side's other fields alone"
-        );
-        assert!(
-            !text.contains("bucket:"),
-            "the merged item must render no bucket line: {text}"
-        );
-        assert_eq!(
-            text,
-            theirs.render(),
-            "the driver must write the canonical item"
-        );
-
-        // Both sides replace the list differently: a conflict, and `%A` stays
-        // byte-identical (no side is silently chosen).
-        let repo = Repo::new("backlog-merge-depends-conflict");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-
-        let mut base = backlog_item(BacklogState::Next, 10, "alpha\nbravo");
-        base.depends_on = vec!["a".to_string(), "b".to_string()];
-        let mut ours = base.clone();
-        ours.depends_on = vec!["a".to_string()];
-        let mut theirs = base.clone();
-        theirs.depends_on = vec!["b".to_string()];
-
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-        let before = std::fs::read(&ours_path).unwrap();
-
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            !out.status.success(),
-            "two different dependency edits must exit non-zero"
-        );
-        let err = format!("{}{}", stderr(&out), stdout(&out));
-        assert!(
-            err.contains("depends-on") && err.contains("conflict"),
-            "the refusal must name the conflicting field and the conflict: {err}"
-        );
-        assert_eq!(
-            std::fs::read(&ours_path).unwrap(),
-            before,
-            "a refused merge must not land a chosen side into %A"
-        );
-
-        // Identical changes on both sides agree: the merge lands and exits zero.
-        let repo = Repo::new("backlog-merge-depends-agreement");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-
-        let mut base = backlog_item(BacklogState::Next, 10, "alpha\nbravo");
-        base.depends_on = vec!["a".to_string()];
-        let mut ours = base.clone();
-        ours.depends_on = vec!["a".to_string(), "b".to_string()];
-        let theirs = ours.clone();
-
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            out.status.success(),
-            "identical dependency edits must agree: {}",
-            stderr(&out)
-        );
-        let text = std::fs::read_to_string(&ours_path).unwrap();
-        let merged = BacklogItem::parse(&ours_path, &text).unwrap();
-        assert_eq!(merged.depends_on, ["a", "b"]);
-        assert_eq!(text, ours.render(), "the agreed list must land unchanged");
-    }
-
-    /// `substate` and the `blocked` record merge per field through the shipped
-    /// merge driver on a `doing` item: a one-sided edit on either lands into
-    /// the canonical rendered item, two sides differing differently on either
-    /// conflict (naming the field and leaving `%A` byte-identical), and
-    /// identical edits on both sides agree.
-    #[test]
-    #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn backlog_doing_substate_and_blocked_record_fields_merge_per_field() {
-        // One-sided `substate`: only theirs marks the item blocked; the
-        // unchanged side's other fields survive and the canonical item lands.
-        let repo = Repo::new("backlog-merge-substate-one-sided");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-        let base = backlog_item(BacklogState::Doing, 10, "alpha\nbravo");
-        let ours = base.clone();
-        let mut theirs = base.clone();
-        theirs.substate = Some(DoingStatus::Blocked);
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            out.status.success(),
-            "a one-sided substate edit must merge: {}",
-            stderr(&out)
-        );
-        let mut expected = ours.clone();
-        expected.substate = Some(DoingStatus::Blocked);
-        let text = std::fs::read_to_string(&ours_path).unwrap();
-        let written = BacklogItem::parse(&ours_path, &text).unwrap();
-        assert_eq!(written, expected);
-        assert_eq!(
-            text,
-            expected.render(),
-            "the driver must write the canonical rendered item"
-        );
-
-        // One-sided blocked record: only theirs records an explicit reason on
-        // an already-blocked item.
-        let repo = Repo::new("backlog-merge-blocked-one-sided");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-        let mut base = backlog_item(BacklogState::Doing, 10, "alpha\nbravo");
-        base.substate = Some(DoingStatus::Blocked);
-        let ours = base.clone();
-        let mut theirs = base.clone();
-        theirs.blocked_reason = Some(BlockedReason::Explicit("waiting on review".into()));
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            out.status.success(),
-            "a one-sided blocked-record edit must merge: {}",
-            stderr(&out)
-        );
-        let mut expected = ours.clone();
-        expected.blocked_reason = Some(BlockedReason::Explicit("waiting on review".into()));
-        let text = std::fs::read_to_string(&ours_path).unwrap();
-        let written = BacklogItem::parse(&ours_path, &text).unwrap();
-        assert_eq!(written, expected);
-        assert_eq!(
-            text,
-            expected.render(),
-            "the driver must write the canonical rendered item"
-        );
-
-        // Both sides change `substate` differently: conflict naming `substate`,
-        // `%A` byte-identical.
-        let repo = Repo::new("backlog-merge-substate-conflict");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-        let base = backlog_item(BacklogState::Doing, 10, "alpha\nbravo");
-        let mut ours = base.clone();
-        ours.substate = Some(DoingStatus::Active);
-        let mut theirs = base.clone();
-        theirs.substate = Some(DoingStatus::Blocked);
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-        let before = std::fs::read(&ours_path).unwrap();
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            !out.status.success(),
-            "two different substate edits must exit non-zero"
-        );
-        let err = stderr(&out);
-        assert!(
-            err.contains("substate") && err.contains("conflict"),
-            "the refusal must name the conflicting field and the conflict: {err}"
-        );
-        assert_eq!(
-            std::fs::read(&ours_path).unwrap(),
-            before,
-            "a refused merge must not land a chosen side into %A"
-        );
-
-        // Both sides change the blocked record differently: conflict naming
-        // `blocked`, `%A` byte-identical.
-        let repo = Repo::new("backlog-merge-blocked-conflict");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-        let mut base = backlog_item(BacklogState::Doing, 10, "alpha\nbravo");
-        base.substate = Some(DoingStatus::Blocked);
-        base.blocked_reason = Some(BlockedReason::Dependency);
-        let mut ours = base.clone();
-        ours.blocked_reason = Some(BlockedReason::Explicit("a".into()));
-        let mut theirs = base.clone();
-        theirs.blocked_reason = Some(BlockedReason::Explicit("b".into()));
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-        let before = std::fs::read(&ours_path).unwrap();
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            !out.status.success(),
-            "two different blocked-record edits must exit non-zero"
-        );
-        let err = stderr(&out);
-        assert!(
-            err.contains("blocked") && err.contains("conflict"),
-            "the refusal must name the conflicting field and the conflict: {err}"
-        );
-        assert_eq!(
-            std::fs::read(&ours_path).unwrap(),
-            before,
-            "a refused merge must not land a chosen side into %A"
-        );
-
-        // Identical edits to both on both sides agree and land.
-        let repo = Repo::new("backlog-merge-substate-blocked-agreement");
-        let ours_path = repo.apg_root().join("backlog/demo.md");
-        let base = backlog_item(BacklogState::Doing, 10, "alpha\nbravo");
-        let mut ours = base.clone();
-        ours.substate = Some(DoingStatus::Blocked);
-        ours.blocked_reason = Some(BlockedReason::Explicit("same".into()));
-        let theirs = ours.clone();
-        write_item(&ours_path, &ours);
-        let base_path = repo.root.join("base.md");
-        let theirs_path = repo.root.join("theirs.md");
-        write_item(&base_path, &base);
-        write_item(&theirs_path, &theirs);
-        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
-        assert!(
-            out.status.success(),
-            "identical substate and blocked edits must agree: {}",
-            stderr(&out)
-        );
-        let text = std::fs::read_to_string(&ours_path).unwrap();
-        let written = BacklogItem::parse(&ours_path, &text).unwrap();
-        assert_eq!(written, ours);
-        assert_eq!(
-            text,
-            ours.render(),
-            "the agreed item must land unchanged in canonical form"
-        );
-    }
-
     /// `apg init` binds `apg/backlog/**` to the same durable merge driver,
     /// additively beside the existing `apg/layers/**` line and unrelated
-    /// `.gitattributes` lines. A second `apg init` is refused (it is fresh-only)
-    /// naming `apg upgrade` and writes nothing; a later `apg project start`
-    /// still shares the additively registered bindings without duplicating them.
+    /// `.gitattributes` lines, registering the default
+    /// `apg spec merge-driver %O %A %B %P` command while leaving unrelated git
+    /// config intact. A pre-existing user-chosen driver command is never
+    /// overwritten. A second `apg init` is refused (it is fresh-only) naming
+    /// `apg upgrade` and writes nothing; a later `apg project start` still
+    /// shares the additively registered bindings without duplicating them.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
     fn backlog_merge_driver_binding_is_additive_and_idempotent() {
         const LAYERS_BINDING: &str = "apg/layers/** merge=apg-durable-node";
         const BACKLOG_BINDING: &str = "apg/backlog/** merge=apg-durable-node";
+        const COMMAND: &str = "apg spec merge-driver %O %A %B %P";
+        const CUSTOM_COMMAND: &str = "custom-merge-command %O %A %B";
         const ATTRIBUTE_A: &str = "*.md text eol=lf";
         const ATTRIBUTE_B: &str = "*.png binary";
 
         let attrs =
             |repo: &Repo| std::fs::read_to_string(repo.root.join(".gitattributes")).unwrap();
+        let driver = |repo: &Repo| {
+            git2_repo(repo)
+                .config()
+                .unwrap()
+                .get_string("merge.apg-durable-node.driver")
+                .unwrap()
+        };
 
         let repo = Repo::new("backlog-merge-driver-attrs");
         // `apg init` is fresh-only: drop the fixture's committed config so the
@@ -993,6 +485,11 @@ mod e2e {
         )
         .unwrap();
         repo.commit_all("pre-existing .gitattributes");
+        git2_repo(&repo)
+            .config()
+            .unwrap()
+            .set_str("merge.other-driver.driver", "keep-me")
+            .unwrap();
 
         let home =
             std::env::temp_dir().join(format!("apg-backlog-attrs-home-{}", std::process::id()));
@@ -1027,6 +524,23 @@ mod e2e {
                 "the unrelated line `{line}` must survive: {first}"
             );
         }
+        assert_eq!(
+            driver(&repo),
+            COMMAND,
+            "apg init must register the default merge-driver command"
+        );
+        let config = git2_repo(&repo).config().unwrap();
+        assert_eq!(
+            config.get_string("merge.other-driver.driver").unwrap(),
+            "keep-me",
+            "an unrelated merge driver's command must be left intact"
+        );
+        assert_eq!(
+            config.get_string("user.name").unwrap(),
+            "apg test",
+            "an unrelated git-config value must be left intact"
+        );
+        drop(config);
 
         // A second `apg init` is refused before any write — init is fresh-only
         // and names the version-advancing `apg upgrade` (the config is already
@@ -1060,6 +574,11 @@ mod e2e {
             config_before,
             "a refused apg init must not rewrite the config"
         );
+        assert_eq!(
+            driver(&repo),
+            COMMAND,
+            "a refused apg init must not overwrite the driver command"
+        );
 
         repo.commit_all("register the merge drivers");
         scan_checkout(&repo.root).unwrap();
@@ -1077,6 +596,100 @@ mod e2e {
             attrs(&repo),
             first,
             "apg project start must not duplicate either binding"
+        );
+        assert_eq!(
+            driver(&repo),
+            COMMAND,
+            "apg project start must not overwrite the driver command"
+        );
+
+        remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+
+        // A pre-existing user-chosen driver command survives both `apg init`
+        // and `apg project start` — registration never overwrites it.
+        let repo = Repo::new("backlog-merge-driver-custom-command");
+        std::fs::remove_file(repo.apg_root().join("config.json")).unwrap();
+        std::fs::write(
+            repo.root.join(".gitattributes"),
+            format!("{ATTRIBUTE_A}\n{ATTRIBUTE_B}\n"),
+        )
+        .unwrap();
+        repo.commit_all("pre-existing .gitattributes");
+        {
+            let mut config = git2_repo(&repo).config().unwrap();
+            config
+                .set_str("merge.apg-durable-node.driver", CUSTOM_COMMAND)
+                .unwrap();
+            config
+                .set_str("merge.other-driver.driver", "keep-me")
+                .unwrap();
+        }
+        let home = std::env::temp_dir().join(format!(
+            "apg-backlog-custom-attrs-home-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        let out = ApgCommand::new(&["init", "."])
+            .cwd(&repo.root)
+            .env("HOME", home.to_str().unwrap())
+            .output();
+        assert!(
+            out.status.success(),
+            "apg init failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let custom_attrs = attrs(&repo);
+        for binding in [LAYERS_BINDING, BACKLOG_BINDING] {
+            assert_eq!(
+                custom_attrs.lines().filter(|l| l.trim() == binding).count(),
+                1,
+                "apg init must append exactly one `{binding}` line: {custom_attrs}"
+            );
+        }
+        for line in [ATTRIBUTE_A, ATTRIBUTE_B] {
+            assert!(
+                custom_attrs.lines().any(|l| l.trim() == line),
+                "the unrelated line `{line}` must survive: {custom_attrs}"
+            );
+        }
+        assert_eq!(
+            driver(&repo),
+            CUSTOM_COMMAND,
+            "an existing merge.<driver>.driver command must never be overwritten"
+        );
+        let config = git2_repo(&repo).config().unwrap();
+        assert_eq!(
+            config.get_string("merge.other-driver.driver").unwrap(),
+            "keep-me",
+            "an unrelated merge driver's command must be left intact"
+        );
+        drop(config);
+
+        repo.commit_all("register the merge drivers");
+        scan_checkout(&repo.root).unwrap();
+        seed_start_item_ignored(&repo, "demo");
+        let out = ApgCommand::new(&["project", "start", "demo"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            out.status.success(),
+            "apg project start failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert_eq!(
+            attrs(&repo),
+            custom_attrs,
+            "apg project start must not append a duplicate binding"
+        );
+        assert_eq!(
+            driver(&repo),
+            CUSTOM_COMMAND,
+            "apg project start must not overwrite the user's driver command"
         );
 
         remove(&repo);
@@ -1384,272 +997,14 @@ mod e2e {
         );
     }
 
-    /// Field resolutions land exactly as chosen: each `--field body=<side>` and
-    /// `--field properties.<key>=<side>` replaces that one dimension of the
-    /// chosen side, the resolved tree passes the spec lint, and the untouched
-    /// other unmerged file never blocks the gate.
-    #[test]
-    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn resolve_field_choices_land_and_leave_the_tree_lint_clean() {
-        let alpha = conflicted_constraint("alpha");
-        let beta = conflicted_constraint("beta");
-        let (repo, paths) =
-            conflicted_nodes_repo("resolve-field", &[], &[alpha.clone(), beta.clone()]);
-        let (alpha_path, beta_path) = (&paths[0], &paths[1]);
-
-        // `--side theirs`, then one property replaced from `ours`.
-        let out = ApgCommand::new(&[
-            "spec",
-            "resolve",
-            "global.constraint.alpha",
-            "--side",
-            "theirs",
-            "--field",
-            "properties.owner=ours",
-        ])
-        .cwd(&repo.root)
-        .output();
-        assert!(
-            out.status.success(),
-            "a field resolution must land: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-        let mut expected = alpha.2.clone();
-        expected
-            .properties
-            .insert("owner".to_string(), "ours".to_string());
-        let text = std::fs::read_to_string(repo.root.join(alpha_path)).unwrap();
-        assert_eq!(serde_json::from_str::<NodeFile>(&text).unwrap(), expected);
-
-        // `--side ours`, then the body replaced from `theirs`.
-        let out = ApgCommand::new(&[
-            "spec",
-            "resolve",
-            "global.constraint.beta",
-            "--side",
-            "ours",
-            "--field",
-            "body=theirs",
-        ])
-        .cwd(&repo.root)
-        .output();
-        assert!(
-            out.status.success(),
-            "a body field resolution must land: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-        let mut expected = beta.1.clone();
-        expected.body = "theirs prose".to_string();
-        let text = std::fs::read_to_string(repo.root.join(beta_path)).unwrap();
-        assert_eq!(serde_json::from_str::<NodeFile>(&text).unwrap(), expected);
-
-        let out = ApgCommand::new(&["spec", "lint"]).cwd(&repo.root).output();
-        assert!(
-            out.status.success(),
-            "the resolved tree must pass the spec lint: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-    }
-
-    /// An edge resolution lands exactly as chosen while a second `apg/layers/**`
-    /// file stays unmerged: the service file resolves from `ours` with the
-    /// `driven-by` edge taken from `theirs`, the resolution-scoped lint gates it
-    /// against the complete model (the still-conflicted constraint is skipped),
-    /// and resolving that constraint too leaves the tree passing the spec lint.
-    #[test]
-    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn resolve_edge_choice_lands_and_leaves_the_tree_lint_clean() {
-        let model = valid_model();
-        let mut service_base = model
-            .iter()
-            .find(|n| n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
-            .unwrap()
-            .clone();
-        service_base.body = "base prose".to_string();
-        let mut service_ours = service_base.clone();
-        service_ours.body = "ours prose".to_string();
-        service_ours
-            .out
-            .retain(|e| !(e.kind == "driven-by" && e.target == "requirements.requirement.refund"));
-        let mut service_theirs = service_base.clone();
-        service_theirs.body = "theirs prose".to_string();
-        // The rest of the complete model seeds the resolution gate; the service
-        // file itself is the base of the first conflict.
-        let seeded: Vec<NodeFile> = model
-            .into_iter()
-            .filter(|n| {
-                !(n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
-            })
-            .collect();
-
-        let guard = conflicted_constraint("guard");
-        let (repo, paths) = conflicted_nodes_repo(
-            "resolve-edge",
-            &seeded,
-            &[
-                (service_base, service_ours.clone(), service_theirs),
-                guard.clone(),
-            ],
-        );
-        let (service_path, guard_path) = (&paths[0], &paths[1]);
-
-        let out = ApgCommand::new(&[
-            "spec",
-            "resolve",
-            "domain.service.place-order",
-            "--side",
-            "ours",
-            "--edge",
-            "out:driven-by:requirements.requirement.refund=theirs",
-        ])
-        .cwd(&repo.root)
-        .output();
-        assert!(
-            out.status.success(),
-            "an edge resolution must land: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-
-        let mut expected = service_ours.clone();
-        expected
-            .out
-            .push(out_edge("driven-by", "requirements.requirement.refund"));
-        let text = std::fs::read_to_string(repo.root.join(service_path)).unwrap();
-        let written: NodeFile = serde_json::from_str(&text).unwrap();
-        assert_eq!(written, expected);
-        assert!(
-            written
-                .out
-                .iter()
-                .any(|e| e.kind == "driven-by" && e.target == "requirements.requirement.refund"),
-            "the chosen edge from `theirs` must be applied"
-        );
-
-        let out = ApgCommand::new(&["spec", "conflicts"])
-            .cwd(&repo.root)
-            .output();
-        let report = stdout(&out);
-        assert!(
-            !report.contains(service_path) && report.contains(guard_path),
-            "only the still-conflicted constraint must be reported: {report}"
-        );
-
-        let out = ApgCommand::new(&[
-            "spec",
-            "resolve",
-            "global.constraint.guard",
-            "--side",
-            "theirs",
-        ])
-        .cwd(&repo.root)
-        .output();
-        assert!(
-            out.status.success(),
-            "the remaining file must resolve: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-
-        let out = ApgCommand::new(&["spec", "lint"]).cwd(&repo.root).output();
-        assert!(
-            out.status.success(),
-            "the resolved tree must pass the spec lint: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-    }
-
-    /// A parseable node that is the **source** of an edge into a file that is
-    /// still unmerged resolves: the endpoint file's identity is its path, so it
-    /// can never be dangling, and its conflict markers must not block the
-    /// source's resolution. Two conflicted nodes with mutual edges would
-    /// otherwise deadlock, each refusing over the other.
-    #[test]
-    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn resolve_source_with_an_edge_into_a_still_conflicted_target_lands() {
-        let model = valid_model();
-        let mut service_base = model
-            .iter()
-            .find(|n| n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
-            .unwrap()
-            .clone();
-        service_base.body = "base prose".to_string();
-        service_base
-            .out
-            .push(out_edge("calls", "domain.service.billing"));
-        let mut service_ours = service_base.clone();
-        service_ours.body = "ours prose".to_string();
-        let mut service_theirs = service_base.clone();
-        service_theirs.body = "theirs prose".to_string();
-
-        // The still-unmerged target file the source's `calls` out-edge names.
-        let mut billing_base = node("domain", "service", "billing");
-        billing_base.body = "base prose".to_string();
-        let mut billing_ours = billing_base.clone();
-        billing_ours.body = "ours prose".to_string();
-        let mut billing_theirs = billing_base.clone();
-        billing_theirs.body = "theirs prose".to_string();
-
-        let seeded: Vec<NodeFile> = model
-            .into_iter()
-            .filter(|n| {
-                !(n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
-            })
-            .collect();
-
-        let (repo, paths) = conflicted_nodes_repo(
-            "resolve-source-into-unmerged-target",
-            &seeded,
-            &[
-                (service_base, service_ours, service_theirs),
-                (billing_base, billing_ours, billing_theirs),
-            ],
-        );
-        let (service_path, billing_path) = (&paths[0], &paths[1]);
-
-        let out = ApgCommand::new(&[
-            "spec",
-            "resolve",
-            "domain.service.place-order",
-            "--side",
-            "ours",
-        ])
-        .cwd(&repo.root)
-        .output();
-        assert!(
-            out.status.success(),
-            "a source with an edge into a still-unmerged target must resolve: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-
-        let text = std::fs::read_to_string(repo.root.join(service_path)).unwrap();
-        assert!(
-            serde_json::from_str::<NodeFile>(&text)
-                .unwrap()
-                .out
-                .iter()
-                .any(|e| e.kind == "calls" && e.target == "domain.service.billing"),
-            "the chosen side's edge into the unmerged target must land"
-        );
-        assert!(
-            std::fs::read_to_string(repo.root.join(billing_path))
-                .unwrap()
-                .contains("<<<<<<<"),
-            "the target file must stay conflicted"
-        );
-    }
-
     /// An `in:`-edge resolution whose counterpart out-half disagrees is refused
     /// before staging: the service's resolved `realises` in-half does not match
     /// the component's parseable out-half (same endpoints, different edge
     /// properties), so the resolve gate refuses, restores the conflicted file
     /// and leaves its conflict stages in the index. This is the window the next
-    /// scan's `check_edge_pairing` would otherwise catch.
+    /// scan's `check_edge_pairing` would otherwise catch. A resolution that
+    /// leaves a real model violation (a dropped `driven-by` edge) is refused and
+    /// restored byte-for-byte the same way, staging nothing.
     #[test]
     #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
     fn resolve_in_edge_with_a_mismatched_counterpart_refuses_and_restores_the_conflict() {
@@ -1737,17 +1092,13 @@ mod e2e {
                 "a refused resolution must leave the conflict stage {stage} in the index"
             );
         }
-    }
 
-    /// A resolution that leaves a **real** model violation refuses and restores
-    /// the conflicted file: `ours` drops every `driven-by` edge, so the service
-    /// it resolves to is driven by no Requirement (the §3.4 cardinality) and the
-    /// resolution-scoped lint rejects the tree. The working file comes back
-    /// byte-for-byte with its conflict markers, the index keeps stages 1..3, and
-    /// nothing is staged.
-    #[test]
-    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
-    fn resolve_leaving_a_real_violation_refuses_and_restores_the_conflict() {
+        // A resolution that leaves a **real** model violation refuses and
+        // restores the conflicted file: `ours` drops every `driven-by` edge, so
+        // the service it resolves to is driven by no Requirement (the §3.4
+        // cardinality) and the resolution-scoped lint rejects the tree. The
+        // working file comes back byte-for-byte with its conflict markers, the
+        // index keeps stages 1..3, and nothing is staged.
         let model = valid_model();
         let mut service_base = model
             .iter()
@@ -1898,261 +1249,6 @@ mod e2e {
             "the edge refusal must name the default branch: {}",
             stderr(&out)
         );
-    }
-
-    /// `apg init` and `apg project start` both register the durable-spec merge
-    /// driver: the `.gitattributes` binding `apg/layers/** merge=apg-durable-node`
-    /// plus the repo-local `merge.apg-durable-node.driver` command. Registration
-    /// is additive — unrelated `.gitattributes` lines and unrelated git-config
-    /// values are left exactly as they were.
-    #[test]
-    #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
-    fn merge_driver_registration_writes_both_git_pieces() {
-        const BINDING: &str = "apg/layers/** merge=apg-durable-node";
-        const COMMAND: &str = "apg spec merge-driver %O %A %B %P";
-        const UNRELATED_ATTRIBUTE: &str = "*.md text eol=lf";
-
-        let attrs =
-            |repo: &Repo| std::fs::read_to_string(repo.root.join(".gitattributes")).unwrap();
-        let driver = |repo: &Repo| {
-            git2_repo(repo)
-                .config()
-                .unwrap()
-                .get_string("merge.apg-durable-node.driver")
-                .unwrap()
-        };
-
-        // `apg init` on a repo whose `.gitattributes` already carries an
-        // unrelated line and whose config carries an unrelated merge driver.
-        let repo = Repo::new("merge-driver-init");
-        // `apg init` is fresh-only: drop the fixture's committed config so the
-        // fresh path is taken.
-        std::fs::remove_file(repo.apg_root().join("config.json")).unwrap();
-        std::fs::write(
-            repo.root.join(".gitattributes"),
-            format!("{UNRELATED_ATTRIBUTE}\n"),
-        )
-        .unwrap();
-        repo.commit_all("pre-existing .gitattributes");
-        git2_repo(&repo)
-            .config()
-            .unwrap()
-            .set_str("merge.other-driver.driver", "keep-me")
-            .unwrap();
-
-        // An isolated HOME with the plugin dependency dir pre-created keeps
-        // `apg init`'s suite install off the network (no `bun install`).
-        let home = std::env::temp_dir().join(format!("apg-merge-home-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
-            .unwrap();
-        let out = ApgCommand::new(&["init", "."])
-            .cwd(&repo.root)
-            .env("HOME", home.to_str().unwrap())
-            .output();
-        assert!(
-            out.status.success(),
-            "apg init failed: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-
-        let text = attrs(&repo);
-        assert!(
-            text.lines().any(|l| l.trim() == BINDING),
-            "apg init must bind apg/layers/** to the merge driver: {text}"
-        );
-        assert!(
-            text.lines().any(|l| l.trim() == UNRELATED_ATTRIBUTE),
-            "the unrelated .gitattributes line must be left intact: {text}"
-        );
-        assert_eq!(driver(&repo), COMMAND);
-        let config = git2_repo(&repo).config().unwrap();
-        assert_eq!(
-            config.get_string("merge.other-driver.driver").unwrap(),
-            "keep-me",
-            "an unrelated merge driver's command must be left intact"
-        );
-        assert_eq!(
-            config.get_string("user.name").unwrap(),
-            "apg test",
-            "an unrelated git-config value must be left intact"
-        );
-        drop(config);
-        remove(&repo);
-        let _ = std::fs::remove_dir_all(&home);
-
-        // `apg project start` writes the same two pieces when both are absent,
-        // on a main checkout carrying a current scan (a hermetic in-process one
-        // — no frontend spawns).
-        let repo = Repo::new("merge-driver-start");
-        assert!(
-            !repo.root.join(".gitattributes").exists(),
-            "the fixture must start with no .gitattributes"
-        );
-        scan_checkout(&repo.root).unwrap();
-        seed_start_item_tracked(&repo, "demo");
-        let out = ApgCommand::new(&["project", "start", "demo"])
-            .cwd(&repo.root)
-            .output();
-        assert!(
-            out.status.success(),
-            "apg project start failed: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-
-        let text = attrs(&repo);
-        assert!(
-            text.lines().any(|l| l.trim() == BINDING),
-            "apg project start must bind apg/layers/** to the merge driver: {text}"
-        );
-        assert_eq!(driver(&repo), COMMAND);
-        remove(&repo);
-    }
-
-    /// Registration is additive on the fresh target: a second `apg init` is
-    /// refused (it is fresh-only) naming `apg upgrade` and writes nothing,
-    /// while a subsequent `apg project start` appends no duplicate
-    /// `.gitattributes` binding, leaves every other line intact, and never
-    /// overwrites an existing `merge.apg-durable-node.driver` — the user's own
-    /// command survives.
-    #[test]
-    #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
-    fn merge_driver_registration_is_idempotent_and_additive() {
-        const BINDING: &str = "apg/layers/** merge=apg-durable-node";
-        const CUSTOM_COMMAND: &str = "custom-merge-command %O %A %B";
-        const ATTRIBUTE_A: &str = "*.md text eol=lf";
-        const ATTRIBUTE_B: &str = "*.png binary";
-
-        let attrs =
-            |repo: &Repo| std::fs::read_to_string(repo.root.join(".gitattributes")).unwrap();
-        let driver = |repo: &Repo| {
-            git2_repo(repo)
-                .config()
-                .unwrap()
-                .get_string("merge.apg-durable-node.driver")
-                .unwrap()
-        };
-
-        // A repo whose `.gitattributes` carries two unrelated lines and whose
-        // config already carries a *user-chosen* driver command.
-        let repo = Repo::new("merge-driver-idempotent");
-        // `apg init` is fresh-only: drop the fixture's committed config so the
-        // first init takes the fresh path it owns.
-        std::fs::remove_file(repo.apg_root().join("config.json")).unwrap();
-        std::fs::write(
-            repo.root.join(".gitattributes"),
-            format!("{ATTRIBUTE_A}\n{ATTRIBUTE_B}\n"),
-        )
-        .unwrap();
-        repo.commit_all("pre-existing .gitattributes");
-        {
-            let mut config = git2_repo(&repo).config().unwrap();
-            config
-                .set_str("merge.apg-durable-node.driver", CUSTOM_COMMAND)
-                .unwrap();
-            config
-                .set_str("merge.other-driver.driver", "keep-me")
-                .unwrap();
-        }
-
-        // An isolated HOME with the plugin dependency dir pre-created keeps
-        // each `apg init`'s suite install off the network (no `bun install`).
-        let home = std::env::temp_dir().join(format!("apg-merge-idem-home-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
-            .unwrap();
-        let init = || {
-            ApgCommand::new(&["init", "."])
-                .cwd(&repo.root)
-                .env("HOME", home.to_str().unwrap())
-                .output()
-        };
-
-        // First registration: the binding is appended exactly once, the two
-        // unrelated lines survive, and the pre-existing driver command is not
-        // overwritten.
-        let out = init();
-        assert!(
-            out.status.success(),
-            "first apg init failed: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-        let after_first = attrs(&repo);
-        assert_eq!(
-            after_first.lines().filter(|l| l.trim() == BINDING).count(),
-            1,
-            "apg init must append exactly one binding line: {after_first}"
-        );
-        for line in [ATTRIBUTE_A, ATTRIBUTE_B] {
-            assert!(
-                after_first.lines().any(|l| l.trim() == line),
-                "the unrelated .gitattributes line `{line}` must be left intact: {after_first}"
-            );
-        }
-        assert_eq!(
-            driver(&repo),
-            CUSTOM_COMMAND,
-            "an existing merge.<driver>.driver command must never be overwritten"
-        );
-
-        // A second `apg init` is refused before any write — init is fresh-only
-        // and names the version-advancing `apg upgrade`. Nothing is duplicated,
-        // reordered or overwritten.
-        let config_before = std::fs::read(repo.apg_root().join("config.json")).unwrap();
-        let out = init();
-        assert!(
-            !out.status.success(),
-            "a second apg init must refuse the existing layout: {}",
-            stdout(&out)
-        );
-        let second_err = stderr(&out);
-        assert!(
-            second_err.contains("apg upgrade"),
-            "the refusal must name `apg upgrade`: {second_err}"
-        );
-        assert_eq!(
-            attrs(&repo),
-            after_first,
-            "a refused apg init must not append a duplicate binding or touch another line"
-        );
-        assert_eq!(
-            driver(&repo),
-            CUSTOM_COMMAND,
-            "a refused apg init must not overwrite the driver command"
-        );
-        assert_eq!(
-            std::fs::read(repo.apg_root().join("config.json")).unwrap(),
-            config_before,
-            "a refused apg init must not rewrite the config"
-        );
-
-        // `apg project start` shares the same additive registration path: on a
-        // clean main checkout whose binding is already present it is a no-op —
-        // no duplicate line, no config rewrite.
-        repo.commit_all("register the merge driver");
-        scan_checkout(&repo.root).unwrap();
-        seed_start_item_ignored(&repo, "demo");
-        let out = ApgCommand::new(&["project", "start", "demo"])
-            .cwd(&repo.root)
-            .output();
-        assert!(
-            out.status.success(),
-            "apg project start failed: {}{}",
-            stdout(&out),
-            stderr(&out)
-        );
-        assert_eq!(
-            attrs(&repo),
-            after_first,
-            "apg project start must not append a duplicate binding"
-        );
-        assert_eq!(driver(&repo), CUSTOM_COMMAND);
-
-        remove(&repo);
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// `apg project start` commits the `.gitattributes` self-heal: when the

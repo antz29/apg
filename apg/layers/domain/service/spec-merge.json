@@ -19,6 +19,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.merge-driver-serialises-canonically",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spec-merge-three-way-is-pure-decision-table",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.three-way-merge",
+      "properties": {}
     }
   ],
   "in": [

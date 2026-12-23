@@ -18,6 +18,11 @@
       "kind": "contains",
       "source": "domain.group.plan-verification",
       "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.plan-verification",
+      "properties": {}
     }
   ]
 }

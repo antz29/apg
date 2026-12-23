@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "plan-phase",
+  "body": "One numbered phase of a project plan: its metadata record in the plan store, carrying its title, deliverable, Gates prerequisite and review state.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.phase-gates",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.plan-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    }
+  ]
+}

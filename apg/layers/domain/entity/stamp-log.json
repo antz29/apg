@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "stamp-log",
+  "body": "The ordered change-set event log an audit consumer folds: each appended event carries a strictly increasing sequence number, an event kind, the sha it concerns and its payload.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.ordered-event-stream",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.change-set-audit-trail",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.audit-state-fold",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.stamp-log-recording",
+      "properties": {}
+    }
+  ]
+}

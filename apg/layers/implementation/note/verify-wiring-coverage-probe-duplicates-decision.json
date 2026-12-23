@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "verify-wiring-coverage-probe-duplicates-decision",
+  "body": "The plan_verify_at_with_durable wiring calls the pure coverage_check probe before verify_decision only to decide whether code_universes (I/O) is fetched, recomputing the coverage decision inside verify_decision. Limit: the coverage decision is evaluated twice. Upgrade by folding the probe into a decision-shaped return (e.g. a coverage report) when one is introduced.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.verify.plan_verify_at_with_durable",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

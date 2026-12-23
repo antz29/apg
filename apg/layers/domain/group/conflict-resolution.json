@@ -21,6 +21,11 @@
       "kind": "contains",
       "target": "domain.service.merge-driver-registration",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.three-way-merge",
+      "properties": {}
     }
   ],
   "in": []

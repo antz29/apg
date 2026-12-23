@@ -23,6 +23,16 @@
       "kind": "contains",
       "source": "domain.group.change-set-audit-trail",
       "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.stamp-log-recording",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.audit-state-fold",
+      "properties": {}
     }
   ]
 }

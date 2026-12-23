@@ -73,6 +73,23 @@ use crate::schema::Record;
 #[cfg(test)]
 use std::collections::BTreeSet;
 
+/// Maps a `apg plan task status` state token onto the accepted transition
+/// target. `planned` is refused as an unreachable target — no core moves a task
+/// back to `planned` — and any other unknown token names the accepted states.
+pub fn task_status_leaf(token: &str) -> anyhow::Result<&'static str> {
+    match token {
+        "started" => Ok("started"),
+        "done" => Ok("done"),
+        "cancelled" => Ok("cancelled"),
+        "planned" => anyhow::bail!(
+            "`planned` is not a reachable task-status target — no plan transition moves a task back to `planned`; the accepted target states are `started`, `done` and `cancelled`"
+        ),
+        other => anyhow::bail!(
+            "unknown task status `{other}` — the accepted states are planned|started|done|cancelled"
+        ),
+    }
+}
+
 pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         anyhow::bail!(
@@ -122,21 +139,13 @@ pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
                     None => flags.has("durable"),
                 };
                 let apg_root = project_apg_root(&apg_root, project)?;
-                return match state.as_str() {
+                return match task_status_leaf(state)? {
                     "started" => plan_start_at_with_durable(&apg_root, project, task_fqn, durable),
                     "done" => plan_done_at_with_durable(&apg_root, project, task_fqn, durable),
                     "cancelled" => {
                         plan_cancel_at_with_durable(&apg_root, project, task_fqn, durable)
                     }
-                    // No core moves a task back to `planned`, so the accepted
-                    // token is refused as an unreachable target state rather
-                    // than treated as a re-open transition.
-                    "planned" => anyhow::bail!(
-                        "`planned` is not a reachable task-status target — no plan transition moves a task back to `planned`; the accepted target states are `started`, `done` and `cancelled`"
-                    ),
-                    other => anyhow::bail!(
-                        "unknown task status `{other}` — the accepted states are planned|started|done|cancelled"
-                    ),
+                    other => unreachable!("task_status_leaf returned `{other}`"),
                 };
             }
             // The authoring cores parse `<project> <phase|task|planned> …`; the

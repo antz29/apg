@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "verify-feedback-terminal-int-model-omits-target-sha",
+  "body": "The int table verify_decision_resolved_plan_task_feedback_stays_terminal_after_touched_file_commit models the touched-file commit through the scanned universe and the task's FileModify record, because VerifyInputs and verify_decision carry no target sha and judge folded status alone. Limit: the resolved-sha comparison is not pinned in the int tier, and no real-I/O e2e sha-fold pin remains for this scenario — the e2e arm resolved_plan_task_feedback_stays_terminal_after_a_touched_file_commit was demoted with the pure-covered plan_cmd_e2e arms (the plan-family feedback target sha fold is pinned by the stamp unit matrices). Upgrade by adding a target-sha field to VerifyInputs and asserting it in the int table.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.tests.int.verify_decision_resolved_plan_task_feedback_stays_terminal_after_touched_file_commit",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

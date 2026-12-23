@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-content-source-is-injectable",
+  "body": "Stamp identity, relevant-set and content-sha computation run over an injectable `ContentSource` carrying tracked paths, head entry, working-tree bytes and node-entry parse, with git and in-memory implementations and no git or database read.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

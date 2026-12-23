@@ -290,12 +290,15 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
     refuse_latched_feedback_target(apg_root, &project, target)?;
 
     // File the item against the reviewed target's current content identity: the
-    // sha its relevant set folds, resolved through the one shared feedback
+    // sha its relevant set folds, resolved through the one pure feedback
     // resolver (the same fold a stamp names). A durable layer node is its own
     // node file, so it needs no graph map; scanned code and a plan target's
     // touched-file resolution read the branch FQN→path map over the handle-free
     // live session request (`relevant_set::branch_code_paths_at`, no
-    // `ArtifactDb::open_read_only` for that map).
+    // `ArtifactDb::open_read_only` for that map). The graph facts the pure
+    // resolver needs — the target's classification, its located Agent path,
+    // the repo-relative plan-store file list and the plan store's bytes — are
+    // gathered here at the call site.
     let sha = {
         let repo = git2::Repository::discover(apg_root).map_err(|e| {
             anyhow::anyhow!(
@@ -318,7 +321,50 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
         } else {
             relevant_set::branch_code_paths_at(apg_root)?
         };
-        relevant_set::feedback_target_sha(target, apg_root, &project, &content, &code_paths)?
+        let plan_files: Vec<String> = {
+            let workdir = repo.workdir().ok_or_else(|| {
+                anyhow::anyhow!("feedback: repository for target `{target}` has no working tree")
+            })?;
+            specs::plan_files(apg_root)
+                .iter()
+                .map(|path| crate::cache::rel_path_of(workdir, path.to_string_lossy().as_ref()))
+                .collect()
+        };
+        let target_classification = relevant_set::feedback_target_classification(apg_root, target);
+        let agent_path = if target.starts_with("agent.") && !code_paths.contains_key(target) {
+            let mut found = None;
+            for row in relevant_set::session_query_rows(
+                apg_root,
+                &format!(
+                    "MATCH (n:Agent {{fqn: {}}}) RETURN n.path AS path",
+                    crate::artifacts::db::lit(target)
+                ),
+            )? {
+                let path = relevant_set::session_cell(&row, "path");
+                if !path.is_empty() {
+                    found = Some(path);
+                }
+            }
+            found
+        } else {
+            None
+        };
+        let plan_store = if target.starts_with(&format!("{project}/plan")) {
+            WorktreeContent::plan_store_bytes(apg_root, &project)
+        } else {
+            None
+        };
+        relevant_set::feedback_target_sha(
+            target,
+            apg_root,
+            &project,
+            &content,
+            &code_paths,
+            target_classification,
+            agent_path.as_deref(),
+            &plan_files,
+            plan_store.as_deref(),
+        )?
     };
 
     let fqn = format!(
@@ -640,11 +686,13 @@ pub fn set_feedback_at_with_durable(
     }
 
     // The event names the target's *current* content identity, resolved through
-    // the same shared fold `review add` files against. A durable layer node is
+    // the same pure fold `review add` files against. A durable layer node is
     // its own node file; scanned code and a plan target's touched-file set read
     // the branch FQN→path map over the handle-free live session request
     // (`relevant_set::branch_code_paths_at`, no `ArtifactDb::open_read_only` for
-    // that map).
+    // that map). The graph facts the pure resolver needs — the target's
+    // classification, its located Agent path, the repo-relative plan-store file
+    // list and the plan store's bytes — are gathered here at the call site.
     let sha = {
         let repo = git2::Repository::discover(apg_root).map_err(|e| {
             anyhow::anyhow!(
@@ -667,7 +715,50 @@ pub fn set_feedback_at_with_durable(
         } else {
             relevant_set::branch_code_paths_at(apg_root)?
         };
-        relevant_set::feedback_target_sha(&target, apg_root, project, &content, &code_paths)?
+        let plan_files: Vec<String> = {
+            let workdir = repo.workdir().ok_or_else(|| {
+                anyhow::anyhow!("feedback: repository for target `{target}` has no working tree")
+            })?;
+            specs::plan_files(apg_root)
+                .iter()
+                .map(|path| crate::cache::rel_path_of(workdir, path.to_string_lossy().as_ref()))
+                .collect()
+        };
+        let target_classification = relevant_set::feedback_target_classification(apg_root, &target);
+        let agent_path = if target.starts_with("agent.") && !code_paths.contains_key(&target) {
+            let mut found = None;
+            for row in relevant_set::session_query_rows(
+                apg_root,
+                &format!(
+                    "MATCH (n:Agent {{fqn: {}}}) RETURN n.path AS path",
+                    crate::artifacts::db::lit(&target)
+                ),
+            )? {
+                let path = relevant_set::session_cell(&row, "path");
+                if !path.is_empty() {
+                    found = Some(path);
+                }
+            }
+            found
+        } else {
+            None
+        };
+        let plan_store = if target.starts_with(&format!("{project}/plan")) {
+            WorktreeContent::plan_store_bytes(apg_root, project)
+        } else {
+            None
+        };
+        relevant_set::feedback_target_sha(
+            &target,
+            apg_root,
+            project,
+            &content,
+            &code_paths,
+            target_classification,
+            agent_path.as_deref(),
+            &plan_files,
+            plan_store.as_deref(),
+        )?
     };
 
     // Whether this resolve must latch its plan's phase is read BEFORE anything

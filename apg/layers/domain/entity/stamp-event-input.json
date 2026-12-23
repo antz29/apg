@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "stamp-event-input",
+  "body": "The injected event input a stamp-gate consumer accepts in place of the stamp store: a `StampLog` or `StampEvent` sequence over which gate-arm matrices run in memory.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.gate-event-sequence",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.plan-verification",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.stamp-gate",
+      "properties": {}
+    }
+  ]
+}

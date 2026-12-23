@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "planned-update-core-survives-unreachable",
-  "body": "`plan_update_planned_at` is kept although the grouped surface no longer reaches it: `cmd_plan` refuses `planned update` by name and the `plan_update` arm that called this core was deleted, so a planned node is revised by `apg plan planned rm` then `apg plan planned add`. The function therefore runs only from the unit fixtures that still call it directly and from any future caller of `plan_update`'s planned kind. It is not dead code to the compiler because it stays reachable through `authoring`'s public surface. Upgrade by deleting the core together with its fixtures in the planned unit that removes the planned-update path from the authoring module, or by restoring a sanctioned update form if re-declaration proves too coarse.",
+  "body": "`plan_update_planned_at` is kept although the grouped surface no longer reaches it: `cmd_plan` refuses `planned update` by name and the `plan_update` arm that called this core was deleted, so a planned node is revised by `apg plan planned rm` then `apg plan planned add`. The function runs from no in-tree caller — neither `plan_update` nor the unit tables reach it, which call `plan_update_planned_decision` directly — and is not dead code to the compiler because it stays reachable through `authoring`'s public surface. Upgrade by deleting the core together with the decision seam in the planned unit that removes the planned-update path from the authoring module, or by restoring a sanctioned update form if re-declaration proves too coarse.",
   "properties": {},
   "out": [
     {

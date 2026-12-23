@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "content-source-trait-bounds-and-provided-node-entry",
+  "body": "ContentSource is a plain trait with no Clone or Debug bound; node_entry is a provided default that parses working_tree_bytes and status_paths is a provided default that delegates to tracked_paths, so an implementation supplies only tracked_paths, head_entry and working_tree_bytes (a source whose status-side path set differs overrides status_paths); the plan-store read stays inherent on WorktreeContent. Limit: no trait bounds and provided defaults for node-entry parsing and the status-side path set. Upgrade: add Clone or Debug bounds when a generic consumer needs them; make node_entry required when an implementation must override the parse; hold &dyn ContentSource across an owned boundary when stamp_sha needs it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.identity.ContentSource",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

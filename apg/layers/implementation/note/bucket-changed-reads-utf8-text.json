@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "bucket-changed-reads-utf8-text",
+  "body": "bucket_changed reads the whole file as a String via StoreIo::read (UTF-8 text comparison); if a bucket ever held non-UTF-8 bytes, FsStoreIo::read would error instead of reporting changed — upgrade to a byte-level StoreIo read if non-UTF-8 store files become possible.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.store.bucket_changed",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "head-entry",
+  "body": "The head entry a stamp content source supplies for one tracked path, read from git or an in-memory map.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.content-source",
+      "properties": {}
+    }
+  ]
+}

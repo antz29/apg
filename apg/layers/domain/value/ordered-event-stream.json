@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "ordered-event-stream",
+  "body": "The ordered events a change-set log presents to a consumer, carried in strictly increasing sequence order.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.stamp-log",
+      "properties": {}
+    }
+  ]
+}

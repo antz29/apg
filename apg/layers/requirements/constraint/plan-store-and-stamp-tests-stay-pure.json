@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "plan-store-and-stamp-tests-stay-pure",
+  "body": "The plan-store, plan-verify, stamp-content, stamp-gate and spec-merge decision tables run as pure unit or int tests over their injectable seams, and the end-to-end tier holds only their real-I/O integration arms.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

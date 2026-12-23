@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "spec-merge-three-way-is-pure-decision-table",
+  "body": "Spec-merge three-way decisions over backlog-item fields, body lines and edges run as pure decision tables over disjoint, same-field and edge inputs, with the resolve and merge end-to-end arms keeping only their real file and git I/O.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-merge",
+      "properties": {}
+    }
+  ]
+}

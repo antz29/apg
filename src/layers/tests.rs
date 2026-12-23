@@ -2922,102 +2922,203 @@ mod unit {
         );
     }
 
-    /// A two-endpoint `apg edge` write authors both endpoint layers: the
-    /// `realises` edge writes the solution component (out half) beside the
-    /// domain service (in half), so the authored-layer set `{Domain, Solution}`
-    /// maps through the shared table to the solution layer's `review:domain`
-    /// **and** the domain layer's `review:requirements` — neither endpoint's
-    /// layer is dropped, and the global answer moves neither.
+    /// A one-sided edge add wins from either side, an identical add from both
+    /// sides yields one copy, and an edge removed by one side (or both) is gone.
     #[test]
-    fn edge_write_unions_both_endpoint_layers() {
-        let authored_layers = BTreeSet::from([Layer::Domain, Layer::Solution]);
-        for global_touched in [false, true] {
+    fn one_sided_edge_adds_and_removes_are_taken_from_either_side() {
+        let base = node("solution", "component", "order-handler");
+
+        let mut added = base.clone();
+        added.out.push(out_edge("realises", "domain.service.ours"));
+        added
+            .in_edges
+            .push(in_edge("is-role", "solution.role.ours"));
+
+        for (label, outcome) in [
+            ("ours", merge(&base, &added, &base)),
+            ("theirs", merge(&base, &base, &added)),
+        ] {
+            let MergeOutcome::Merged(merged) = outcome else {
+                panic!("a one-sided edge add ({label}) must merge");
+            };
             assert_eq!(
-                super::write::required_predecessors(&authored_layers, global_touched),
-                vec![StampName::Requirements, StampName::Domain],
-                "the domain and solution endpoint layers union; global_touched={global_touched}"
+                merged.out,
+                vec![out_edge("realises", "domain.service.ours")]
+            );
+            assert_eq!(
+                merged.in_edges,
+                vec![in_edge("is-role", "solution.role.ours")]
+            );
+        }
+
+        let MergeOutcome::Merged(merged) = merge(&base, &added, &added) else {
+            panic!("identical edge adds must agree");
+        };
+        assert_eq!(
+            merged.out,
+            vec![out_edge("realises", "domain.service.ours")]
+        );
+        assert_eq!(
+            merged.in_edges,
+            vec![in_edge("is-role", "solution.role.ours")]
+        );
+
+        let mut with_edges = base.clone();
+        with_edges
+            .out
+            .push(out_edge("realises", "domain.service.base"));
+        with_edges.out.push(out_edge("uses", "domain.entity.order"));
+        with_edges
+            .in_edges
+            .push(in_edge("is-role", "solution.role.base"));
+
+        let mut removed = with_edges.clone();
+        removed.out.retain(|e| e.target != "domain.service.base");
+        removed
+            .in_edges
+            .retain(|e| e.source != "solution.role.base");
+
+        for (label, outcome) in [
+            ("ours", merge(&with_edges, &removed, &with_edges)),
+            ("theirs", merge(&with_edges, &with_edges, &removed)),
+        ] {
+            let MergeOutcome::Merged(merged) = outcome else {
+                panic!("a one-sided edge removal ({label}) must merge");
+            };
+            assert_eq!(merged.out, vec![out_edge("uses", "domain.entity.order")]);
+            assert!(merged.in_edges.is_empty());
+        }
+
+        let MergeOutcome::Merged(merged) = merge(&with_edges, &removed, &removed) else {
+            panic!("identical edge removals must agree");
+        };
+        assert_eq!(merged.out, vec![out_edge("uses", "domain.entity.order")]);
+        assert!(merged.in_edges.is_empty());
+    }
+
+    /// Removing an edge on one side while the other side changes its properties
+    /// is a conflict named by the edge's kind and endpoint, out and in alike.
+    #[test]
+    fn removal_against_a_property_change_conflicts_naming_the_edge() {
+        let base = node("solution", "container", "api-container");
+
+        let make_out = |flavor: Option<&str>| {
+            let mut edge = out_edge("calls", "domain.service.a");
+            if let Some(flavor) = flavor {
+                edge.properties
+                    .insert("flavor".to_string(), flavor.to_string());
+            }
+            edge
+        };
+        let make_in = |flavor: Option<&str>| {
+            let mut edge = in_edge("is-role", "solution.role.ops");
+            if let Some(flavor) = flavor {
+                edge.properties
+                    .insert("flavor".to_string(), flavor.to_string());
+            }
+            edge
+        };
+
+        let mut base_out = base.clone();
+        base_out.out.push(make_out(Some("base")));
+        let mut changed_out = base.clone();
+        changed_out.out.push(make_out(Some("changed")));
+        for (label, outcome) in [
+            ("ours removes", merge(&base_out, &base, &changed_out)),
+            ("theirs removes", merge(&base_out, &changed_out, &base)),
+        ] {
+            assert_eq!(
+                outcome,
+                MergeOutcome::Conflict(vec!["out.calls->domain.service.a".to_string()]),
+                "{label}"
+            );
+        }
+
+        let mut base_in = base.clone();
+        base_in.in_edges.push(make_in(Some("base")));
+        let mut changed_in = base.clone();
+        changed_in.in_edges.push(make_in(Some("changed")));
+        for (label, outcome) in [
+            ("ours removes", merge(&base_in, &base, &changed_in)),
+            ("theirs removes", merge(&base_in, &changed_in, &base)),
+        ] {
+            assert_eq!(
+                outcome,
+                MergeOutcome::Conflict(vec!["in.is-role<-solution.role.ops".to_string()]),
+                "{label}"
             );
         }
     }
 
-    /// A global-layer write requires no predecessor and an
-    /// implementation-layer write contributes nothing: both map to the empty
-    /// slice, so neither adds a name of its own — beside the solution layer
-    /// the map carries only that layer's name.
+    /// The add/add merge over an empty same-identity base unions the disjoint
+    /// fields each side added and reports a shared key added differently as a
+    /// conflict rather than choosing one side.
     #[test]
-    fn global_requires_no_predecessor_and_implementation_contributes_nothing() {
-        let exempt = BTreeSet::from([Layer::Global, Layer::Implementation]);
-        for global_touched in [false, true] {
-            assert_eq!(
-                super::write::required_predecessors(&exempt, global_touched),
-                Vec::<StampName>::new(),
-                "global and implementation demand nothing; global_touched={global_touched}"
-            );
-        }
-        let beside_solution =
-            BTreeSet::from([Layer::Global, Layer::Implementation, Layer::Solution]);
-        assert_eq!(
-            super::write::required_predecessors(&beside_solution, true),
-            vec![StampName::Domain],
-            "the two exempt layers add nothing beside the solution layer's own name"
-        );
-    }
+    fn an_empty_base_add_add_merge_unions_disjoint_fields_and_conflicts_on_a_shared_key() {
+        let base = node("domain", "service", "place-order");
+        assert!(base.body.is_empty());
+        assert!(base.properties.is_empty());
+        assert!(base.out.is_empty());
+        assert!(base.in_edges.is_empty());
 
-    /// The `requirements` authored layer demands `review:global` only when the
-    /// delta touches the global layer, and yields nothing at all when it does
-    /// not.
-    #[test]
-    fn requirements_demands_global_review_only_when_the_delta_touches_it() {
-        let authored_layers = BTreeSet::from([Layer::Requirements]);
-        assert_eq!(
-            super::write::required_predecessors(&authored_layers, true),
-            vec![StampName::Global]
-        );
-        assert_eq!(
-            super::write::required_predecessors(&authored_layers, false),
-            Vec::<StampName>::new(),
-            "a requirements write whose delta leaves the global layer untouched demands nothing"
-        );
-    }
+        let mut ours = base.clone();
+        ours.body = "the ours prose".to_string();
+        ours.properties.insert("ours".to_string(), "1".to_string());
+        ours.out
+            .push(out_edge("driven-by", "requirements.requirement.ours"));
 
-    /// The authored-layer set of a `requirements` layer beside a `solution`
-    /// layer unions both layers' predecessor names: when the delta touches the
-    /// global layer the requirements layer contributes `review:global` beside
-    /// the solution layer's `review:domain`; when the global layer is untouched
-    /// the requirements layer contributes nothing and only `review:domain`
-    /// remains.
-    #[test]
-    fn deleted_paths_layer_unions_with_written_layers() {
-        let authored_layers = BTreeSet::from([Layer::Requirements, Layer::Solution]);
-        assert_eq!(
-            super::write::required_predecessors(&authored_layers, true),
-            vec![StampName::Global, StampName::Domain],
-            "the requirements layer's name precedes the solution layer's (catalog order)"
-        );
-        assert_eq!(
-            super::write::required_predecessors(&authored_layers, false),
-            vec![StampName::Domain],
-            "the requirements layer demands nothing when the global layer is untouched"
-        );
-    }
+        let mut theirs = base.clone();
+        theirs
+            .properties
+            .insert("theirs".to_string(), "2".to_string());
+        theirs
+            .out
+            .push(out_edge("driven-by", "requirements.requirement.theirs"));
 
-    /// The authored-layer set holds one entry per layer: a solution-layer set
-    /// maps to that layer's single `review:domain`, and a requirements-layer
-    /// set contributes its `review:global` once when the delta touches the
-    /// global layer.
-    #[test]
-    fn overlapping_layers_deduplicate_to_one_entry_per_name() {
-        let solution = BTreeSet::from([Layer::Solution]);
+        let MergeOutcome::Merged(merged) = merge(&base, &ours, &theirs) else {
+            panic!("disjoint add/add fields must merge over an empty base");
+        };
+        assert_eq!(merged.body, "the ours prose");
         assert_eq!(
-            super::write::required_predecessors(&solution, false),
-            vec![StampName::Domain],
-            "one solution layer yields one review:domain"
+            merged.properties,
+            BTreeMap::from([
+                ("ours".to_string(), "1".to_string()),
+                ("theirs".to_string(), "2".to_string()),
+            ])
         );
-        let requirements = BTreeSet::from([Layer::Requirements]);
         assert_eq!(
-            super::write::required_predecessors(&requirements, true),
-            vec![StampName::Global],
-            "the same layer is named once"
+            merged.out,
+            vec![
+                out_edge("driven-by", "requirements.requirement.ours"),
+                out_edge("driven-by", "requirements.requirement.theirs"),
+            ]
+        );
+        assert_eq!(merged.layer, "domain");
+        assert_eq!(merged.node_type, "service");
+        assert_eq!(merged.name, "place-order");
+
+        // Both sides adding the identical body text agrees.
+        let mut same_body = theirs.clone();
+        same_body.body = "the ours prose".to_string();
+        let MergeOutcome::Merged(merged) = merge(&base, &ours, &same_body) else {
+            panic!("an identical body add over an empty base must agree");
+        };
+        assert_eq!(merged.body, "the ours prose");
+
+        // Both sides adding the same property key differently conflicts.
+        let mut clash = theirs.clone();
+        clash.properties.insert("ours".to_string(), "9".to_string());
+        assert_eq!(
+            merge(&base, &ours, &clash),
+            MergeOutcome::Conflict(vec!["properties.ours".to_string()])
+        );
+
+        // Both sides adding different body text over the empty base conflicts.
+        let mut prose = theirs.clone();
+        prose.body = "the theirs prose".to_string();
+        assert_eq!(
+            merge(&base, &ours, &prose),
+            MergeOutcome::Conflict(vec!["body".to_string()])
         );
     }
 }
@@ -3218,5 +3319,173 @@ mod int {
         .unwrap_err()
         .to_string();
         assert!(msg.contains("apg.layers.gone-details"), "{msg}");
+    }
+
+    /// Predecessor-gate decision table over the write path's pure map
+    /// `required_predecessors`: the required stamp names derive from the
+    /// authored layer set and `global_touched` alone. An edge-cleanup rewrite
+    /// of a later-tier file (a retirement that only strips incident edge halves
+    /// from a referencing file) contributes no authored layer, so a
+    /// requirements-only retirement demands neither the later tier's
+    /// `review:requirements`/`review:domain` nor its own — only `review:global`
+    /// when the delta touches the global layer. Names are deduplicated in
+    /// catalog order.
+    #[test]
+    fn required_predecessors_table_authored_layers_alone_drive_the_gate() {
+        const ALL: [Layer; 6] = Layer::ALL;
+
+        type Case = (&'static str, &'static [Layer], bool, &'static [StampName]);
+        let cases: Vec<Case> = vec![
+            ("no authored layer demands nothing", &[], false, &[]),
+            (
+                "no authored layer demands nothing when global is touched",
+                &[],
+                true,
+                &[],
+            ),
+            (
+                "requirements alone is exempt while global is untouched",
+                &[Layer::Requirements],
+                false,
+                &[],
+            ),
+            (
+                "requirements alone demands review:global when the delta touches it",
+                &[Layer::Requirements],
+                true,
+                &[StampName::Global],
+            ),
+            (
+                "domain alone demands review:requirements whatever the global flag",
+                &[Layer::Domain],
+                false,
+                &[StampName::Requirements],
+            ),
+            (
+                "domain alone demands review:requirements when global is touched",
+                &[Layer::Domain],
+                true,
+                &[StampName::Requirements],
+            ),
+            (
+                "solution alone demands review:domain",
+                &[Layer::Solution],
+                false,
+                &[StampName::Domain],
+            ),
+            (
+                "solution alone demands review:domain when global is touched",
+                &[Layer::Solution],
+                true,
+                &[StampName::Domain],
+            ),
+            (
+                "plans alone demands review:solution",
+                &[Layer::Plans],
+                false,
+                &[StampName::Solution],
+            ),
+            (
+                "plans alone adds review:global when the delta touches it",
+                &[Layer::Plans],
+                true,
+                &[StampName::Global, StampName::Solution],
+            ),
+            (
+                "implementation alone demands nothing",
+                &[Layer::Implementation],
+                false,
+                &[],
+            ),
+            (
+                "implementation alone demands nothing when global is touched",
+                &[Layer::Implementation],
+                true,
+                &[],
+            ),
+            ("global alone demands nothing", &[Layer::Global], false, &[]),
+            (
+                "global alone demands nothing when global is touched",
+                &[Layer::Global],
+                true,
+                &[],
+            ),
+            (
+                "a two-endpoint edge write unions both endpoint layers in catalog order",
+                &[Layer::Domain, Layer::Solution],
+                false,
+                &[StampName::Requirements, StampName::Domain],
+            ),
+            (
+                "a two-endpoint edge write ignores the global flag",
+                &[Layer::Domain, Layer::Solution],
+                true,
+                &[StampName::Requirements, StampName::Domain],
+            ),
+            (
+                "requirements beside solution demands review:domain when global is untouched",
+                &[Layer::Requirements, Layer::Solution],
+                false,
+                &[StampName::Domain],
+            ),
+            (
+                "requirements beside solution adds review:global when the delta touches it",
+                &[Layer::Requirements, Layer::Solution],
+                true,
+                &[StampName::Global, StampName::Domain],
+            ),
+            (
+                "exempt layers beside solution add nothing",
+                &[Layer::Global, Layer::Implementation, Layer::Solution],
+                true,
+                &[StampName::Domain],
+            ),
+            (
+                "all six layers deduplicate shared names in catalog order",
+                &ALL,
+                false,
+                &[
+                    StampName::Requirements,
+                    StampName::Domain,
+                    StampName::Solution,
+                ],
+            ),
+            (
+                "all six layers deduplicate review:global once when global is touched",
+                &ALL,
+                true,
+                &[
+                    StampName::Global,
+                    StampName::Requirements,
+                    StampName::Domain,
+                    StampName::Solution,
+                ],
+            ),
+        ];
+        for (case, layers, global_touched, expected) in cases {
+            let authored: BTreeSet<Layer> = layers.iter().copied().collect();
+            let names = super::write::required_predecessors(&authored, global_touched);
+            assert_eq!(names, expected, "{case} (global_touched={global_touched})");
+            let mut deduped = names.clone();
+            deduped.dedup();
+            assert_eq!(deduped, names, "{case}: names must be deduplicated");
+        }
+
+        // The edge-cleanup later-tier rewrite adds no requirement: the
+        // requirements-only retirement's authored set maps to no later-tier
+        // stamp name at all.
+        for global_touched in [false, true] {
+            let names = super::write::required_predecessors(
+                &BTreeSet::from([Layer::Requirements]),
+                global_touched,
+            );
+            assert!(
+                !names
+                    .iter()
+                    .any(|n| matches!(n, StampName::Requirements | StampName::Domain)),
+                "a requirements-only retirement whose cleanup rewrites a later-tier file \
+                 must add no later-tier requirement (global_touched={global_touched}): {names:?}"
+            );
+        }
     }
 }

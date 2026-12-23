@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "three-way-merge",
+  "body": "The three-way decision a spec merge makes over base, ours and theirs node files: disjoint additions, body lines and edges fold into one canonical node file, and a same-field clash reports a conflict.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.merge-outcome",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.conflict-resolution",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.spec-merge",
+      "properties": {}
+    }
+  ]
+}

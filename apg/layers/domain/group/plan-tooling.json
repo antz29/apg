@@ -31,6 +31,26 @@
       "kind": "contains",
       "target": "domain.entity.plan-store",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.stamp-source",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.store-io",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.plan-phase",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.plan-progress",
+      "properties": {}
     }
   ],
   "in": []

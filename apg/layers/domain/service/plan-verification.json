@@ -129,6 +129,36 @@
       "kind": "driven-by",
       "target": "requirements.requirement.read-only-verdicts-read-through-the-session",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-verify-decision-table-covers-gate-arms",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-verify-decision-is-pure-over-inputs",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.verify-inputs",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.plan-review-verdict",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.plan-coverage",
+      "properties": {}
     }
   ],
   "in": [

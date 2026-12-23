@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-content-folds-are-pure-matrices",
+  "body": "Stamp name parsing, required-stamp-name arms, content-sha folding and tracked-path merging run as pure unit decision tables over in-memory inputs.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

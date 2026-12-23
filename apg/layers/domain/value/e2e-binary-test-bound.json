@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "e2e-binary-test-bound",
+  "body": "The per-binary end-to-end test ceiling: `plan_cmd_e2e` 40, `stamp_cmd_e2e` 10, `stamp_sha_e2e` 6 and `spec_merge_e2e` 12 tests.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.test-tier",
+      "properties": {}
+    }
+  ]
+}

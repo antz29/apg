@@ -1,0 +1,43 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "content-source",
+  "body": "The injectable source of stamp content: tracked paths, the head entry, working-tree bytes and the node-entry parse, with git and in-memory implementations and no git or database read.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.head-entry",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.tracked-paths",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.node-entry-parse",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.working-tree-bytes",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.change-set-audit-trail",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

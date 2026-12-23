@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "store-io-default-exists-and-remove-limits",
+  "body": "StoreIo::exists defaults to read().is_some() (a full read); override it with metadata existence in FsStoreIo when a hot path checks existence of large bucket files. StoreIo::remove covers both a file and an empty directory so the store's final remove_dir routes through the seam; split into remove_file/remove_dir if a caller ever needs file-only semantics.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.store.StoreIo",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

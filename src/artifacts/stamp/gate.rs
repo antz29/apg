@@ -28,9 +28,9 @@ use crate::schema::Record;
 use crate::specs;
 
 use super::event::StampEvent;
-use super::identity::WorktreeContent;
+use super::identity::{ContentSource, MemoryContentSource, WorktreeContent};
 use super::relevant_set::{self, StampName};
-use super::store::StampStore;
+use super::store::{StampLog, StampStore};
 
 /// The aggregate set of stamp names the plan's phase state and the branch's
 /// spec delta require, as rendered `<kind>:<scope>` name → typed [`StampName`].
@@ -341,7 +341,9 @@ pub fn gate_refusal(
 
 /// The session-backed implementation of [`gate_refusal`] — names every required
 /// stamp name whose effective stamp is missing or stale, reading the branch's
-/// FQN → path map over the live session rather than an [`ArtifactDb`].
+/// FQN → path map over the live session rather than an [`ArtifactDb`]. It
+/// gathers the branch delta, log, content source and code-path map, then
+/// decides through [`gate_refusal_with_log`].
 ///
 /// Read-only: this issues no stamp, resolves no Feedback, appends no event and
 /// takes no write lock, and it writes neither the log nor the plan store.
@@ -350,7 +352,8 @@ pub fn gate_refusal_at(
     project: &str,
     records: &[Record],
 ) -> anyhow::Result<GateRefusal> {
-    let required = required_stamp_names(records, global_delta_touched(apg_root)?);
+    let global_touched = global_delta_touched(apg_root)?;
+    let required = required_stamp_names(records, global_touched);
 
     let Some(store) = StampStore::open(apg_root)? else {
         return Ok(GateRefusal {
@@ -358,7 +361,7 @@ pub fn gate_refusal_at(
             stale: Vec::new(),
         });
     };
-    let events: Vec<(u64, StampEvent)> = store.events()?;
+    let log = StampLog::from_events(store.events()?);
 
     let repo = git2::Repository::discover(apg_root).with_context(|| {
         format!(
@@ -387,6 +390,41 @@ pub fn gate_refusal_at(
         BTreeMap::new()
     };
 
+    gate_refusal_with_log(
+        apg_root,
+        project,
+        records,
+        global_touched,
+        &log,
+        &content,
+        &code_paths,
+    )
+}
+
+/// The pure decision core of [`gate_refusal_at`]: names every required stamp
+/// name whose effective stamp in `log` is missing or stale, recomputing each
+/// present name's content sha over the injected `content` and `code_paths`
+/// alone.
+///
+/// `records` and `global_touched` feed [`required_stamp_names`], `log` is the
+/// folded event sequence [`effective_stamp`] matches against, `content` is the
+/// [`ContentSource`] [`relevant_set::stamp_sha`] folds over and `code_paths` is
+/// the branch graph's FQN → path map a plan name's touched files resolve
+/// through. No repository, status capture, redb log or session is opened here:
+/// the caller gathers those and hands them in.
+///
+/// An empty log leaves every required name missing, so nothing is hashed.
+pub fn gate_refusal_with_log(
+    apg_root: &Path,
+    project: &str,
+    records: &[Record],
+    global_touched: bool,
+    log: &StampLog,
+    content: &impl ContentSource,
+    code_paths: &BTreeMap<String, Vec<String>>,
+) -> anyhow::Result<GateRefusal> {
+    let required = required_stamp_names(records, global_touched);
+    let events = log.events();
     let mut refusal = GateRefusal {
         missing: Vec::new(),
         stale: Vec::new(),
@@ -395,11 +433,11 @@ pub fn gate_refusal_at(
         let (_, kind) = relevant_set::parse_name(rendered).with_context(|| {
             format!("stamp: required name `{rendered}` is not a parsed stamp name")
         })?;
-        match effective_stamp(&events, (*name, kind)) {
+        match effective_stamp(events, (*name, kind)) {
             None => refusal.missing.push(rendered.clone()),
             Some(sha) => {
                 let expected =
-                    relevant_set::stamp_sha(*name, apg_root, project, &content, &code_paths)?;
+                    relevant_set::stamp_sha(*name, apg_root, project, content, code_paths)?;
                 if sha != expected {
                     refusal.stale.push(rendered.clone());
                 }
@@ -414,28 +452,20 @@ pub fn gate_refusal_at(
 /// gate's read.
 ///
 /// `required` is exactly the typed slice [`predecessor_requirements`] returns,
-/// plus the plan-state names a phase boundary passes straight through. Each
-/// entry is rendered for the refusal text as the inverse of
-/// [`relevant_set::parse_name`] spells it — `review:requirements`,
-/// `review:domain`, `review:solution`, `review:global`, `review:plan-skeleton`,
-/// `review:plan-holistic`, and `review:plan-phase-<n>`,
-/// `review:phase-pre-start-<n>`, `review:implementation-phase-<n>` — and matched
-/// through [`effective_stamp`] with kind `"review"`. An empty slice requires
-/// nothing and reads nothing.
-///
-/// The log is opened read-only through [`StampStore::open`], so an absent log
-/// (or one holding no event) means every required name is
-/// [`missing`](GateRefusal::missing) and nothing is hashed. Otherwise each name
-/// a stamp denotes has its sha recomputed with the assembly [`gate_refusal`]
-/// uses — one `RepoStatusSource::scan` capture over the repository discovered at
-/// `apg_root`, and for the plan names ([`StampName::PlanSkeleton`],
-/// [`StampName::PlanPhase`], [`StampName::PhasePreStart`],
-/// [`StampName::PlanHolistic`]) the branch FQN → path map through
-/// [`relevant_set::branch_code_paths_at`] over the handle-free live session
-/// request, whose session or query error is refused rather than degrading. The
-/// tier names need no database. `project` feeds [`relevant_set::stamp_sha`]
-/// exactly as it does for the issuer, because a plan name hashes the synthetic
-/// `{project}/plan.*` paths; the tier names ignore it.
+/// plus the plan-state names a phase boundary passes straight through; its
+/// rendering, matching and recomputation are [`require_predecessor_with_log`]'s.
+/// This wrapper gathers the store log read-only through [`StampStore::open`] (so
+/// an absent log or one holding no event means every required name is missing
+/// and nothing is hashed), the one `RepoStatusSource::scan` capture over the
+/// repository discovered at `apg_root`, and — for the plan names
+/// ([`StampName::PlanSkeleton`], [`StampName::PlanPhase`],
+/// [`StampName::PhasePreStart`], [`StampName::PlanHolistic`]) — the branch
+/// FQN → path map through [`relevant_set::branch_code_paths_at`] over the
+/// handle-free live session request, whose session or query error is refused
+/// rather than degrading. An empty `required` accepts and reads nothing.
+/// `project` feeds [`relevant_set::stamp_sha`] exactly as it does for the
+/// issuer, because a plan name hashes the synthetic `{project}/plan.*` paths;
+/// the tier names ignore it.
 ///
 /// Read-only: it writes neither the log nor the plan store, appends no event and
 /// takes no write lock.
@@ -443,6 +473,78 @@ pub fn require_predecessor(
     apg_root: &Path,
     project: &str,
     required: &[StampName],
+) -> anyhow::Result<()> {
+    if required.is_empty() {
+        return Ok(());
+    }
+    let log = match StampStore::open(apg_root)? {
+        Some(store) => StampLog::from_events(store.events()?),
+        None => StampLog::new(),
+    };
+    if log.events().is_empty() {
+        return require_predecessor_with_log(
+            apg_root,
+            project,
+            required,
+            &log,
+            &MemoryContentSource::default(),
+            &BTreeMap::new(),
+        );
+    }
+    let repo = git2::Repository::discover(apg_root).with_context(|| {
+        format!(
+            "stamp: discovering the repository for `{}`",
+            apg_root.display()
+        )
+    })?;
+    let status = RepoStatusSource::scan(&repo)
+        .capture()
+        .context("stamp: capturing the worktree status")?;
+    let content = WorktreeContent {
+        repo: &repo,
+        status: &status,
+    };
+    let code_paths = if required.iter().any(|name| {
+        matches!(
+            name,
+            StampName::PlanSkeleton
+                | StampName::PlanPhase(_)
+                | StampName::PhasePreStart(_)
+                | StampName::PlanHolistic
+        )
+    }) {
+        relevant_set::branch_code_paths_at(apg_root)?
+    } else {
+        BTreeMap::new()
+    };
+    require_predecessor_with_log(apg_root, project, required, &log, &content, &code_paths)
+}
+
+/// The pure decision core of [`require_predecessor`]: refuses unless every
+/// predecessor in `required` holds a present, current `review:` stamp in `log`,
+/// recomputing each present name's content sha over the injected `content` and
+/// `code_paths` alone.
+///
+/// Each entry is rendered for the refusal text as the inverse of
+/// [`relevant_set::parse_name`] spells it — `review:requirements`,
+/// `review:domain`, `review:solution`, `review:global`, `review:plan-skeleton`,
+/// `review:plan-holistic`, and `review:plan-phase-<n>`,
+/// `review:phase-pre-start-<n>`, `review:implementation-phase-<n>` — and matched
+/// through [`effective_stamp`] with kind `"review"`. An empty `required` accepts
+/// and reads nothing. An empty `log` names every required predecessor missing
+/// and hashes nothing; otherwise each name a `stamp-issued` event denotes has
+/// its sha recomputed through [`relevant_set::stamp_sha`], and a name whose
+/// effective `sha` differs from the fresh recomputation is stale. No repository,
+/// status capture, redb log or session is opened here: the caller gathers those
+/// and hands them in. `project` feeds [`relevant_set::stamp_sha`] exactly as
+/// the issuer does.
+pub fn require_predecessor_with_log(
+    apg_root: &Path,
+    project: &str,
+    required: &[StampName],
+    log: &StampLog,
+    content: &impl ContentSource,
+    code_paths: &BTreeMap<String, Vec<String>>,
 ) -> anyhow::Result<()> {
     if required.is_empty() {
         return Ok(());
@@ -467,49 +569,105 @@ pub fn require_predecessor(
         }
     };
 
-    let events: Vec<(u64, StampEvent)> = match StampStore::open(apg_root)? {
-        Some(store) => store.events()?,
-        None => Vec::new(),
-    };
-
+    let events = log.events();
     let mut missing: Vec<String> = Vec::new();
     let mut stale: Vec<String> = Vec::new();
     if events.is_empty() {
         missing.extend(required.iter().copied().map(render));
     } else {
-        let repo = git2::Repository::discover(apg_root).with_context(|| {
-            format!(
-                "stamp: discovering the repository for `{}`",
-                apg_root.display()
-            )
-        })?;
-        let status = RepoStatusSource::scan(&repo)
-            .capture()
-            .context("stamp: capturing the worktree status")?;
-        let content = WorktreeContent {
-            repo: &repo,
-            status: &status,
-        };
-        let code_paths = if required.iter().any(|name| {
-            matches!(
-                name,
-                StampName::PlanSkeleton
-                    | StampName::PlanPhase(_)
-                    | StampName::PhasePreStart(_)
-                    | StampName::PlanHolistic
-            )
-        }) {
-            relevant_set::branch_code_paths_at(apg_root)?
-        } else {
-            BTreeMap::new()
-        };
-
         for name in required {
-            match effective_stamp(&events, (*name, "review")) {
+            match effective_stamp(events, (*name, "review")) {
                 None => missing.push(render(*name)),
                 Some(sha) => {
                     let expected =
-                        relevant_set::stamp_sha(*name, apg_root, project, &content, &code_paths)?;
+                        relevant_set::stamp_sha(*name, apg_root, project, content, code_paths)?;
+                    if sha != expected {
+                        stale.push(render(*name));
+                    }
+                }
+            }
+        }
+    }
+
+    if missing.is_empty() && stale.is_empty() {
+        return Ok(());
+    }
+    let mut evidence: Vec<String> = Vec::new();
+    if !missing.is_empty() {
+        evidence.push(format!("missing: {}", missing.join(", ")));
+    }
+    if !stale.is_empty() {
+        evidence.push(format!(
+            "stale (the content changed since the stamp was issued): {}",
+            stale.join(", ")
+        ));
+    }
+    let fix = match project.is_empty() {
+        true => "`apg plan stamp <project> <name>`".to_owned(),
+        false => format!("`apg plan stamp {project} <name>`"),
+    };
+    anyhow::bail!(
+        "refused: the predecessor stamp evidence is incomplete — {} — issue each predecessor with {fix} (a stale stamp must be re-issued)",
+        evidence.join("; ")
+    )
+}
+
+/// The records-injected twin of [`require_predecessor_with_log`]: refuses
+/// unless every predecessor in `required` holds a present, current `review:`
+/// stamp in `log`, recomputing each present name's content sha through
+/// [`relevant_set::stamp_sha_with_records`] over the injected `content`,
+/// `records` and `code_paths` alone.
+///
+/// Identical refusal semantics and wording to
+/// [`require_predecessor_with_log`] — the same rendered names, the same
+/// `missing`/`stale` evidence and the same fix line — but with no `apg_root`
+/// parameter: no plan store, filesystem entry or repository is read here.
+/// `records` are the plan records the caller supplies and `project` feeds
+/// [`relevant_set::stamp_sha_with_records`] exactly as the issuer does.
+pub fn require_predecessor_with_log_records(
+    project: &str,
+    required: &[StampName],
+    log: &StampLog,
+    content: &impl ContentSource,
+    code_paths: &BTreeMap<String, Vec<String>>,
+    records: &[Record],
+) -> anyhow::Result<()> {
+    if required.is_empty() {
+        return Ok(());
+    }
+    // The exact inverse of `parse_name`'s vocabulary for the `review` kind.
+    let render = |name: StampName| -> String {
+        match name {
+            StampName::Requirements => "review:requirements".to_owned(),
+            StampName::Domain => "review:domain".to_owned(),
+            StampName::Solution => "review:solution".to_owned(),
+            StampName::Global => "review:global".to_owned(),
+            StampName::PlanSkeleton => "review:plan-skeleton".to_owned(),
+            StampName::PlanPhase(number) => format!("review:plan-phase-{number}"),
+            StampName::PhasePreStart(number) => format!("review:phase-pre-start-{number}"),
+            StampName::PlanHolistic => "review:plan-holistic".to_owned(),
+            StampName::ImplementationPhase(number) => {
+                format!("review:implementation-phase-{number}")
+            }
+            StampName::Implementation => unreachable!(
+                "a predecessor name is a review name; `implementation` has no `<kind>:<scope>` spelling"
+            ),
+        }
+    };
+
+    let events = log.events();
+    let mut missing: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    if events.is_empty() {
+        missing.extend(required.iter().copied().map(render));
+    } else {
+        for name in required {
+            match effective_stamp(events, (*name, "review")) {
+                None => missing.push(render(*name)),
+                Some(sha) => {
+                    let expected = relevant_set::stamp_sha_with_records(
+                        *name, project, content, records, code_paths,
+                    )?;
                     if sha != expected {
                         stale.push(render(*name));
                     }
@@ -562,23 +720,26 @@ pub fn require_predecessor(
 /// that name. A stamp whose recorded sha differs from that fresh sha is stale
 /// and dropped: the evidence is the current content, never a recorded claim.
 ///
+/// This wrapper gathers the store log and worktree content, then decides
+/// through [`implementation_phase_stamps_with_log`].
+///
 /// Read-only: this issues no stamp, appends no event and takes no write lock.
 pub fn implementation_phase_stamps(apg_root: &Path) -> anyhow::Result<BTreeMap<u32, String>> {
     let Some(store) = StampStore::open(apg_root)? else {
         return Ok(BTreeMap::new());
     };
-    let events: Vec<(u64, StampEvent)> = store.events()?;
-
-    let mut phases: BTreeSet<u32> = BTreeSet::new();
-    for (_, event) in &events {
-        if let StampEvent::StampIssued { name, .. } = event
-            && let Ok((StampName::ImplementationPhase(number), "review")) =
-                relevant_set::parse_name(name)
-        {
-            phases.insert(number);
-        }
-    }
-    if phases.is_empty() {
+    let log = StampLog::from_events(store.events()?);
+    let has_review = log.events().iter().any(|(_, event)| {
+        matches!(
+            event,
+            StampEvent::StampIssued { name, .. }
+                if matches!(
+                    relevant_set::parse_name(name),
+                    Ok((StampName::ImplementationPhase(_), "review"))
+                )
+        )
+    });
+    if !has_review {
         return Ok(BTreeMap::new());
     }
 
@@ -595,15 +756,44 @@ pub fn implementation_phase_stamps(apg_root: &Path) -> anyhow::Result<BTreeMap<u
         repo: &repo,
         status: &status,
     };
-    let code_paths = BTreeMap::new();
+    implementation_phase_stamps_with_log(apg_root, &log, &content)
+}
 
+/// The pure decision core of [`implementation_phase_stamps`]: the phase numbers
+/// `log` records a `review:` implementation-phase stamp for whose effective
+/// `sha` still matches a fresh recomputation over the injected `content`.
+///
+/// A log recording no such name hashes nothing and returns the empty map, as
+/// does an empty log. Every other recorded name — the tier and plan names, and
+/// a `lint:` implementation-phase name — is ignored. `relevant_set::stamp_sha`'s
+/// [`StampName::ImplementationPhase`] arm ignores `apg_root` and `project`;
+/// they are passed for the same identity the issuer stamps under. A recorded
+/// sha differing from the fresh recomputation is stale and dropped: the
+/// evidence is the current content, never a recorded claim. No repository,
+/// status capture, redb log or session is opened here.
+pub fn implementation_phase_stamps_with_log(
+    apg_root: &Path,
+    log: &StampLog,
+    content: &impl ContentSource,
+) -> anyhow::Result<BTreeMap<u32, String>> {
+    let events = log.events();
+    let mut phases: BTreeSet<u32> = BTreeSet::new();
+    for (_, event) in events {
+        if let StampEvent::StampIssued { name, .. } = event
+            && let Ok((StampName::ImplementationPhase(number), "review")) =
+                relevant_set::parse_name(name)
+        {
+            phases.insert(number);
+        }
+    }
+    let code_paths = BTreeMap::new();
     let mut stamps = BTreeMap::new();
     for number in phases {
         let name = StampName::ImplementationPhase(number);
-        let Some(sha) = effective_stamp(&events, (name, "review")) else {
+        let Some(sha) = effective_stamp(events, (name, "review")) else {
             continue;
         };
-        let expected = relevant_set::stamp_sha(name, apg_root, "", &content, &code_paths)?;
+        let expected = relevant_set::stamp_sha(name, apg_root, "", content, &code_paths)?;
         if sha == expected {
             stamps.insert(number, sha.to_owned());
         }
@@ -615,35 +805,26 @@ pub fn implementation_phase_stamps(apg_root: &Path) -> anyhow::Result<BTreeMap<u
 /// records whose effective `stamp-issued` sha still matches a fresh
 /// recomputation of that name's content sha.
 ///
-/// The log is opened read-only through [`StampStore::open`], so an absent log
-/// is the empty list, as is a log recording no review name — nothing is hashed
-/// in either case. `lint:` names and non-`stamp-issued` events are ignored: a
-/// review stamp is the evidence the change-set's staged-flow stage is derived
-/// from. Each name is matched through [`effective_stamp`] (the highest-`seq`
-/// log entry denoting it under [`relevant_set::parse_name`], every accepted
-/// spelling alike) and kept only when its recorded `sha` equals
-/// [`relevant_set::stamp_sha`]'s fresh recomputation over the same
-/// [`WorktreeContent`] the issuer built — one `RepoStatusSource::scan` capture
-/// over the repository discovered at `apg_root`; a plan review name
+/// This wrapper opens the stamp log read-only through [`StampStore::open`],
+/// gathers the one [`RepoStatusSource::scan`] capture over the repository
+/// discovered at `apg_root` and — only when the log records a plan review name
 /// ([`StampName::PlanSkeleton`], [`StampName::PlanPhase`],
-/// [`StampName::PhasePreStart`], [`StampName::PlanHolistic`]) also needs the
-/// branch graph's FQN → path map through
-/// [`relevant_set::branch_code_paths_at`] over the handle-free live session
-/// request (no `ArtifactDb::open_read_only`), read only when the log records a
-/// plan review name. A recorded name whose sha differs is stale and dropped:
-/// the evidence is the current content, never a recorded claim.
+/// [`StampName::PhasePreStart`], [`StampName::PlanHolistic`]) — the branch
+/// graph's FQN → path map through [`relevant_set::branch_code_paths_at`] over
+/// the handle-free live session request (no `ArtifactDb::open_read_only`), then
+/// decides through [`current_review_stamps_with_log`].
 ///
-/// Returned once per distinct [`StampName`] in the log's `seq` order of first
-/// appearance. Read-only: this issues no stamp, appends no event and takes no
-/// write lock.
+/// An absent log is the empty list, as is a log recording no review name —
+/// nothing is gathered or hashed in either case. Read-only: this issues no
+/// stamp, appends no event and takes no write lock.
 pub fn current_review_stamps(apg_root: &Path, project: &str) -> anyhow::Result<Vec<StampName>> {
     let Some(store) = StampStore::open(apg_root)? else {
         return Ok(Vec::new());
     };
-    let events: Vec<(u64, StampEvent)> = store.events()?;
+    let log = StampLog::from_events(store.events()?);
 
     let mut names: Vec<StampName> = Vec::new();
-    for (_, event) in &events {
+    for (_, event) in log.events() {
         if let StampEvent::StampIssued { name, .. } = event
             && let Ok((stamp, "review")) = relevant_set::parse_name(name)
             && !names.contains(&stamp)
@@ -682,12 +863,51 @@ pub fn current_review_stamps(apg_root: &Path, project: &str) -> anyhow::Result<V
         BTreeMap::new()
     };
 
+    current_review_stamps_with_log(apg_root, project, &log, &content, &code_paths)
+}
+
+/// The pure decision core of [`current_review_stamps`]: every distinct
+/// `review:` stamp name `log` records whose effective `stamp-issued` sha still
+/// matches a fresh recomputation of that name's content sha over the injected
+/// `content` and `code_paths`.
+///
+/// `lint:` names and non-`stamp-issued` events are ignored: a review stamp is
+/// the evidence the change-set's staged-flow stage is derived from. Each name
+/// is matched through [`effective_stamp`] (the highest-`seq` log entry denoting
+/// it under [`relevant_set::parse_name`], every accepted spelling alike) and
+/// kept only when its recorded `sha` equals [`relevant_set::stamp_sha`]'s fresh
+/// recomputation. A recorded name whose sha differs is stale and dropped: the
+/// evidence is the current content, never a recorded claim.
+///
+/// Returned once per distinct [`StampName`] in the log's `seq` order of first
+/// appearance. An empty log, or one recording no review name, hashes nothing
+/// and returns the empty list. No repository, status capture, redb log or
+/// session is opened here: the caller gathers those and hands them in.
+/// `code_paths` is the branch graph's FQN → path map a plan review name's
+/// touched files resolve through.
+pub fn current_review_stamps_with_log(
+    apg_root: &Path,
+    project: &str,
+    log: &StampLog,
+    content: &impl ContentSource,
+    code_paths: &BTreeMap<String, Vec<String>>,
+) -> anyhow::Result<Vec<StampName>> {
+    let events = log.events();
+    let mut names: Vec<StampName> = Vec::new();
+    for (_, event) in events {
+        if let StampEvent::StampIssued { name, .. } = event
+            && let Ok((stamp, "review")) = relevant_set::parse_name(name)
+            && !names.contains(&stamp)
+        {
+            names.push(stamp);
+        }
+    }
     let mut current = Vec::new();
     for name in names {
-        let Some(sha) = effective_stamp(&events, (name, "review")) else {
+        let Some(sha) = effective_stamp(events, (name, "review")) else {
             continue;
         };
-        let expected = relevant_set::stamp_sha(name, apg_root, project, &content, &code_paths)?;
+        let expected = relevant_set::stamp_sha(name, apg_root, project, content, code_paths)?;
         if sha == expected {
             current.push(name);
         }

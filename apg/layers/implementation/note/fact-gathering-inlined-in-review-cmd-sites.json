@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fact-gathering-inlined-in-review-cmd-sites",
+  "body": "The feedback_target_sha fact gathering (target classification, located Agent path, repo-relative plan_files, plan-store bytes) is inlined in both apply_review_add and set_feedback_at_with_durable rather than shared through one helper. Limit: the call-site plan-store read happens for any target starting with `<project>/plan` before the pure malformed-shape check, so a malformed target can lose to an unreadable store. Upgrade by extracting one private gathering helper when a task owns it, and by gating the store read on the parsed plan-family shape if a malformed target must win over an unreadable store.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.review_cmd.set_feedback_at_with_durable",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

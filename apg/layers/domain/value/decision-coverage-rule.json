@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "decision-coverage-rule",
+  "body": "Each plan-store, stamp-gate and spec-merge decision is asserted once at the tier its body belongs to, and no decision repeats across the unit, int and end-to-end tiers.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.test-tier",
+      "properties": {}
+    }
+  ]
+}

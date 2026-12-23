@@ -1,17 +1,161 @@
 use super::*;
+use crate::artifacts::stamp::gate::GateRefusal;
 use crate::layers::NodeProperties;
 use crate::testutil::{nf, task_recs};
+use std::collections::BTreeMap;
+
+/// A [`StoreIo`](crate::plan_cmd::store::StoreIo) wrapper over `MemStoreIo`
+/// that records every write and remove call, so a save's changed-bucket and
+/// empty-dir decisions are observable without touching the filesystem.
+#[derive(Default)]
+struct RecordingIo {
+    inner: crate::plan_cmd::store::MemStoreIo,
+    writes: std::cell::RefCell<Vec<std::path::PathBuf>>,
+    removes: std::cell::RefCell<Vec<std::path::PathBuf>>,
+}
+
+impl crate::plan_cmd::store::StoreIo for RecordingIo {
+    fn read(&self, path: &std::path::Path) -> anyhow::Result<Option<String>> {
+        self.inner.read(path)
+    }
+
+    fn list(&self, dir: &std::path::Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
+        self.inner.list(dir)
+    }
+
+    fn write(
+        &self,
+        path: &std::path::Path,
+        records: &[Record],
+        durable: bool,
+    ) -> anyhow::Result<()> {
+        self.writes.borrow_mut().push(path.to_path_buf());
+        self.inner.write(path, records, durable)
+    }
+
+    fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> anyhow::Result<()> {
+        self.inner.rename(from, to)
+    }
+
+    fn remove(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        self.removes.borrow_mut().push(path.to_path_buf());
+        self.inner.remove(path)
+    }
+}
+
+/// A [`MemStoreIo`](crate::plan_cmd::store::MemStoreIo) that serves one file
+/// with a retired raw JSONL line prepended: `Record` has no variant to
+/// serialize a legacy `plan` line through [`StoreIo::write`], so the raw line
+/// is injected on read.
+struct LegacyLineIo {
+    inner: crate::plan_cmd::store::MemStoreIo,
+    path: std::path::PathBuf,
+    legacy: String,
+}
+
+impl crate::plan_cmd::store::StoreIo for LegacyLineIo {
+    fn read(&self, path: &std::path::Path) -> anyhow::Result<Option<String>> {
+        let text = self.inner.read(path)?;
+        Ok(if path == self.path {
+            text.map(|t| format!("{}{t}", self.legacy))
+        } else {
+            text
+        })
+    }
+
+    fn list(&self, dir: &std::path::Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
+        self.inner.list(dir)
+    }
+
+    fn write(
+        &self,
+        path: &std::path::Path,
+        records: &[Record],
+        durable: bool,
+    ) -> anyhow::Result<()> {
+        self.inner.write(path, records, durable)
+    }
+
+    fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> anyhow::Result<()> {
+        self.inner.rename(from, to)
+    }
+
+    fn remove(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        self.inner.remove(path)
+    }
+}
+
+fn phase(n: u32, completion: Option<bool>) -> Record {
+    Record::PlanPhase {
+        fqn: format!("foo/plan.phase-{n:02}"),
+        number: n,
+        title: format!("P{n}"),
+        deliverable: "D".into(),
+        status: "pending".into(),
+        completion,
+    }
+}
+
+fn task_record(n: u32, k: u32, status: &str) -> Record {
+    Record::Task {
+        fqn: format!("foo/plan.phase-{n:02}.task-{k}"),
+        title: format!("T{k}"),
+        status: status.into(),
+    }
+}
+
+fn contains_record(n: u32, k: u32) -> Record {
+    Record::Contains {
+        from: format!("foo/plan.phase-{n:02}"),
+        to: format!("foo/plan.phase-{n:02}.task-{k}"),
+        properties: NodeProperties::default(),
+    }
+}
+
+/// A green [`VerifyInputs`] baseline: one phase with a done task, one planned
+/// node realized in the injected snapshot, one resolved feedback item, an
+/// empty stamp refusal and an empty spec delta. The verify decision table
+/// mutates one input per case from here.
+fn verify_inputs_baseline() -> VerifyInputs {
+    VerifyInputs {
+        project: "foo".into(),
+        records: vec![
+            phase(1, None),
+            contains_record(1, 1),
+            task_record(1, 1, "done"),
+            Record::PlannedNode {
+                fqn: "rust.apg.cache".into(),
+                kind: "module".into(),
+                name: "cache".into(),
+                parent: "rust.apg".into(),
+            },
+        ],
+        present: BTreeSet::from(["rust.apg.cache".to_string()]),
+        still_planned: BTreeSet::new(),
+        folded_feedback: BTreeMap::from([(
+            "foo/feedback-1".to_string(),
+            ("resolved".to_string(), Some("sha-1".to_string())),
+        )]),
+        mirror_feedback: BTreeMap::from([("foo/feedback-1".to_string(), "resolved".to_string())]),
+        stamp_gate: GateRefusal {
+            missing: Vec::new(),
+            stale: Vec::new(),
+        },
+        delta: SpecDelta::default(),
+        scanned: BTreeSet::new(),
+        planned: BTreeSet::new(),
+    }
+}
 
 /// These operate on in-memory `Record`/`NodeFile` values (validation,
 /// rendering, edge linking, coverage semantics).
 mod unit {
     use super::*;
     use crate::artifacts::stamp::relevant_set::StampName;
-    use crate::plan_cmd::render::staged_flow_stage;
-    use crate::plan_cmd::store::{
-        ProgressRecord, bucket_records, fold_progress, task_status_or_planned,
-    };
+    use crate::plan_cmd::render::{staged_flow_stage, task_op_edge};
+    use crate::plan_cmd::store::{MemStoreIo, ProgressRecord, StoreIo, bucket_records};
     use std::collections::BTreeMap;
+    use std::path::Path;
 
     /// The whole-branch-delta fixture adapter: with no pre-existing spec the
     /// branch spec IS the delta (law clause 5), so every solution node's
@@ -53,270 +197,6 @@ mod unit {
             surviving_claims: surviving_claims.into_iter().collect(),
             surviving_details_claims: Vec::new(),
             no_claims: no_claims.into_iter().collect(),
-        }
-    }
-
-    #[test]
-    fn link_phase_edges_keeps_all_gates_and_preserves_other_phases() {
-        // Regression: the removal ran inside the loop (only the last edge
-        // survived) and removed edges incident to the phase (incoming Gates
-        // from a later phase were severed).
-        let mut records = vec![
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-01".into(),
-                number: 1,
-                title: "P1".into(),
-                deliverable: "D".into(),
-                status: "pending".into(),
-                completion: None,
-            },
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-02".into(),
-                number: 2,
-                title: "P2".into(),
-                deliverable: "D".into(),
-                status: "pending".into(),
-                completion: None,
-            },
-            // A later phase gating this one: incoming edge, must survive.
-            Record::Gates {
-                from: "foo/plan.phase-02".into(),
-                to: "foo/plan.phase-01".into(),
-            },
-        ];
-        link_phase_edges("foo/plan.phase-01", &["3".into()], &mut records).unwrap();
-        // Outgoing Gates set; the incoming phase-02 → phase-01 gate survives.
-        assert!(records.iter().any(|r| matches!(
-            r,
-            Record::Gates { from, to }
-                if from == "foo/plan.phase-01" && to == "foo/plan.phase-03"
-        )));
-        assert!(records.iter().any(|r| matches!(
-            r,
-            Record::Gates { from, to }
-                if from == "foo/plan.phase-02" && to == "foo/plan.phase-01"
-        )));
-        // Linking phase-01 to gate phase-02 would close the incoming
-        // phase-02 → phase-01 gate into a cycle — rejected.
-        assert!(link_phase_edges("foo/plan.phase-01", &["2".into()], &mut records,).is_err());
-        // Re-linking replaces, never duplicates.
-        link_phase_edges("foo/plan.phase-01", &["4".into()], &mut records).unwrap();
-        let gates: Vec<&str> = records
-            .iter()
-            .filter_map(|r| match r {
-                Record::Gates { from, to } if from == "foo/plan.phase-01" => Some(to.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(gates, vec!["foo/plan.phase-04"]);
-    }
-
-    /// A task's assignment contract: exactly one `assigned-to` Agent and exactly
-    /// one `implements` Component drawn from the solution layer. Any Agent in
-    /// the branch graph's roster is assignable (the roster is not partitioned by
-    /// role), and an assigned Agent the roster lacks is classified as drift.
-    ///
-    /// The validator takes the already-narrowed effective Component as an
-    /// `Option<&str>`, so "none" (`None`) and "empty" (`Some("")`) are the two
-    /// zero-Component shapes it refuses; a second Component cannot reach it
-    /// because the CLI wrappers refuse a repeated `--implements` before the
-    /// effective value is narrowed.
-    ///
-    /// Pure in-memory: the roster is the `BTreeSet` of `agent.<file-stem>` FQNs
-    /// the branch graph's Agent nodes carry, the components the solution
-    /// layer's Component FQNs.
-    #[test]
-    fn task_assignment_validation() {
-        let roster: BTreeSet<String> = [
-            "agent.implementer".to_string(),
-            "agent.reviewer".to_string(),
-        ]
-        .into();
-        let components: BTreeSet<String> = [
-            "solution.component.app".to_string(),
-            "solution.component.other".to_string(),
-        ]
-        .into();
-        let assign = |agent: &str| vec![agent.to_string()];
-        let app = Some("solution.component.app");
-
-        // The accepted shape: one roster Agent beside one solution Component.
-        validate_task_assignment(&assign("agent.implementer"), app, &roster, &components).unwrap();
-
-        // No implements Component is refused — every task names exactly one.
-        let err =
-            validate_task_assignment(&assign("agent.implementer"), None, &roster, &components)
-                .unwrap_err()
-                .to_string();
-        assert!(err.contains("exactly one Component"), "{err}");
-
-        // An empty Component FQN is refused too — it names no Component.
-        let err =
-            validate_task_assignment(&assign("agent.implementer"), Some(""), &roster, &components)
-                .unwrap_err()
-                .to_string();
-        assert!(err.contains("exactly one Component"), "{err}");
-
-        // A Component outside the solution layer is refused.
-        let err = validate_task_assignment(
-            &assign("agent.implementer"),
-            Some("solution.component.ghost"),
-            &roster,
-            &components,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("is not a Component"), "{err}");
-
-        // Any roster Agent is assignable to any task.
-        validate_task_assignment(&assign("agent.reviewer"), app, &roster, &components).unwrap();
-
-        // Exactly one assigned-to Agent: none, empty and two are refused.
-        assert!(validate_task_assignment(&[], app, &roster, &components).is_err());
-        assert!(validate_task_assignment(&assign(""), app, &roster, &components).is_err());
-        assert!(
-            validate_task_assignment(
-                &[
-                    "agent.implementer".to_string(),
-                    "agent.reviewer".to_string()
-                ],
-                app,
-                &roster,
-                &components
-            )
-            .is_err()
-        );
-
-        // An assigned Agent absent from the branch graph's Agent roster is drift.
-        let err = validate_task_assignment(&assign("agent.ghost"), app, &roster, &components)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("drift"), "{err}");
-    }
-
-    /// A task's operation contract (SPEC §5): an empty edge set is a valid
-    /// target-less activity; `creates` accepts a planned or still-absent target
-    /// but refuses real scanned code; `modifies` accepts real scanned code and a
-    /// planned node (a planned target is licensed at verify by an earlier
-    /// `creates`), while `deletes` requires real scanned code (a planned or
-    /// absent FQN is refused); `renames`/`moves` validate BOTH FQNs — a live
-    /// source and a destination that collides with no existing code. Pure
-    /// in-memory: the caller supplies the two code universes as `BTreeSet`s.
-    #[test]
-    fn task_operations_validation() {
-        use crate::plan_cmd::authoring::{TaskOperation, validate_task_operations};
-
-        let scanned: BTreeSet<String> = [
-            "rust.apg.cmd_scan".to_string(),
-            "rust.apg.plan_cmd.authoring.validate_task_assignment".to_string(),
-        ]
-        .into();
-        let planned: BTreeSet<String> =
-            ["rust.apg.plan_cmd.authoring.validate_task_operations".to_string()].into();
-        let op = |kind: &str, verb: &str, target: &str, new_fqn: &str| TaskOperation {
-            kind: kind.to_string(),
-            verb: verb.to_string(),
-            target: target.to_string(),
-            new_fqn: new_fqn.to_string(),
-        };
-        let check = |ops: &[TaskOperation]| validate_task_operations(ops, &scanned, &planned);
-
-        // An empty edge set is a valid target-less activity.
-        assert!(check(&[]).is_ok());
-
-        // creates: planned and absent targets are valid; real code is refused.
-        assert!(
-            check(&[op(
-                "function",
-                "creates",
-                "rust.apg.plan_cmd.authoring.validate_task_operations",
-                ""
-            )])
-            .is_ok()
-        );
-        assert!(
-            check(&[op(
-                "function",
-                "creates",
-                "rust.apg.plan_cmd.authoring.task_operations_validation",
-                ""
-            )])
-            .is_ok()
-        );
-        let err = check(&[op("function", "creates", "rust.apg.cmd_scan", "")])
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("already resolves to scanned code"), "{err}");
-
-        // modifies accepts real scanned code and a planned node; deletes
-        // requires real scanned code.
-        for verb in ["modifies", "deletes"] {
-            assert!(check(&[op("function", verb, "rust.apg.cmd_scan", "")]).is_ok());
-        }
-        assert!(
-            check(&[op(
-                "function",
-                "modifies",
-                "rust.apg.plan_cmd.authoring.validate_task_operations",
-                "",
-            )])
-            .is_ok()
-        );
-        let err = check(&[op(
-            "function",
-            "deletes",
-            "rust.apg.plan_cmd.authoring.validate_task_operations",
-            "",
-        )])
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("planned node"), "{err}");
-
-        // Both verbs refuse a target absent from the scanned graph.
-        for verb in ["modifies", "deletes"] {
-            let err = check(&[op(
-                "function",
-                verb,
-                "rust.apg.plan_cmd.authoring.task_operations_validation",
-                "",
-            )])
-            .unwrap_err()
-            .to_string();
-            assert!(
-                err.contains("does not resolve in the scanned graph"),
-                "{verb}: {err}"
-            );
-        }
-
-        // renames/moves validate both FQNs: a live source and a non-colliding
-        // destination.
-        for verb in ["renames", "moves"] {
-            assert!(check(&[op("function", verb, "rust.apg.cmd_scan", "rust.apg.fresh")]).is_ok());
-            let err = check(&[op(
-                "function",
-                verb,
-                "rust.apg.cmd_scan",
-                "rust.apg.plan_cmd.authoring.validate_task_assignment",
-            )])
-            .unwrap_err()
-            .to_string();
-            assert!(err.contains("must not collide"), "{verb}: {err}");
-            let err = check(&[op(
-                "function",
-                verb,
-                "rust.apg.plan_cmd.authoring.task_operations_validation",
-                "rust.apg.fresh",
-            )])
-            .unwrap_err()
-            .to_string();
-            assert!(
-                err.contains("does not resolve in the scanned graph"),
-                "{verb}: {err}"
-            );
-            let err = check(&[op("function", verb, "rust.apg.cmd_scan", "")])
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("destination-fqn"), "{verb}: {err}");
         }
     }
 
@@ -725,62 +605,6 @@ mod unit {
         let padded = render_phase_tasks(&records, "foo/plan.phase-07", &BTreeMap::new());
         assert!(!padded.contains(task_fqn), "{padded}");
         assert!(padded.contains("0/0 tasks done"), "{padded}");
-    }
-
-    #[test]
-    fn plan_add_phase_rejects_transitive_gate_cycle() {
-        // Phase-1 gates on phase-2, phase-2 gates on phase-3. Adding
-        // phase-1 → phase-3 closes 1 → 3 → 2 → 1 — the same
-        // `cycle_closing_path` machinery `apg plan link` uses now guards the
-        // `plan add phase --prereq` path too (REVIEW: the add arm used to push
-        // Gates with no cycle check). Mirrors the spec-side phase_gate_edge
-        // test.
-        let records = vec![
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-01".into(),
-                number: 1,
-                title: "P1".into(),
-                deliverable: String::new(),
-                status: String::new(),
-                completion: None,
-            },
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-02".into(),
-                number: 2,
-                title: "P2".into(),
-                deliverable: String::new(),
-                status: String::new(),
-                completion: None,
-            },
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-03".into(),
-                number: 3,
-                title: "P3".into(),
-                deliverable: String::new(),
-                status: String::new(),
-                completion: None,
-            },
-            Record::Gates {
-                from: "foo/plan.phase-02".into(),
-                to: "foo/plan.phase-01".into(),
-            },
-            Record::Gates {
-                from: "foo/plan.phase-03".into(),
-                to: "foo/plan.phase-02".into(),
-            },
-        ];
-        let err = push_gate("foo/plan.phase-01", "foo/plan.phase-03", &records).unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("would create a cycle"), "got: {msg}");
-        assert!(msg.contains("01 → 03"), "got: {msg}");
-        // A self-gate is rejected (dedicated cycle path).
-        let err = push_gate("foo/plan.phase-01", "foo/plan.phase-01", &records).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("would create a cycle"),
-            "got: {err:#}"
-        );
-        // A benign gate (phase-01 → phase-04) closes nothing.
-        push_gate("foo/plan.phase-01", "foo/plan.phase-04", &records).unwrap();
     }
 
     /// Pure semantics of the delta-scoped coverage decision over a task's
@@ -1858,27 +1682,6 @@ mod unit {
         );
     }
 
-    /// Folding progress lines keeps the last line per FQN, and a task with no
-    /// line stays absent (the store reads it as `planned`).
-    #[test]
-    fn progress_record_fold_is_last_wins_per_fqn() {
-        let statuses = fold_progress(vec![
-            ProgressRecord {
-                fqn: "foo/plan.phase-01.task-1".into(),
-                status: "planned".into(),
-            },
-            ProgressRecord {
-                fqn: "foo/plan.phase-01.task-1".into(),
-                status: "done".into(),
-            },
-        ]);
-        assert_eq!(
-            statuses.get("foo/plan.phase-01.task-1").map(String::as_str),
-            Some("done")
-        );
-        assert!(!statuses.contains_key("foo/plan.phase-01.task-2"));
-    }
-
     /// The four-status task matrix admits exactly the four legal moves —
     /// `planned`→`started`, `planned`→`cancelled`, `started`→`done` and
     /// `started`→`cancelled` — and refuses every other pair, both terminal
@@ -1905,19 +1708,6 @@ mod unit {
         // destination of a legal move.
         assert!(!task_status_transition_allowed("pending", "started"));
         assert!(!task_status_transition_allowed("", "started"));
-    }
-
-    /// The read-side normaliser maps a task with no stored status (the empty
-    /// string) and the legacy stored `pending` to `planned`, passing every live
-    /// status through unchanged.
-    #[test]
-    fn task_status_or_planned_reads_unset_and_legacy_pending_as_planned() {
-        assert_eq!(task_status_or_planned(""), "planned");
-        assert_eq!(task_status_or_planned("pending"), "planned");
-        assert_eq!(task_status_or_planned("planned"), "planned");
-        assert_eq!(task_status_or_planned("started"), "started");
-        assert_eq!(task_status_or_planned("done"), "done");
-        assert_eq!(task_status_or_planned("cancelled"), "cancelled");
     }
 
     /// The task render reads a status through the shared normaliser and marks
@@ -2168,45 +1958,6 @@ mod unit {
         assert!(blocked.is_empty(), "unexpected blockers: {blocked:?}");
     }
 
-    /// The one-way completion latch fold: a completed stamped phase gains
-    /// `completion: Some(true)`, an unstamped phase stays unlatched, and a
-    /// phase already carrying the latch keeps it.
-    #[test]
-    fn latch_completed_phases_latches_completed_phase_and_keeps_existing_latch() {
-        let mut records = review_fixture();
-        for r in &mut records {
-            if let Record::Task { status, .. } = r {
-                *status = "done".into();
-            }
-        }
-        let completion_of = |records: &[Record], number: u32| {
-            records.iter().find_map(|r| match r {
-                Record::PlanPhase {
-                    number: n,
-                    completion,
-                    ..
-                } if *n == number => Some(*completion),
-                _ => None,
-            })
-        };
-
-        // Stamp phase 1 only: it latches, the unstamped phase 2 stays unlatched.
-        let latched = latch_completed_phases(&records, &stamp_map(1));
-        assert_eq!(completion_of(&latched, 1), Some(Some(true)));
-        assert_eq!(completion_of(&latched, 2), Some(None));
-
-        // A phase already carrying the latch keeps it with no stamp at all.
-        let p2 = find(&records, |r| {
-            matches!(r, Record::PlanPhase { number: 2, .. })
-        });
-        if let Record::PlanPhase { completion, .. } = &mut records[p2] {
-            *completion = Some(true);
-        }
-        let kept = latch_completed_phases(&records, &BTreeMap::new());
-        assert_eq!(completion_of(&kept, 1), Some(None));
-        assert_eq!(completion_of(&kept, 2), Some(Some(true)));
-    }
-
     /// `staged_flow_stage` derives the canonical staged-flow stage from the
     /// branch's review stamps, the plan store's records and the
     /// `apg/layers/global/**` delta flag: no change-set data is `None`; the
@@ -2337,6 +2088,4408 @@ mod unit {
         assert_eq!(
             staged_flow_stage(&[StampName::ImplementationPhase(1)], &[], false),
             Some((6, "Implementation"))
+        );
+    }
+
+    #[test]
+    fn mem_store_io_write_read_round_trip_and_absent() {
+        let io = MemStoreIo::default();
+        let path = Path::new("/mem/apg/.trans/plan").join("phase-1.jsonl");
+        let record = Record::Task {
+            fqn: "foo/plan.phase-01.task-2".into(),
+            title: "T".into(),
+            status: "done".into(),
+        };
+
+        assert_eq!(io.read(&path).unwrap(), None);
+        assert!(!io.exists(&path).unwrap());
+
+        io.write(&path, std::slice::from_ref(&record), false)
+            .unwrap();
+        let text = io.read(&path).unwrap().expect("written file");
+        assert_eq!(
+            text,
+            format!("{}\n", serde_json::to_string(&record).unwrap())
+        );
+        assert!(io.exists(&path).unwrap());
+    }
+
+    #[test]
+    fn mem_store_io_list_orders_numeric_and_ignores_absent_and_other_dirs() {
+        let io = MemStoreIo::default();
+        let dir = Path::new("/mem/apg/.trans/plan");
+        assert!(io.list(dir).unwrap().is_empty());
+
+        let rec = |name: &str| Record::Task {
+            fqn: name.into(),
+            title: "T".into(),
+            status: "planned".into(),
+        };
+        for name in [
+            "phase-10.jsonl",
+            "phase-2.jsonl",
+            "progress.jsonl",
+            "planned.jsonl",
+        ] {
+            io.write(&dir.join(name), &[rec(name)], false).unwrap();
+        }
+        io.write(&dir.join("notes.txt"), &[rec("notes")], false)
+            .unwrap();
+        io.write(
+            &Path::new("/mem/elsewhere").join("phase-1.jsonl"),
+            &[rec("elsewhere")],
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(
+            io.list(dir).unwrap(),
+            vec![
+                dir.join("phase-2.jsonl"),
+                dir.join("phase-10.jsonl"),
+                dir.join("planned.jsonl"),
+                dir.join("progress.jsonl"),
+            ]
+        );
+        assert!(
+            io.list(Path::new("/mem/apg/.trans/plan/tasks"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn mem_store_io_write_replaces_empties_rename_moves_and_remove_covers_file_and_dir() {
+        let io = MemStoreIo::default();
+        let dir = Path::new("/mem/apg/.trans/plan");
+        let a = dir.join("phase-1.jsonl");
+        let b = dir.join("phase-2.jsonl");
+        let rec = |status: &str| Record::Task {
+            fqn: "foo/plan.phase-01.task-1".into(),
+            title: "T".into(),
+            status: status.into(),
+        };
+
+        // write replaces the whole file, and an empty slice removes it.
+        io.write(&a, &[rec("planned")], false).unwrap();
+        io.write(&a, &[rec("done")], true).unwrap();
+        let text = io.read(&a).unwrap().expect("replaced file");
+        assert_eq!(
+            text,
+            format!("{}\n", serde_json::to_string(&rec("done")).unwrap())
+        );
+        assert!(!text.contains("planned"));
+        io.write(&a, &[], false).unwrap();
+        assert_eq!(io.read(&a).unwrap(), None);
+
+        // rename moves the content; an absent source is an error.
+        io.write(&a, &[rec("planned")], false).unwrap();
+        io.rename(&a, &b).unwrap();
+        assert_eq!(io.read(&a).unwrap(), None);
+        assert!(io.read(&b).unwrap().is_some());
+        assert!(io.rename(&a, &b).is_err());
+
+        // remove removes a file, ignores an absent path, refuses a non-empty
+        // directory and succeeds once the directory holds no file.
+        assert!(io.remove(dir).is_err());
+        io.remove(&b).unwrap();
+        assert_eq!(io.read(&b).unwrap(), None);
+        io.remove(&b).unwrap();
+        io.remove(dir).unwrap();
+    }
+
+    /// Completion-latch decision table over in-memory records: a phase
+    /// latches exactly when it owns a non-empty task set (its `Contains`
+    /// members), every task is `done` or `cancelled`, its
+    /// `review:implementation-phase-<n>` stamp is current and zero open
+    /// feedback reviews the phase or its tasks. A refusal leaves the phase's
+    /// wire form unchanged (no `completion` key); an already-latched phase
+    /// keeps its latch whatever the evidence.
+    #[test]
+    fn completion_latch_table_conditions_and_wire_form() {
+        let phase_fqn = "foo/plan.phase-01";
+        let feedback = |status: &str, to: &str| -> Vec<Record> {
+            vec![
+                Record::Feedback {
+                    fqn: "foo/feedback-1".into(),
+                    body: "b".into(),
+                    status: status.into(),
+                    disposition: String::new(),
+                },
+                Record::Reviews {
+                    from: "foo/feedback-1".into(),
+                    to: to.into(),
+                },
+            ]
+        };
+        let stamped = BTreeMap::from([(1, "sha-1".to_string())]);
+        let unstamped = BTreeMap::new();
+        let task_fqn = format!("{phase_fqn}.task-1");
+
+        struct LatchCase {
+            case: &'static str,
+            before: Option<bool>,
+            extra: Vec<Record>,
+            stamps: BTreeMap<u32, String>,
+            expected: Option<bool>,
+        }
+        let cases: Vec<LatchCase> = vec![
+            LatchCase {
+                case: "all tasks done + current stamp",
+                before: None,
+                extra: vec![contains_record(1, 1), task_record(1, 1, "done")],
+                stamps: stamped.clone(),
+                expected: Some(true),
+            },
+            LatchCase {
+                case: "all tasks cancelled + current stamp",
+                before: None,
+                extra: vec![contains_record(1, 1), task_record(1, 1, "cancelled")],
+                stamps: stamped.clone(),
+                expected: Some(true),
+            },
+            LatchCase {
+                case: "zero tasks + stamp",
+                before: None,
+                extra: vec![],
+                stamps: stamped.clone(),
+                expected: None,
+            },
+            LatchCase {
+                case: "task record with no Contains membership + stamp",
+                before: None,
+                extra: vec![task_record(1, 1, "done")],
+                stamps: stamped.clone(),
+                expected: None,
+            },
+            LatchCase {
+                case: "a started task + stamp",
+                before: None,
+                extra: vec![
+                    contains_record(1, 1),
+                    task_record(1, 1, "done"),
+                    contains_record(1, 2),
+                    task_record(1, 2, "started"),
+                ],
+                stamps: stamped.clone(),
+                expected: None,
+            },
+            LatchCase {
+                case: "a planned (absent status) task + stamp",
+                before: None,
+                extra: vec![
+                    contains_record(1, 1),
+                    task_record(1, 1, "done"),
+                    contains_record(1, 2),
+                    task_record(1, 2, ""),
+                ],
+                stamps: stamped.clone(),
+                expected: None,
+            },
+            LatchCase {
+                case: "no stamp",
+                before: None,
+                extra: vec![contains_record(1, 1), task_record(1, 1, "done")],
+                stamps: unstamped.clone(),
+                expected: None,
+            },
+            LatchCase {
+                case: "open feedback on the phase + stamp",
+                before: None,
+                extra: {
+                    let mut v = vec![contains_record(1, 1), task_record(1, 1, "done")];
+                    v.extend(feedback("open", phase_fqn));
+                    v
+                },
+                stamps: stamped.clone(),
+                expected: None,
+            },
+            LatchCase {
+                case: "open feedback on a task + stamp",
+                before: None,
+                extra: {
+                    let mut v = vec![contains_record(1, 1), task_record(1, 1, "done")];
+                    v.extend(feedback("open", &task_fqn));
+                    v
+                },
+                stamps: stamped.clone(),
+                expected: None,
+            },
+            LatchCase {
+                case: "actioned feedback + stamp",
+                before: None,
+                extra: {
+                    let mut v = vec![contains_record(1, 1), task_record(1, 1, "done")];
+                    v.extend(feedback("actioned", phase_fqn));
+                    v
+                },
+                stamps: stamped.clone(),
+                expected: None,
+            },
+            LatchCase {
+                case: "resolved feedback + stamp",
+                before: None,
+                extra: {
+                    let mut v = vec![contains_record(1, 1), task_record(1, 1, "done")];
+                    v.extend(feedback("resolved", phase_fqn));
+                    v
+                },
+                stamps: stamped.clone(),
+                expected: Some(true),
+            },
+            LatchCase {
+                case: "already latched, no stamp, unfinished task",
+                before: Some(true),
+                extra: vec![contains_record(1, 1), task_record(1, 1, "planned")],
+                stamps: unstamped.clone(),
+                expected: Some(true),
+            },
+        ];
+
+        for LatchCase {
+            case,
+            before,
+            extra,
+            stamps,
+            expected,
+        } in cases
+        {
+            let mut records = vec![phase(1, before)];
+            records.extend(extra);
+            let latched = latch_completed_phases(&records, &stamps);
+            let after = latched
+                .iter()
+                .find_map(|r| match r {
+                    Record::PlanPhase {
+                        number: 1,
+                        completion,
+                        ..
+                    } => Some(*completion),
+                    _ => None,
+                })
+                .expect("phase 1 present");
+            assert_eq!(after, expected, "{case}");
+            let phase_json = serde_json::to_string(&latched[0]).unwrap();
+            if expected == Some(true) {
+                assert!(
+                    phase_json.contains(r#""completion":true"#),
+                    "{case}: {phase_json}"
+                );
+            } else {
+                // Unlatched: the wire form is byte-identical, no completion key.
+                assert_eq!(
+                    phase_json,
+                    serde_json::to_string(&records[0]).unwrap(),
+                    "{case}"
+                );
+                assert!(!phase_json.contains("completion"), "{case}: {phase_json}");
+            }
+            // Every non-phase record passes through untouched.
+            assert_eq!(latched[1..], records[1..], "{case}");
+        }
+    }
+
+    /// Focused operation-edge table: every `(kind, verb)` task edge maps to its
+    /// `(kind, operation)` pair with the task and target preserved, and a
+    /// non-operation record (`Target`, `Task`) maps to `None`.
+    #[test]
+    fn task_op_edge_table_covers_every_kind_verb_and_non_operation() {
+        let task = "foo/plan.phase-01.task-1";
+        for kind in ["module", "file", "struct", "function"] {
+            for (verb, operation) in [
+                ("creates", "create"),
+                ("modifies", "modify"),
+                ("deletes", "delete"),
+                ("renames", "rename"),
+                ("moves", "move"),
+            ] {
+                let recs = task_recs(kind, verb, "rust.apg.target", "rust.apg.dest");
+                let edge = recs
+                    .iter()
+                    .find_map(task_op_edge)
+                    .unwrap_or_else(|| panic!("missing {kind} {verb} edge"));
+                assert_eq!(
+                    edge,
+                    (kind, operation, task, "rust.apg.target"),
+                    "{kind} {verb}"
+                );
+            }
+        }
+        for non_op in [
+            Record::Target {
+                from: task.into(),
+                to: "rust.apg.dest".into(),
+            },
+            Record::Task {
+                fqn: task.into(),
+                title: "T".into(),
+                status: "planned".into(),
+            },
+        ] {
+            assert_eq!(task_op_edge(&non_op), None, "{non_op:?}");
+        }
+    }
+
+    /// Task-assignment decision table: exactly one assigned Agent drawn from
+    /// the branch graph's roster and exactly one solution Component; every
+    /// other shape refuses naming the violated rule.
+    #[test]
+    fn task_assignment_validation_table() {
+        let roster: BTreeSet<String> = ["agent.implementer", "agent.reviewer"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let components: BTreeSet<String> = ["solution.component.app", "solution.component.other"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let app = Some("solution.component.app");
+        let one = |agent: &str| vec![agent.to_string()];
+        type Case<'a> = (&'a str, Vec<String>, Option<&'a str>, Result<(), &'a str>);
+        let cases: Vec<Case> = vec![
+            (
+                "one roster Agent + one solution Component",
+                one("agent.implementer"),
+                app,
+                Ok(()),
+            ),
+            (
+                "any roster Agent is assignable",
+                one("agent.reviewer"),
+                app,
+                Ok(()),
+            ),
+            ("no Agent", vec![], app, Err("exactly one Agent")),
+            (
+                "two Agents",
+                vec!["agent.implementer".into(), "agent.reviewer".into()],
+                app,
+                Err("exactly one Agent"),
+            ),
+            (
+                "empty Agent FQN",
+                one(""),
+                app,
+                Err("requires an Agent FQN"),
+            ),
+            (
+                "Agent absent from the roster is drift",
+                one("agent.ghost"),
+                app,
+                Err("drift"),
+            ),
+            (
+                "no Component",
+                one("agent.implementer"),
+                None,
+                Err("exactly one Component"),
+            ),
+            (
+                "empty Component",
+                one("agent.implementer"),
+                Some(""),
+                Err("exactly one Component"),
+            ),
+            (
+                "Component outside the solution layer",
+                one("agent.implementer"),
+                Some("solution.component.ghost"),
+                Err("is not a Component"),
+            ),
+        ];
+        for (case, assigned, implements, expected) in cases {
+            match (
+                validate_task_assignment(&assigned, implements, &roster, &components),
+                expected,
+            ) {
+                (Ok(()), Ok(())) => {}
+                (Err(err), Err(needle)) => {
+                    assert!(err.to_string().contains(needle), "{case}: {err}")
+                }
+                (got, want) => panic!("{case}: got {got:?}, want {want:?}"),
+            }
+        }
+    }
+
+    /// Task-operation decision table: every declared kind/verb pair is admitted
+    /// with a valid target shape; the per-(kind, verb) cap, empty target,
+    /// invalid kind/verb, destination-on-non-rename rule, and each verb's
+    /// scanned/planned/absent target status decide as listed.
+    #[test]
+    fn task_operations_validation() {
+        let scanned: BTreeSet<String> = ["rust.apg.real"].into_iter().map(String::from).collect();
+        let planned: BTreeSet<String> =
+            ["rust.apg.pending"].into_iter().map(String::from).collect();
+        let op = |kind: &str, verb: &str, target: &str, new_fqn: &str| TaskOperation {
+            kind: kind.into(),
+            verb: verb.into(),
+            target: target.into(),
+            new_fqn: new_fqn.into(),
+        };
+        let real = "rust.apg.real";
+        let pending = "rust.apg.pending";
+        let absent = "rust.apg.absent";
+        let fresh = "rust.apg.fresh";
+
+        for kind in ["module", "file", "struct", "function"] {
+            for (verb, target, dest) in [
+                ("creates", pending, ""),
+                ("modifies", real, ""),
+                ("deletes", real, ""),
+                ("renames", real, fresh),
+                ("moves", real, fresh),
+            ] {
+                assert!(
+                    validate_task_operations(&[op(kind, verb, target, dest)], &scanned, &planned)
+                        .is_ok(),
+                    "{kind} {verb}"
+                );
+            }
+        }
+
+        type Case = (&'static str, Vec<TaskOperation>, Result<(), &'static str>);
+        let cases: Vec<Case> = vec![
+            ("target-less activity", vec![], Ok(())),
+            (
+                "creates a planned node",
+                vec![op("function", "creates", pending, "")],
+                Ok(()),
+            ),
+            (
+                "creates an absent FQN",
+                vec![op("struct", "creates", absent, "")],
+                Ok(()),
+            ),
+            (
+                "creates over scanned code",
+                vec![op("function", "creates", real, "")],
+                Err("already resolves to scanned code"),
+            ),
+            (
+                "modifies scanned code",
+                vec![op("function", "modifies", real, "")],
+                Ok(()),
+            ),
+            (
+                "modifies a planned node (licensed at verify)",
+                vec![op("function", "modifies", pending, "")],
+                Ok(()),
+            ),
+            (
+                "modifies an absent FQN",
+                vec![op("function", "modifies", absent, "")],
+                Err("does not resolve in the scanned graph"),
+            ),
+            (
+                "deletes scanned code",
+                vec![op("function", "deletes", real, "")],
+                Ok(()),
+            ),
+            (
+                "deletes a planned node",
+                vec![op("function", "deletes", pending, "")],
+                Err("planned node"),
+            ),
+            (
+                "deletes an absent FQN",
+                vec![op("function", "deletes", absent, "")],
+                Err("does not resolve in the scanned graph"),
+            ),
+            (
+                "renames a live source to a fresh FQN",
+                vec![op("function", "renames", real, fresh)],
+                Ok(()),
+            ),
+            (
+                "moves a live source to a planned destination",
+                vec![op("function", "moves", real, pending)],
+                Ok(()),
+            ),
+            (
+                "rename destination collides with scanned code",
+                vec![op("function", "renames", real, real)],
+                Err("must not collide"),
+            ),
+            (
+                "rename source is planned",
+                vec![op("function", "renames", pending, fresh)],
+                Err("does not resolve in the scanned graph"),
+            ),
+            (
+                "rename without destination",
+                vec![op("function", "renames", real, "")],
+                Err("destination-fqn"),
+            ),
+            (
+                "invalid kind",
+                vec![op("trait", "modifies", real, "")],
+                Err("invalid operation kind"),
+            ),
+            (
+                "invalid verb",
+                vec![op("function", "touches", real, "")],
+                Err("invalid task verb"),
+            ),
+            (
+                "empty target",
+                vec![op("function", "modifies", "", "")],
+                Err("requires a target FQN"),
+            ),
+            (
+                "duplicate kind and verb",
+                vec![
+                    op("function", "creates", pending, ""),
+                    op("function", "creates", absent, ""),
+                ],
+                Err("duplicate"),
+            ),
+            (
+                "same verb on different kinds is admitted",
+                vec![
+                    op("function", "creates", pending, ""),
+                    op("struct", "creates", absent, ""),
+                ],
+                Ok(()),
+            ),
+            (
+                "destination on a non-rename verb",
+                vec![op("function", "modifies", real, fresh)],
+                Err("only valid for renames/moves"),
+            ),
+        ];
+        for (case, ops, expected) in cases {
+            match (validate_task_operations(&ops, &scanned, &planned), expected) {
+                (Ok(()), Ok(())) => {}
+                (Err(err), Err(needle)) => {
+                    assert!(err.to_string().contains(needle), "{case}: {err}")
+                }
+                (got, want) => panic!("{case}: got {got:?}, want {want:?}"),
+            }
+        }
+    }
+
+    /// The `task status` token leaf maps the three accepted targets and refuses
+    /// `planned` (unreachable) and any unknown token naming the accepted states.
+    #[test]
+    fn task_status_leaf_maps_accepted_tokens_and_refuses_planned_and_unknown() {
+        for token in ["started", "done", "cancelled"] {
+            assert_eq!(task_status_leaf(token).unwrap(), token);
+        }
+        let err = task_status_leaf("planned").unwrap_err().to_string();
+        assert!(
+            err.contains(
+                "`planned` is not a reachable task-status target — no plan transition moves a task back to `planned`; the accepted target states are `started`, `done` and `cancelled`"
+            ),
+            "{err}"
+        );
+        for token in ["pending", "finished", ""] {
+            let err = task_status_leaf(token).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!(
+                    "unknown task status `{token}` — the accepted states are planned|started|done|cancelled"
+                )),
+                "{err}"
+            );
+        }
+    }
+
+    /// The `apg plan` dispatch refuses the retired plan-level verbs, unknown
+    /// subcommands and the renamed `apply` before any root or store resolution
+    /// — pure argv matching, no filesystem access.
+    #[test]
+    fn cmd_plan_dispatch_refuses_retired_unknown_and_apply_without_io() {
+        let argv = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for sub in [
+            "add", "update", "rm", "start", "cancel", "done", "note", "review",
+        ] {
+            let err = cmd_plan(&argv(&[sub, "foo"])).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("`apg plan {sub}` is retired")),
+                "{err}"
+            );
+            assert!(err.contains("a plan is implicit"), "{err}");
+            assert!(
+                err.contains("author and edit its entities through the grouped surface"),
+                "{err}"
+            );
+            assert!(err.contains("apg plan phase add|update|rm"), "{err}");
+        }
+        for sub in ["init", "link", "undone"] {
+            let err = cmd_plan(&argv(&[sub, "foo"])).unwrap_err().to_string();
+            assert_eq!(err, format!("unknown apg plan subcommand: {sub}"));
+        }
+        let err = cmd_plan(&argv(&["apply", "foo"])).unwrap_err().to_string();
+        assert!(
+            err.contains("`apg plan apply` was renamed `verify`"),
+            "{err}"
+        );
+        assert!(err.contains("run `apg plan verify <project>`"), "{err}");
+        let err = cmd_plan(&[]).unwrap_err().to_string();
+        assert!(err.starts_with("usage: apg plan"), "{err}");
+    }
+
+    /// `plan_note_at` refuses a plan note by name and ignores its root — no
+    /// store is resolved or touched.
+    #[test]
+    fn plan_note_at_refuses_by_name() {
+        let err = plan_note_at(
+            Path::new("."),
+            "proj",
+            "proj/plan.phase-01.task-1",
+            "body",
+            "deviation",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("plan note refused"), "{err}");
+        assert!(err.contains("no store home"), "{err}");
+        assert!(err.contains("`proj`"), "{err}");
+        assert!(err.contains("`proj/plan.phase-01.task-1`"), "{err}");
+    }
+
+    /// A predecessor-written task line carrying the retired `pending` status
+    /// still parses verbatim through `parse_jsonl_line`.
+    #[test]
+    fn parse_jsonl_line_accepts_an_old_format_task_line_with_pending_status() {
+        let line =
+            r#"{"type":"task","fqn":"proj/plan.phase-01.task-1","title":"T1","status":"pending"}"#;
+        let rec = crate::specs::parse_jsonl_line::<Record>(line, "task line")
+            .unwrap()
+            .expect("a task line is not a retired record type");
+        assert_eq!(
+            rec,
+            Record::Task {
+                fqn: "proj/plan.phase-01.task-1".into(),
+                title: "T1".into(),
+                status: "pending".into(),
+            }
+        );
+    }
+}
+
+/// Load decisions over the in-memory `StoreIo` — the store reader wired to
+/// `MemStoreIo` (pure in-memory, no filesystem, git or database).
+mod int {
+    use super::*;
+    use crate::plan_cmd::render::render_plan_markdown;
+    use crate::plan_cmd::store::{
+        MemStoreIo, ProgressRecord, StampSource, StoreIo, bucket_records, fold_progress,
+        load_store_with_io, save_store_with_io, task_status_or_planned,
+    };
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    #[test]
+    fn load_store_with_io_absent_store_is_empty() {
+        let io = MemStoreIo::default();
+        let records = load_store_with_io(&io, Path::new("/mem/apg"), "foo").unwrap();
+        assert!(records.is_empty());
+    }
+
+    #[test]
+    fn load_store_with_io_bucket_files_load_in_list_order_and_progress_folds() {
+        let io = MemStoreIo::default();
+        let apg_root = Path::new("/mem/apg");
+        let dir = apg_root.join(".trans").join("plan");
+
+        let phase = |n: u32| Record::PlanPhase {
+            fqn: format!("foo/plan.phase-{n:02}"),
+            number: n,
+            title: format!("P{n}"),
+            deliverable: "D".into(),
+            status: "pending".into(),
+            completion: None,
+        };
+        let task = |fqn: &str, status: &str| Record::Task {
+            fqn: fqn.into(),
+            title: "T".into(),
+            status: status.into(),
+        };
+
+        io.write(&dir.join("phase-10.jsonl"), &[phase(10)], false)
+            .unwrap();
+        io.write(&dir.join("phase-2.jsonl"), &[phase(2)], false)
+            .unwrap();
+        io.write(
+            &dir.join("tasks-2.jsonl"),
+            &[
+                task("foo/plan.phase-02.task-1", ""),
+                task("foo/plan.phase-02.task-2", ""),
+                Record::AssignedTo {
+                    from: "foo/plan.phase-02.task-1".into(),
+                    to: "agent.implementer".into(),
+                },
+            ],
+            false,
+        )
+        .unwrap();
+        io.write(
+            &dir.join("planned.jsonl"),
+            &[Record::PlannedNode {
+                fqn: "rust.apg.cache".into(),
+                kind: "module".into(),
+                name: "cache".into(),
+                parent: "rust.apg".into(),
+            }],
+            false,
+        )
+        .unwrap();
+        io.write(
+            &dir.join("progress.jsonl"),
+            &[
+                task("foo/plan.phase-02.task-1", "started"),
+                task("foo/plan.phase-02.task-1", "done"),
+                task("foo/plan.phase-02.orphan", "done"),
+            ],
+            false,
+        )
+        .unwrap();
+
+        let records = load_store_with_io(&io, apg_root, "foo").unwrap();
+
+        // Phase files load in natural numeric order, then planned, then tasks;
+        // progress.jsonl contributes statuses only, never its own records.
+        let order: Vec<&str> = records
+            .iter()
+            .map(|r| match r {
+                Record::PlanPhase { fqn, .. } => fqn.as_str(),
+                Record::PlannedNode { fqn, .. } => fqn.as_str(),
+                Record::Task { fqn, .. } => fqn.as_str(),
+                Record::AssignedTo { from, .. } => from.as_str(),
+                other => panic!("unexpected record {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                "foo/plan.phase-02",
+                "foo/plan.phase-10",
+                "rust.apg.cache",
+                "foo/plan.phase-02.task-1",
+                "foo/plan.phase-02.task-2",
+                "foo/plan.phase-02.task-1",
+            ]
+        );
+
+        // Last progress line wins; a task with no progress line reads planned;
+        // the orphan progress line is ignored.
+        let status = |fqn: &str| {
+            records
+                .iter()
+                .find_map(|r| match r {
+                    Record::Task { fqn: f, status, .. } if f == fqn => Some(status.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no task {fqn}"))
+        };
+        assert_eq!(status("foo/plan.phase-02.task-1"), "done");
+        assert_eq!(status("foo/plan.phase-02.task-2"), "planned");
+        assert!(
+            !records.iter().any(
+                |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-02.orphan")
+            )
+        );
+    }
+
+    #[test]
+    fn load_store_with_io_companion_keeps_only_feedback_and_reviews() {
+        let io = MemStoreIo::default();
+        let apg_root = Path::new("/mem/apg");
+        let companion = apg_root.join(".trans").join("plans").join("foo.jsonl");
+        io.write(
+            &companion,
+            &[
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "D".into(),
+                    status: "pending".into(),
+                    completion: None,
+                },
+                Record::Feedback {
+                    fqn: "foo/feedback-1".into(),
+                    body: "b".into(),
+                    status: "open".into(),
+                    disposition: String::new(),
+                },
+                Record::Reviews {
+                    from: "foo/feedback-1".into(),
+                    to: "foo/plan.phase-01".into(),
+                },
+            ],
+            false,
+        )
+        .unwrap();
+
+        let records = load_store_with_io(&io, apg_root, "foo").unwrap();
+
+        assert_eq!(records.len(), 2);
+        assert!(matches!(&records[0], Record::Feedback { fqn, .. } if fqn == "foo/feedback-1"));
+        assert!(matches!(&records[1], Record::Reviews { from, .. } if from == "foo/feedback-1"));
+    }
+
+    #[test]
+    fn save_store_with_io_writes_only_changed_buckets_and_removes_empty_dir() {
+        let io = RecordingIo::default();
+        let apg_root = Path::new("/mem/apg");
+        let store_dir = apg_root.join(".trans").join("plan");
+        let stamps = StampSource::new();
+
+        let contains = Record::Contains {
+            from: "foo/plan.phase-01".into(),
+            to: "foo/plan.phase-01.task-1".into(),
+            properties: NodeProperties::default(),
+        };
+        let task = |status: &str| Record::Task {
+            fqn: "foo/plan.phase-01.task-1".into(),
+            title: "T".into(),
+            status: status.into(),
+        };
+        let records = vec![phase(1, None), contains, task("started")];
+
+        // First save writes only the non-empty buckets; absent empty ones
+        // (planned.jsonl, the companion) are not written.
+        save_store_with_io(&io, apg_root, "foo", &records, false, &stamps).unwrap();
+        assert_eq!(
+            io.writes.borrow().clone(),
+            vec![
+                store_dir.join("phase-1.jsonl"),
+                store_dir.join("tasks-1.jsonl"),
+                store_dir.join("progress.jsonl"),
+            ]
+        );
+        io.writes.borrow_mut().clear();
+
+        // An identical save leaves every bucket untouched.
+        save_store_with_io(&io, apg_root, "foo", &records, false, &stamps).unwrap();
+        assert!(io.writes.borrow().is_empty());
+
+        // A status-only transition rewrites progress.jsonl alone.
+        let mut changed = records.clone();
+        if let Some(Record::Task { status, .. }) = changed
+            .iter_mut()
+            .find(|r| matches!(r, Record::Task { .. }))
+        {
+            *status = "done".into();
+        }
+        save_store_with_io(&io, apg_root, "foo", &changed, false, &stamps).unwrap();
+        assert_eq!(
+            io.writes.borrow().clone(),
+            vec![store_dir.join("progress.jsonl")]
+        );
+        io.writes.borrow_mut().clear();
+        io.removes.borrow_mut().clear();
+
+        // An emptied plan removes every bucket file and then the empty dir.
+        save_store_with_io(&io, apg_root, "foo", &[], false, &stamps).unwrap();
+        assert_eq!(
+            io.writes.borrow().clone(),
+            vec![
+                store_dir.join("phase-1.jsonl"),
+                store_dir.join("tasks-1.jsonl"),
+                store_dir.join("progress.jsonl"),
+            ]
+        );
+        assert_eq!(io.removes.borrow().clone(), vec![store_dir.clone()]);
+        assert!(io.list(&store_dir).unwrap().is_empty());
+    }
+
+    #[test]
+    fn save_store_with_io_refuses_a_legacy_companion_and_accepts_feedback_only() {
+        let io = RecordingIo::default();
+        let apg_root = Path::new("/mem/apg");
+        let companion = apg_root.join(".trans").join("plans").join("foo.jsonl");
+        let legacy = Record::Task {
+            fqn: "foo/plan.phase-01.task-1".into(),
+            title: "T".into(),
+            status: "done".into(),
+        };
+        io.write(&companion, std::slice::from_ref(&legacy), false)
+            .unwrap();
+        io.writes.borrow_mut().clear();
+
+        let err = save_store_with_io(
+            &io,
+            apg_root,
+            "foo",
+            &[phase(1, None)],
+            false,
+            &StampSource::new(),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("legacy single-file plan"));
+        assert!(io.writes.borrow().is_empty());
+        assert!(io.removes.borrow().is_empty());
+        assert!(io.read(&companion).unwrap().is_some());
+
+        // A feedback-only companion is not legacy: the save runs and leaves it.
+        let feedback = Record::Feedback {
+            fqn: "foo/feedback-1".into(),
+            body: "b".into(),
+            status: "resolved".into(),
+            disposition: String::new(),
+        };
+        io.write(&companion, std::slice::from_ref(&feedback), false)
+            .unwrap();
+        io.writes.borrow_mut().clear();
+        save_store_with_io(
+            &io,
+            apg_root,
+            "foo",
+            &[phase(1, None), feedback],
+            false,
+            &StampSource::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            io.writes.borrow().clone(),
+            vec![apg_root.join(".trans").join("plan").join("phase-1.jsonl")]
+        );
+        assert!(io.read(&companion).unwrap().is_some());
+    }
+
+    #[test]
+    fn save_store_with_io_latches_only_a_completed_stamped_phase() {
+        let io = MemStoreIo::default();
+        let apg_root = Path::new("/mem/apg");
+        let store_dir = apg_root.join(".trans").join("plan");
+        let contains = |n: u32| Record::Contains {
+            from: format!("foo/plan.phase-{n:02}"),
+            to: format!("foo/plan.phase-{n:02}.task-1"),
+            properties: NodeProperties::default(),
+        };
+        let task = |n: u32, status: &str| Record::Task {
+            fqn: format!("foo/plan.phase-{n:02}.task-1"),
+            title: "T".into(),
+            status: status.into(),
+        };
+        let records = vec![
+            phase(1, None),
+            contains(1),
+            task(1, "done"),
+            phase(2, None),
+            contains(2),
+            task(2, "done"),
+            phase(3, None),
+            contains(3),
+            task(3, "started"),
+            phase(4, Some(true)),
+            task(4, "planned"),
+        ];
+        let stamps = StampSource::from_stamps(BTreeMap::from([
+            (1, "sha-1".to_string()),
+            (3, "sha-3".to_string()),
+        ]));
+
+        save_store_with_io(&io, apg_root, "foo", &records, false, &stamps).unwrap();
+
+        let completion_of = |n: u32| {
+            let text = io
+                .read(&store_dir.join(format!("phase-{n}.jsonl")))
+                .unwrap()
+                .unwrap_or_else(|| panic!("phase {n} file written"));
+            text.lines()
+                .filter_map(|line| crate::specs::parse_jsonl_line::<Record>(line, "test").unwrap())
+                .find_map(|r| match r {
+                    Record::PlanPhase {
+                        number, completion, ..
+                    } if number == n => Some(completion),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("phase {n} record present"))
+        };
+        // Phase 1: completed tasks + current stamp → latched.
+        assert_eq!(completion_of(1), Some(true));
+        // Phase 2: completed tasks, no stamp → unlatched.
+        assert_eq!(completion_of(2), None);
+        // Phase 3: stamped but a task is unfinished → unlatched.
+        assert_eq!(completion_of(3), None);
+        // Phase 4: already latched keeps the latch with no stamp.
+        assert_eq!(completion_of(4), Some(true));
+    }
+
+    /// Split-store layout decision table over the in-memory store: a save
+    /// writes exactly the `phase-<n>.jsonl` / `tasks-<n>.jsonl` /
+    /// `planned.jsonl` / companion / `progress.jsonl` file set for the
+    /// bucketed records, in phase → tasks → planned → companion → progress
+    /// order; a load reads the phase and task buckets back in natural numeric
+    /// order (`phase-2` before `phase-10`) with progress folded into task
+    /// status, and the companion's feedback last; a removed phase's files are
+    /// emptied out of the store and an absent store reads empty.
+    #[test]
+    fn split_store_layout_table_save_file_set_and_load_round_trip() {
+        let apg_root = Path::new("/mem/apg");
+        let store_dir = apg_root.join(".trans").join("plan");
+        let companion = apg_root.join(".trans").join("plans").join("foo.jsonl");
+        let records = vec![
+            phase(10, None),
+            phase(2, None),
+            contains_record(2, 1),
+            task_record(2, 1, "done"),
+            contains_record(10, 1),
+            task_record(10, 1, "started"),
+            Record::PlannedNode {
+                fqn: "rust.apg.cache".into(),
+                kind: "module".into(),
+                name: "cache".into(),
+                parent: "rust.apg".into(),
+            },
+            Record::Feedback {
+                fqn: "foo/feedback-1".into(),
+                body: "b".into(),
+                status: "open".into(),
+                disposition: String::new(),
+            },
+        ];
+
+        // bucket_records places each record's owning file: phase metadata and
+        // phase Contains in the phase bucket, definitions (status emptied) and
+        // plan-wide nodes in their buckets, statuses in progress, feedback in
+        // the companion.
+        let buckets = bucket_records("foo", &records);
+        assert_eq!(
+            buckets.phases.keys().copied().collect::<Vec<_>>(),
+            vec![2, 10]
+        );
+        assert_eq!(
+            buckets.tasks.keys().copied().collect::<Vec<_>>(),
+            vec![2, 10]
+        );
+        assert!(matches!(&buckets.tasks[&2][0], Record::Task { status, .. } if status.is_empty()));
+        assert!(matches!(&buckets.progress[0], Record::Task { status, .. } if status == "done"));
+        assert_eq!(buckets.planned.len(), 1);
+        assert_eq!(buckets.companion.len(), 1);
+
+        // A save writes exactly the non-empty buckets, in phase → tasks →
+        // planned → companion → progress order.
+        let io = RecordingIo::default();
+        save_store_with_io(&io, apg_root, "foo", &records, false, &StampSource::new()).unwrap();
+        assert_eq!(
+            io.writes.borrow().clone(),
+            vec![
+                store_dir.join("phase-2.jsonl"),
+                store_dir.join("phase-10.jsonl"),
+                store_dir.join("tasks-2.jsonl"),
+                store_dir.join("tasks-10.jsonl"),
+                store_dir.join("planned.jsonl"),
+                companion.clone(),
+                store_dir.join("progress.jsonl"),
+            ]
+        );
+        let names = |io: &RecordingIo| -> Vec<String> {
+            io.list(&store_dir)
+                .unwrap()
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        // The store directory lists its four bucket kinds in natural numeric
+        // order — phase-2 before phase-10 — and never the companion.
+        assert_eq!(
+            names(&io),
+            vec![
+                "phase-2.jsonl",
+                "phase-10.jsonl",
+                "planned.jsonl",
+                "progress.jsonl",
+                "tasks-2.jsonl",
+                "tasks-10.jsonl",
+            ]
+        );
+
+        // A load reads the buckets in that order with progress folded into each
+        // task's status, and the companion's feedback last.
+        let loaded = load_store_with_io(&io, apg_root, "foo").unwrap();
+        let summary: Vec<(&str, String)> = loaded
+            .iter()
+            .map(|r| match r {
+                Record::PlanPhase { fqn, .. } => ("phase", fqn.clone()),
+                Record::Contains { from, to, .. } => ("contains", format!("{from}->{to}")),
+                Record::PlannedNode { fqn, .. } => ("planned", fqn.clone()),
+                Record::Task { fqn, status, .. } => ("task", format!("{fqn}:{status}")),
+                Record::Feedback { fqn, .. } => ("feedback", fqn.clone()),
+                other => ("other", format!("{other:?}")),
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("phase", "foo/plan.phase-02".to_string()),
+                (
+                    "contains",
+                    "foo/plan.phase-02->foo/plan.phase-02.task-1".to_string()
+                ),
+                ("phase", "foo/plan.phase-10".to_string()),
+                (
+                    "contains",
+                    "foo/plan.phase-10->foo/plan.phase-10.task-1".to_string()
+                ),
+                ("planned", "rust.apg.cache".to_string()),
+                ("task", "foo/plan.phase-02.task-1:done".to_string()),
+                ("task", "foo/plan.phase-10.task-1:started".to_string()),
+                ("feedback", "foo/feedback-1".to_string()),
+            ]
+        );
+
+        // Removing phase 2 empties its phase and task files (the store's
+        // listed names feed the bucket set) while every unchanged bucket is
+        // left untouched; progress loses the removed task's line.
+        let reduced: Vec<Record> = records
+            .iter()
+            .filter(|r| {
+                !matches!(r, Record::PlanPhase { number: 2, .. })
+                    && !matches!(r, Record::Contains { from, .. } if from == "foo/plan.phase-02")
+                    && !matches!(r, Record::Task { fqn, .. } if fqn.starts_with("foo/plan.phase-02."))
+            })
+            .cloned()
+            .collect();
+        io.writes.borrow_mut().clear();
+        save_store_with_io(&io, apg_root, "foo", &reduced, false, &StampSource::new()).unwrap();
+        assert_eq!(
+            io.writes.borrow().clone(),
+            vec![
+                store_dir.join("phase-2.jsonl"),
+                store_dir.join("tasks-2.jsonl"),
+                store_dir.join("progress.jsonl"),
+            ]
+        );
+        assert_eq!(io.read(&store_dir.join("phase-2.jsonl")).unwrap(), None);
+        assert_eq!(io.read(&store_dir.join("tasks-2.jsonl")).unwrap(), None);
+        assert_eq!(
+            names(&io),
+            vec![
+                "phase-10.jsonl",
+                "planned.jsonl",
+                "progress.jsonl",
+                "tasks-10.jsonl",
+            ]
+        );
+
+        // An absent store with no records saves nothing and loads empty.
+        let fresh = RecordingIo::default();
+        save_store_with_io(&fresh, apg_root, "foo", &[], false, &StampSource::new()).unwrap();
+        assert!(fresh.writes.borrow().is_empty());
+        assert!(
+            load_store_with_io(&fresh, apg_root, "foo")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// Progress-fold decision table: `fold_progress` keeps the last line per
+    /// FQN, `task_status_or_planned` maps an absent or legacy `pending`
+    /// status to `planned` and passes every live status through, and a store
+    /// load applies the fold to the task definitions — last line wins, an
+    /// absent line reads `planned`, an orphan line names no task, and a
+    /// stored `pending` normalises to `planned`.
+    #[test]
+    fn progress_fold_table_last_wins_absent_planned_and_orphan_ignored() {
+        let t1 = "foo/plan.phase-01.task-1";
+        let t2 = "foo/plan.phase-01.task-2";
+        let line = |fqn: &str, status: &str| ProgressRecord {
+            fqn: fqn.into(),
+            status: status.into(),
+        };
+        type FoldCase = (Vec<ProgressRecord>, Vec<(&'static str, &'static str)>);
+        let cases: Vec<FoldCase> = vec![
+            (vec![], vec![]),
+            (vec![line(t1, "done")], vec![(t1, "done")]),
+            (
+                vec![line(t1, "started"), line(t1, "done")],
+                vec![(t1, "done")],
+            ),
+            (
+                vec![line(t1, "done"), line(t1, "started")],
+                vec![(t1, "started")],
+            ),
+            (
+                vec![line(t2, "cancelled"), line(t1, "done")],
+                vec![(t1, "done"), (t2, "cancelled")],
+            ),
+        ];
+        for (lines, expected) in cases {
+            let folded: Vec<(String, String)> = fold_progress(lines).into_iter().collect();
+            let want: Vec<(String, String)> = expected
+                .into_iter()
+                .map(|(f, s)| (f.to_string(), s.to_string()))
+                .collect();
+            assert_eq!(folded, want);
+        }
+
+        for (stored, expected) in [
+            ("", "planned"),
+            ("pending", "planned"),
+            ("planned", "planned"),
+            ("started", "started"),
+            ("done", "done"),
+            ("cancelled", "cancelled"),
+        ] {
+            assert_eq!(task_status_or_planned(stored), expected, "{stored:?}");
+        }
+
+        let io = MemStoreIo::default();
+        let apg_root = Path::new("/mem/apg");
+        let store_dir = apg_root.join(".trans").join("plan");
+        io.write(
+            &store_dir.join("tasks-1.jsonl"),
+            &[
+                task_record(1, 1, ""),
+                task_record(1, 2, ""),
+                task_record(1, 3, ""),
+            ],
+            false,
+        )
+        .unwrap();
+        io.write(
+            &store_dir.join("progress.jsonl"),
+            &[
+                task_record(1, 1, "started"),
+                task_record(1, 1, "done"),
+                task_record(1, 2, "pending"),
+                task_record(1, 9, "done"),
+            ],
+            false,
+        )
+        .unwrap();
+
+        let records = load_store_with_io(&io, apg_root, "foo").unwrap();
+        let statuses: Vec<(&str, &str)> = records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Task { fqn, status, .. } => Some((fqn.as_str(), status.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                ("foo/plan.phase-01.task-1", "done"),
+                ("foo/plan.phase-01.task-2", "planned"),
+                ("foo/plan.phase-01.task-3", "planned"),
+            ]
+        );
+        assert!(
+            !records.iter().any(
+                |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-9")
+            )
+        );
+    }
+
+    /// Whole-plan render decision table: `render_plan_markdown` orders phases
+    /// by numeric FQN index (never store order), emits the `# Plan — {project}`
+    /// header and the fixed phase-table header, fills each row's Status
+    /// (`done` only when `phase_completion` holds; blocking feedback keeps a
+    /// stamped done-task phase `pending`), Review (sha8 or `none`), Stage
+    /// (`phase_stage_position`), Deliverable and short-id Prereq join, and
+    /// marks each section heading (` (complete)`, `[green]`/`[unreviewed]`).
+    /// Its sections render the phase task lines: three-way checked marks by
+    /// status, operation edges (with a rename/move destination arrow), and
+    /// numeric task ordering through `task_index`.
+    #[test]
+    fn render_plan_markdown_table_format_order_and_markers() {
+        let phase_row = |n: u32| Record::PlanPhase {
+            fqn: format!("foo/plan.phase-{n:02}"),
+            number: n,
+            title: format!("P{n}"),
+            deliverable: format!("D{n}"),
+            status: "pending".into(),
+            completion: None,
+        };
+        let mut records = vec![
+            phase_row(10),
+            phase_row(2),
+            phase_row(1),
+            contains_record(10, 1),
+            task_record(10, 1, "done"),
+            Record::Feedback {
+                fqn: "foo/feedback-1".into(),
+                body: "open".into(),
+                status: "open".into(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "foo/feedback-1".into(),
+                to: "foo/plan.phase-10".into(),
+            },
+            Record::Gates {
+                from: "foo/plan.phase-02".into(),
+                to: "foo/plan.phase-10".into(),
+            },
+            Record::Gates {
+                from: "foo/plan.phase-02".into(),
+                to: "foo/plan.phase-01".into(),
+            },
+            // Phase 2's tasks are deliberately out of numeric order and mix
+            // terminal statuses; phase 1 carries the operation edges.
+            contains_record(2, 10),
+            contains_record(2, 2),
+            contains_record(2, 1),
+            task_record(2, 10, "done"),
+            task_record(2, 2, "cancelled"),
+            task_record(2, 1, "done"),
+            contains_record(1, 1),
+            task_record(1, 1, "planned"),
+        ];
+        records.extend(
+            task_recs("struct", "modifies", "github.com/x/y.Store", "")
+                .into_iter()
+                .skip(1),
+        );
+        records.extend(
+            task_recs("module", "renames", "rust.apg.old", "rust.apg.new")
+                .into_iter()
+                .skip(1),
+        );
+        let stamps = BTreeMap::from([
+            (2u32, "0123456789abcdef".to_string()),
+            (10u32, "aabbccddeeff0011".to_string()),
+        ]);
+
+        let out = render_plan_markdown("foo", &records, &stamps).unwrap();
+
+        assert!(
+            out.starts_with(
+                "# Plan — foo\n\n## Phases\n\n| Phase | Status | Review | Stage | Deliverable | Prereq |\n|---|---|---|---|---|---|\n"
+            ),
+            "{out}"
+        );
+
+        // Table rows in numeric phase order with every cell derived: phase 1
+        // unreviewed/plan; phase 2 complete (done, sha8, implementation review,
+        // short-id prereqs joined); phase 10 pending (blocking feedback) while
+        // its stamp still reviews and stages it.
+        let rows = [
+            "| 1 | pending | none | plan | D1 |  |\n",
+            "| 2 | done | 01234567 | implementation review | D2 | plan.phase-10, plan.phase-01 |\n",
+            "| 10 | pending | aabbccdd | implementation review | D10 |  |\n",
+        ];
+        let mut at = 0;
+        for row in rows {
+            let pos = out[at..]
+                .find(row)
+                .unwrap_or_else(|| panic!("missing row {row:?}: {out}"))
+                + at;
+            at = pos + row.len();
+        }
+
+        // Section headings in the same numeric order with completion and review
+        // markers.
+        let headings = [
+            "## Phase 1 [unreviewed]\n",
+            "## Phase 2 (complete) [green]\n",
+            "## Phase 10 [green]\n",
+        ];
+        let mut at = 0;
+        for heading in headings {
+            let pos = out[at..]
+                .find(heading)
+                .unwrap_or_else(|| panic!("missing heading {heading:?}: {out}"))
+                + at;
+            at = pos + heading.len();
+        }
+
+        // Each section renders its review/stage lines and task lines: checked
+        // marks by status, numbered task order, and operation edges including
+        // the rename destination arrow.
+        assert!(
+            out.contains(
+                "## Phase 1 [unreviewed]\n\nreview: none\nstage: plan — 0/1 tasks done, 0 outstanding feedback\n\n**unassigned**\n- [ ] `foo/plan.phase-01.task-1` — T1\n  - struct modify `github.com/x/y.Store`\n  - module rename `rust.apg.old` -> `rust.apg.new`\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "## Phase 2 (complete) [green]\n\nreview: 01234567\nstage: implementation review — 3/3 tasks done, 0 outstanding feedback\n\n**unassigned**\n- [x] `foo/plan.phase-02.task-1` — T1\n- [-] `foo/plan.phase-02.task-2` — T2\n- [x] `foo/plan.phase-02.task-10` — T10\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "## Phase 10 [green]\n\nreview: aabbccdd\nstage: implementation review — 1/1 tasks done, 1 outstanding feedback\n\n**unassigned**\n- [x] `foo/plan.phase-10.task-1` — T1\n"
+            ),
+            "{out}"
+        );
+    }
+
+    /// Phase-gate validation table: `push_gate` refuses a self-gate and any
+    /// transitive cycle (naming the short cycle path) and admits a benign edge;
+    /// `link_phase_edges` replaces the phase's own outgoing gates once, keeps
+    /// incoming gates and other phases, refuses a cycle or a non-numeric prereq.
+    #[test]
+    fn phase_gate_validation_table_cycle_refusal_and_set_semantics() {
+        let gate = |from: u32, to: u32| Record::Gates {
+            from: format!("foo/plan.phase-{from:02}"),
+            to: format!("foo/plan.phase-{to:02}"),
+        };
+        let phase_recs = || {
+            vec![
+                phase(1, None),
+                phase(2, None),
+                phase(3, None),
+                phase(4, None),
+            ]
+        };
+
+        assert!(push_gate("foo/plan.phase-01", "foo/plan.phase-04", &phase_recs()).is_ok());
+        let err = push_gate("foo/plan.phase-01", "foo/plan.phase-01", &phase_recs())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("would create a cycle"), "{err}");
+
+        let transitive = vec![gate(2, 1), gate(3, 2)];
+        let err = push_gate("foo/plan.phase-01", "foo/plan.phase-03", &transitive)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("would create a cycle"), "{err}");
+        assert!(err.contains("01 → 03"), "{err}");
+
+        let err = push_gate("foo/plan.phase-01", "foo/plan.phase-02", &[gate(2, 1)])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("would create a cycle"), "{err}");
+
+        // Outgoing gates are replaced once, incoming gates and other phases
+        // survive.
+        let mut records = phase_recs();
+        records.push(gate(2, 1));
+        records.push(gate(1, 4));
+        link_phase_edges("foo/plan.phase-01", &["3".into(), "4".into()], &mut records).unwrap();
+        let outgoing: Vec<&str> = records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Gates { from, to } if from == "foo/plan.phase-01" => Some(to.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            outgoing,
+            vec!["foo/plan.phase-03", "foo/plan.phase-04"],
+            "link sets outgoing gates"
+        );
+        assert!(
+            records.iter().any(|r| matches!(
+                r,
+                Record::Gates { from, to }
+                    if from == "foo/plan.phase-02" && to == "foo/plan.phase-01"
+            )),
+            "incoming gate survives: {records:?}"
+        );
+
+        // Re-linking replaces, never duplicates.
+        let mut records = phase_recs();
+        link_phase_edges("foo/plan.phase-01", &["3".into()], &mut records).unwrap();
+        link_phase_edges("foo/plan.phase-01", &["4".into()], &mut records).unwrap();
+        let outgoing: Vec<&str> = records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Gates { from, to } if from == "foo/plan.phase-01" => Some(to.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outgoing, vec!["foo/plan.phase-04"]);
+
+        let mut records = phase_recs();
+        records.push(gate(2, 1));
+        let err = link_phase_edges("foo/plan.phase-01", &["2".into()], &mut records)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("would create a cycle"), "{err}");
+
+        let mut records = phase_recs();
+        let err = link_phase_edges("foo/plan.phase-01", &["x".into()], &mut records)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bad phase number"), "{err}");
+    }
+
+    /// Verify-decision baseline over the pure `VerifyInputs`: a clean plan
+    /// passes with no problems. Each blocker class is pinned by its dedicated
+    /// table — unrealized planned nodes by
+    /// `verify_decision_unrealized_planned_node_table_language_root_tolerant`,
+    /// planned-modify licensing by
+    /// `verify_decision_planned_modify_licensing_table_earlier_phase_create_licenses`,
+    /// the required-stamp-names arm by
+    /// `verify_decision_required_stamp_evidence_table`, the feedback-status
+    /// arm by `verify_decision_feedback_status_table_open_actioned_refuse_resolved_terminal`,
+    /// and the coverage arm by
+    /// `verify_decision_coverage_tolerance_table_language_root_and_delta_claims`.
+    /// `verify_decision` reads only the inputs: no filesystem, database, git
+    /// or process.
+    #[test]
+    fn verify_decision_baseline_table_green() {
+        assert_eq!(verify_decision(&verify_inputs_baseline()), Ok(Vec::new()));
+    }
+
+    /// Required-stamp-name decision table over the pure `VerifyInputs`: the arm
+    /// reads the injected `stamp_gate` refusal alone (required names come from
+    /// the inputs, never derived from the plan records), empty evidence passes
+    /// even with open unlatched phases in the records, and missing or stale
+    /// names are refused and named — each named in its label's segment, the two
+    /// segments joined by `; `, with the reissue hint naming `inputs.project`.
+    /// `verify_decision` reads only the inputs: no filesystem, database, git or
+    /// process.
+    #[test]
+    fn verify_decision_required_stamp_evidence_table() {
+        // Current evidence (no missing and no stale names) passes, even with an
+        // unlatched second phase in the records: the required set is the
+        // injected `stamp_gate`, not names derived from the records.
+        let mut green = verify_inputs_baseline();
+        green.records.push(phase(2, None));
+        green.records.push(contains_record(2, 1));
+        green.records.push(task_record(2, 1, "planned"));
+        assert_eq!(verify_decision(&green), Ok(Vec::new()));
+
+        type Case = (
+            &'static str,
+            fn(&mut VerifyInputs),
+            Vec<&'static str>,
+            Vec<&'static str>,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "missing single name is refused and named",
+                |i| i.stamp_gate.missing = vec!["review:plan-skeleton".into()],
+                vec![
+                    "required stamp evidence is incomplete — missing: review:plan-skeleton — issue each required stamp with `apg plan stamp foo <name>` (a stale stamp must be re-issued)",
+                ],
+                vec!["stale (the content changed since the stamp was issued)"],
+            ),
+            (
+                "missing names are all named in order",
+                |i| {
+                    i.stamp_gate.missing = vec![
+                        "lint:requirements".into(),
+                        "review:domain".into(),
+                        "review:plan-phase-1".into(),
+                    ]
+                },
+                vec![
+                    "missing: lint:requirements, review:domain, review:plan-phase-1 — issue each required stamp with `apg plan stamp foo <name>`",
+                ],
+                vec!["stale (the content changed since the stamp was issued)"],
+            ),
+            (
+                "stale single name is refused and named with the reissue wording",
+                |i| i.stamp_gate.stale = vec!["review:domain".into()],
+                vec![
+                    "required stamp evidence is incomplete — stale (the content changed since the stamp was issued): review:domain — issue each required stamp with `apg plan stamp foo <name>` (a stale stamp must be re-issued)",
+                ],
+                vec!["missing:"],
+            ),
+            (
+                "stale names are all named in order",
+                |i| i.stamp_gate.stale = vec!["lint:domain".into(), "review:plan-phase-1".into()],
+                vec![
+                    "stale (the content changed since the stamp was issued): lint:domain, review:plan-phase-1",
+                ],
+                vec!["missing:"],
+            ),
+            (
+                "missing and stale segments both named, joined by a semicolon",
+                |i| {
+                    i.stamp_gate.missing = vec!["review:plan-skeleton".into()];
+                    i.stamp_gate.stale = vec!["review:domain".into()];
+                },
+                vec![
+                    "required stamp evidence is incomplete — missing: review:plan-skeleton; stale (the content changed since the stamp was issued): review:domain — issue each required stamp with `apg plan stamp foo <name>`",
+                ],
+                vec![],
+            ),
+            (
+                "names come from the inputs alone, not from the records, and the hint names inputs.project",
+                |i| {
+                    i.project = "bar".into();
+                    i.records.push(phase(2, None));
+                    i.records.push(contains_record(2, 1));
+                    i.records.push(task_record(2, 1, "planned"));
+                    i.stamp_gate.missing = vec!["review:plan-phase-1".into()];
+                },
+                vec![
+                    "missing: review:plan-phase-1 — issue each required stamp with `apg plan stamp bar <name>`",
+                ],
+                vec![
+                    "lint:requirements",
+                    "review:plan-phase-2",
+                    "review:plan-holistic",
+                    "review:plan-skeleton",
+                    "apg plan stamp foo",
+                    "stale (the content changed since the stamp was issued)",
+                ],
+            ),
+        ];
+        for (case, mutate, needles, absent) in cases {
+            let mut inputs = verify_inputs_baseline();
+            mutate(&mut inputs);
+            let Err(problems) = verify_decision(&inputs) else {
+                panic!("{case}: expected a blocked verdict, got green");
+            };
+            assert_eq!(problems.len(), 1, "{case}: {problems:?}");
+            for needle in needles {
+                assert!(
+                    problems[0].contains(needle),
+                    "{case}: {needle:?} missing from {problems:?}"
+                );
+            }
+            for needle in absent {
+                assert!(
+                    !problems[0].contains(needle),
+                    "{case}: {needle:?} unexpectedly present in {problems:?}"
+                );
+            }
+        }
+    }
+
+    /// Feedback-status decision table over the pure `VerifyInputs`: the arm
+    /// judges derived status only — a folded `open` or `actioned` item blocks
+    /// and is named, a folded `resolved` item is terminal, and the folded log
+    /// outranks the transient mirror for an item it opened (a stale mirror
+    /// `open` does not reopen a folded `resolved` item, and a mirror `resolved`
+    /// does not rescue a folded `open`). An event-less item (absent from
+    /// `folded`) falls back to its mirror status: `open`/`actioned` block and
+    /// `resolved` passes. Every blocker is named sorted on one refusal.
+    /// `verify_decision` reads only the inputs: no filesystem, database, git
+    /// or process. The blocker-7 touched-file scenario is pinned by
+    /// `verify_decision_resolved_plan_task_feedback_stays_terminal_after_touched_file_commit`.
+    #[test]
+    fn verify_decision_feedback_status_table_open_actioned_refuse_resolved_terminal() {
+        // Green legs: terminal items pass without a refusal.
+        let mut stale_mirror = verify_inputs_baseline();
+        stale_mirror
+            .mirror_feedback
+            .insert("foo/feedback-1".into(), "open".into());
+        assert_eq!(
+            verify_decision(&stale_mirror),
+            Ok(Vec::new()),
+            "a folded resolved item outranks a stale mirror open"
+        );
+
+        let mut eventless_resolved = verify_inputs_baseline();
+        eventless_resolved.folded_feedback.clear();
+        assert_eq!(
+            verify_decision(&eventless_resolved),
+            Ok(Vec::new()),
+            "an event-less mirror resolved item passes"
+        );
+
+        type Case = (&'static str, fn(&mut VerifyInputs), Vec<&'static str>);
+        let refusal =
+            "unresolved review feedback: foo/feedback-1 — resolve every `Feedback` before verify";
+        let cases: Vec<Case> = vec![
+            (
+                "folded open blocks and is named, outranking a mirror resolved",
+                |i| {
+                    i.folded_feedback
+                        .insert("foo/feedback-1".into(), ("open".into(), None));
+                },
+                vec![refusal],
+            ),
+            (
+                "folded actioned blocks and is named",
+                |i| {
+                    i.folded_feedback
+                        .insert("foo/feedback-1".into(), ("actioned".into(), None));
+                },
+                vec![refusal],
+            ),
+            (
+                "event-less mirror open blocks and is named",
+                |i| {
+                    i.folded_feedback.clear();
+                    i.mirror_feedback
+                        .insert("foo/feedback-1".into(), "open".into());
+                },
+                vec![refusal],
+            ),
+            (
+                "event-less mirror actioned blocks and is named",
+                |i| {
+                    i.folded_feedback.clear();
+                    i.mirror_feedback
+                        .insert("foo/feedback-1".into(), "actioned".into());
+                },
+                vec![refusal],
+            ),
+            (
+                "every unresolved item is named in sorted order across folded and mirror fallback",
+                |i| {
+                    i.folded_feedback
+                        .insert("foo/feedback-b".into(), ("open".into(), None));
+                    i.folded_feedback
+                        .insert("foo/feedback-c".into(), ("actioned".into(), None));
+                    i.mirror_feedback
+                        .insert("foo/feedback-a".into(), "open".into());
+                },
+                vec![
+                    "unresolved review feedback: foo/feedback-a, foo/feedback-b, foo/feedback-c — resolve every `Feedback` before verify",
+                ],
+            ),
+        ];
+        for (case, mutate, needles) in cases {
+            let mut inputs = verify_inputs_baseline();
+            mutate(&mut inputs);
+            let Err(problems) = verify_decision(&inputs) else {
+                panic!("{case}: expected a blocked verdict, got green");
+            };
+            assert_eq!(problems.len(), 1, "{case}: {problems:?}");
+            for needle in needles {
+                assert!(
+                    problems[0].contains(needle),
+                    "{case}: {needle:?} missing from {problems:?}"
+                );
+            }
+        }
+    }
+
+    /// Blocker-7 int decision over the pure `VerifyInputs`: a resolved
+    /// plan-task-targeted feedback item stays terminal when a later commit
+    /// touches a code file the task's operation edges name. The task target's
+    /// content fold is its own task definition, so the touched-file commit
+    /// moves only the code universe — modelled here by adding the task's
+    /// `file modify` edge to the plan records and the touched `src/store.go`
+    /// File to the scanned universe — while the item stays folded `resolved`
+    /// with its recorded resolve sha and the mirror stays `resolved`. Verify
+    /// passes without re-resolving; the same touched-file inputs with the item
+    /// folded `open` refuse naming it, so the status and not the touched file
+    /// decides. Pure over `VerifyInputs`: no filesystem, database, git or
+    /// process.
+    #[test]
+    fn verify_decision_resolved_plan_task_feedback_stays_terminal_after_touched_file_commit() {
+        let mut inputs = verify_inputs_baseline();
+        inputs.records.push(Record::FileModify {
+            from: "foo/plan.phase-01.task-1".into(),
+            to: "src/store.go".into(),
+        });
+        inputs.records.push(Record::Feedback {
+            fqn: "foo/feedback-1".into(),
+            body: "rework the task".into(),
+            status: "resolved".into(),
+            disposition: String::new(),
+        });
+        inputs.records.push(Record::Reviews {
+            from: "foo/feedback-1".into(),
+            to: "foo/plan.phase-01.task-1".into(),
+        });
+        // The touched-file commit: `src/store.go` is now scanned code, and the
+        // item keeps the resolve sha recorded at resolve time — the task
+        // target's definition fold did not move.
+        inputs.scanned.insert("src/store.go".into());
+        inputs.folded_feedback.insert(
+            "foo/feedback-1".into(),
+            ("resolved".into(), Some("sha-at-resolve".into())),
+        );
+        assert_eq!(
+            verify_decision(&inputs),
+            Ok(Vec::new()),
+            "a resolved plan-task feedback item stays terminal after a commit touches a file the task's operation edges name"
+        );
+
+        // Control: the same touched-file inputs with the item folded `open`
+        // refuse and name it — the feedback status is the deciding arm.
+        inputs
+            .folded_feedback
+            .insert("foo/feedback-1".into(), ("open".into(), None));
+        let Err(problems) = verify_decision(&inputs) else {
+            panic!("an open item must block verify");
+        };
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains(
+                "unresolved review feedback: foo/feedback-1 — resolve every `Feedback` before verify"
+            ),
+            "{problems:?}"
+        );
+    }
+
+    /// Unrealized-planned-node decision table over the pure `VerifyInputs`:
+    /// the realization arm matches each planned node's
+    /// [`realization_candidates`] against the injected `present` snapshot,
+    /// tolerating the language root in either direction (a bare planned node
+    /// is realized by rooted scanned code and vice versa, and another root's
+    /// candidate realizes it) while keeping the identity exact and admitting
+    /// no double-rooted variant. A candidate present but still carrying
+    /// `status: planned` is not realized. Every blocker names the planned
+    /// kind and FQN. `verify_decision` reads only the inputs: no filesystem,
+    /// database, git or process.
+    #[test]
+    fn verify_decision_unrealized_planned_node_table_language_root_tolerant() {
+        let mut bare_planned = verify_inputs_baseline();
+        bare_planned
+            .records
+            .retain(|r| !matches!(r, Record::PlannedNode { .. }));
+        bare_planned.records.push(Record::PlannedNode {
+            fqn: "apg.cache".into(),
+            kind: "module".into(),
+            name: "cache".into(),
+            parent: "apg".into(),
+        });
+        bare_planned.present = BTreeSet::from(["rust.apg.cache".to_string()]);
+        assert_eq!(
+            verify_decision(&bare_planned),
+            Ok(Vec::new()),
+            "a bare planned node is realized by rooted scanned code"
+        );
+
+        let mut bare_present = verify_inputs_baseline();
+        bare_present.present = BTreeSet::from(["apg.cache".to_string()]);
+        assert_eq!(
+            verify_decision(&bare_present),
+            Ok(Vec::new()),
+            "a rooted planned node is realized by bare scanned code"
+        );
+
+        let mut other_root = verify_inputs_baseline();
+        other_root.present = BTreeSet::from(["go.apg.cache".to_string()]);
+        assert_eq!(
+            verify_decision(&other_root),
+            Ok(Vec::new()),
+            "a planned node is realized by another language root's candidate"
+        );
+
+        type Case = (&'static str, fn(&mut VerifyInputs), Vec<&'static str>);
+        let cases: Vec<Case> = vec![
+            (
+                "absent from the snapshot",
+                |i| i.present.clear(),
+                vec![
+                    "planned module node `rust.apg.cache` is not realized — a scan must find real code at its FQN before verify (missing or dangling code blocks verify)",
+                ],
+            ),
+            (
+                "present but still status: planned",
+                |i| {
+                    i.still_planned.insert("rust.apg.cache".into());
+                },
+                vec!["planned module node `rust.apg.cache` is not realized"],
+            ),
+            (
+                "only a double-rooted variant is no candidate",
+                |i| {
+                    i.present = BTreeSet::from(["rust.rust.apg.cache".to_string()]);
+                },
+                vec!["planned module node `rust.apg.cache` is not realized"],
+            ),
+            (
+                "only a different identity is not realized",
+                |i| {
+                    i.present = BTreeSet::from(["rust.apg.cachex".to_string()]);
+                },
+                vec!["planned module node `rust.apg.cache` is not realized"],
+            ),
+            (
+                "the planned kind is named in the refusal",
+                |i| {
+                    i.records
+                        .retain(|r| !matches!(r, Record::PlannedNode { .. }));
+                    i.records.push(Record::PlannedNode {
+                        fqn: "rust.apg.f".into(),
+                        kind: "function".into(),
+                        name: "f".into(),
+                        parent: "rust.apg".into(),
+                    });
+                    i.present.clear();
+                },
+                vec!["planned function node `rust.apg.f` is not realized"],
+            ),
+        ];
+        for (case, mutate, needles) in cases {
+            let mut inputs = verify_inputs_baseline();
+            mutate(&mut inputs);
+            let Err(problems) = verify_decision(&inputs) else {
+                panic!("{case}: expected a blocked verdict, got green");
+            };
+            assert_eq!(problems.len(), 1, "{case}: {problems:?}");
+            for needle in needles {
+                assert!(
+                    problems[0].contains(needle),
+                    "{case}: {needle:?} missing from {problems:?}"
+                );
+            }
+        }
+    }
+
+    /// Planned-modify licensing decision table over the pure `VerifyInputs`
+    /// (requirement `planned-node-modifies-is-licensed-by-an-earlier-creates`):
+    /// a `modifies` of a still-planned node is licensed only by another task's
+    /// `creates` of the same FQN in a strictly earlier plan phase — an earlier
+    /// phase's `creates` passes (the earliest creator among several licenses
+    /// it), while an absent creator, a same-phase creator and a later-phase
+    /// creator each refuse naming the planned target, the modifying task and
+    /// phase, and where one exists the earliest creator's phase. Repeated
+    /// identical modifies collapse to one gap; a `modifies` of non-planned
+    /// code is outside this arm. `verify_decision` reads only the inputs: no
+    /// filesystem, database, git or process.
+    #[test]
+    fn verify_decision_planned_modify_licensing_table_earlier_phase_create_licenses() {
+        const TARGET: &str = "rust.apg.cache";
+        fn task_fqn(phase: u32, k: u32) -> String {
+            format!("foo/plan.phase-{phase:02}.task-{k}")
+        }
+        fn modify(phase: u32, k: u32) -> Record {
+            Record::FunctionModify {
+                from: task_fqn(phase, k),
+                to: TARGET.into(),
+            }
+        }
+        fn create(phase: u32, k: u32) -> Record {
+            Record::FunctionCreate {
+                from: task_fqn(phase, k),
+                to: TARGET.into(),
+            }
+        }
+
+        // Green legs: an earlier-phase `creates` licenses the modify; the
+        // earliest creator among several licenses it; a `modifies` of
+        // non-planned code is outside this arm.
+        let mut earlier = verify_inputs_baseline();
+        earlier.records.push(phase(2, None));
+        earlier.records.push(task_record(1, 2, "planned"));
+        earlier.records.push(create(1, 2));
+        earlier.records.push(task_record(2, 1, "planned"));
+        earlier.records.push(modify(2, 1));
+        assert_eq!(
+            verify_decision(&earlier),
+            Ok(Vec::new()),
+            "an earlier-phase create licenses the modify"
+        );
+
+        let mut earliest = verify_inputs_baseline();
+        earliest.records.push(phase(2, None));
+        earliest.records.push(phase(3, None));
+        earliest.records.push(task_record(1, 2, "planned"));
+        earliest.records.push(create(1, 2));
+        earliest.records.push(task_record(2, 1, "planned"));
+        earliest.records.push(modify(2, 1));
+        earliest.records.push(task_record(3, 1, "planned"));
+        earliest.records.push(create(3, 1));
+        assert_eq!(
+            verify_decision(&earliest),
+            Ok(Vec::new()),
+            "the earliest create licenses even when a later one exists"
+        );
+
+        let mut real_code = verify_inputs_baseline();
+        real_code.records.push(phase(2, None));
+        real_code.records.push(task_record(2, 1, "planned"));
+        real_code.records.push(Record::FileModify {
+            from: task_fqn(2, 1),
+            to: "src/store.go".into(),
+        });
+        assert_eq!(
+            verify_decision(&real_code),
+            Ok(Vec::new()),
+            "a modifies of non-planned code is outside the licensing arm"
+        );
+
+        type Case = (&'static str, fn(&mut VerifyInputs), Vec<&'static str>);
+        let cases: Vec<Case> = vec![
+            (
+                "absent creator refuses naming the planned target",
+                |i| {
+                    i.records.push(phase(2, None));
+                    i.records.push(task_record(2, 1, "planned"));
+                    i.records.push(modify(2, 1));
+                },
+                vec![
+                    "unlicensed planned-node modifies: planned node `rust.apg.cache` is `modifies`d by `foo/plan.phase-02.task-1` (phase 2) but no plan task `creates` it — a `modifies` of a planned FQN requires another task's `creates` of the same FQN in an earlier phase",
+                ],
+            ),
+            (
+                "same-phase creator refuses",
+                |i| {
+                    i.records.push(phase(2, None));
+                    i.records.push(task_record(2, 1, "planned"));
+                    i.records.push(modify(2, 1));
+                    i.records.push(task_record(2, 2, "planned"));
+                    i.records.push(create(2, 2));
+                },
+                vec![
+                    "planned node `rust.apg.cache` is `modifies`d by `foo/plan.phase-02.task-1` (phase 2) but its earliest `creates` is in phase 2 — the creator must be in a strictly earlier phase",
+                ],
+            ),
+            (
+                "later-phase creator refuses naming both phases",
+                |i| {
+                    i.records.push(phase(2, None));
+                    i.records.push(task_record(1, 2, "planned"));
+                    i.records.push(modify(1, 2));
+                    i.records.push(task_record(2, 1, "planned"));
+                    i.records.push(create(2, 1));
+                },
+                vec![
+                    "planned node `rust.apg.cache` is `modifies`d by `foo/plan.phase-01.task-2` (phase 1) but its earliest `creates` is in phase 2 — the creator must be in a strictly earlier phase",
+                ],
+            ),
+        ];
+        for (case, mutate, needles) in cases {
+            let mut inputs = verify_inputs_baseline();
+            mutate(&mut inputs);
+            let Err(problems) = verify_decision(&inputs) else {
+                panic!("{case}: expected a blocked verdict, got green");
+            };
+            assert_eq!(problems.len(), 1, "{case}: {problems:?}");
+            for needle in needles {
+                assert!(
+                    problems[0].contains(needle),
+                    "{case}: {needle:?} missing from {problems:?}"
+                );
+            }
+        }
+
+        // Repeated identical modifies collapse to one gap.
+        let mut repeated = verify_inputs_baseline();
+        repeated.records.push(phase(2, None));
+        repeated.records.push(task_record(2, 1, "planned"));
+        repeated.records.push(modify(2, 1));
+        repeated.records.push(modify(2, 1));
+        let Err(problems) = verify_decision(&repeated) else {
+            panic!("expected a blocked verdict, got green");
+        };
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(
+            problems[0].matches("no plan task `creates` it").count(),
+            1,
+            "{problems:?}"
+        );
+    }
+
+    /// Coverage-tolerance decision table over the pure `VerifyInputs`: the
+    /// delta's added and removed `implemented-by` claims (and a re-pointed
+    /// claim's both ends) are obligations each plan task operation edge touches
+    /// by language-agnostic identity — the language root is tolerated in either
+    /// direction while the crate/package identity and module path stay exact.
+    /// A surviving implementation `implemented-by` or durable Note `details`
+    /// claim on code a task `deletes` is deletion drift, refused unless the
+    /// delta removes or repoints the claim, and an uncovered claim's suggestion
+    /// names the verb its code-universe status calls for (`modifies` for
+    /// scanned code, `creates` otherwise). `verify_decision` reads only the
+    /// inputs: no filesystem, database, git or process.
+    #[test]
+    fn verify_decision_coverage_tolerance_table_language_root_and_delta_claims() {
+        fn touch(i: &mut VerifyInputs, kind: &str, verb: &str, target: &str) {
+            i.records
+                .extend(task_recs(kind, verb, target, "").into_iter().skip(1));
+        }
+
+        // Language-root tolerance in both directions: a rooted claim is touched
+        // by a bare target and a bare claim by a rooted target.
+        let mut rooted_claim = verify_inputs_baseline();
+        rooted_claim.delta.added_claims =
+            vec![("solution.component.x".into(), "rust.apg.cover".into())];
+        touch(&mut rooted_claim, "struct", "modifies", "apg.cover");
+        assert_eq!(
+            verify_decision(&rooted_claim),
+            Ok(Vec::new()),
+            "a bare target must cover a rooted claim"
+        );
+
+        let mut bare_claim = verify_inputs_baseline();
+        bare_claim.delta.added_claims = vec![("solution.component.y".into(), "apg.plain".into())];
+        touch(&mut bare_claim, "struct", "modifies", "rust.apg.plain");
+        assert_eq!(
+            verify_decision(&bare_claim),
+            Ok(Vec::new()),
+            "a rooted target must cover a bare claim"
+        );
+
+        // A delta added claim touched by a task operation edge is covered.
+        let mut added_touched = verify_inputs_baseline();
+        added_touched.delta.added_claims = vec![(
+            "solution.component.added".into(),
+            "github.com/x/y.Added".into(),
+        )];
+        touch(
+            &mut added_touched,
+            "struct",
+            "modifies",
+            "github.com/x/y.Added",
+        );
+        assert_eq!(
+            verify_decision(&added_touched),
+            Ok(Vec::new()),
+            "an added claim touched by a task operation edge is covered"
+        );
+
+        // A delta removed claim touched by a `deletes` is covered, and with no
+        // surviving claim on the deleted code there is no deletion drift.
+        let mut removed_touched = verify_inputs_baseline();
+        removed_touched.delta.removed_claims = vec![(
+            "solution.component.legacy".into(),
+            "github.com/x/y.Old".into(),
+        )];
+        touch(
+            &mut removed_touched,
+            "struct",
+            "deletes",
+            "github.com/x/y.Old",
+        );
+        assert_eq!(
+            verify_decision(&removed_touched),
+            Ok(Vec::new()),
+            "a removed claim touched by a deletes is covered"
+        );
+
+        // Reconcile a deletion by repointing the claim in the same delta: the
+        // old target is deleted, the new target created, and only the new
+        // target survives — both delta ends are touched and no drift remains.
+        let mut repointed = verify_inputs_baseline();
+        repointed.delta.added_claims = vec![(
+            "solution.component.legacy".into(),
+            "github.com/x/y.New".into(),
+        )];
+        repointed.delta.removed_claims = vec![(
+            "solution.component.legacy".into(),
+            "github.com/x/y.Old".into(),
+        )];
+        repointed.delta.surviving_claims = vec![(
+            "solution.component.legacy".into(),
+            "github.com/x/y.New".into(),
+        )];
+        touch(&mut repointed, "struct", "deletes", "github.com/x/y.Old");
+        touch(&mut repointed, "struct", "creates", "github.com/x/y.New");
+        assert_eq!(
+            verify_decision(&repointed),
+            Ok(Vec::new()),
+            "a repointed claim reconciled in the delta clears deletion drift"
+        );
+
+        // Deleting code in a different package is not the claimed code: the
+        // package path stays exact.
+        let mut other_package_delete = verify_inputs_baseline();
+        other_package_delete.delta.surviving_claims = vec![(
+            "solution.component.owned".into(),
+            "github.com/x/y/Owned".into(),
+        )];
+        touch(
+            &mut other_package_delete,
+            "struct",
+            "deletes",
+            "github.com/x/z/Owned",
+        );
+        assert_eq!(
+            verify_decision(&other_package_delete),
+            Ok(Vec::new()),
+            "a delete under a different package path must not drift the claim"
+        );
+
+        type Case = (&'static str, fn(&mut VerifyInputs), Vec<&'static str>);
+        let cases: Vec<Case> = vec![
+            (
+                "package identity stays exact",
+                |i| {
+                    i.scanned.insert("github.com/x/y.Store".into());
+                    i.delta.added_claims = vec![(
+                        "solution.component.pkg".into(),
+                        "github.com/x/y.Store".into(),
+                    )];
+                    touch(i, "struct", "modifies", "github.com/x/z.Store");
+                },
+                vec![
+                    "coverage incomplete: solution node `solution.component.pkg` implemented-by `github.com/x/y.Store` is touched by no plan task",
+                    "add one with `--verb modifies --fqn github.com/x/y.Store`",
+                ],
+            ),
+            (
+                "crate identity stays exact",
+                |i| {
+                    i.delta.added_claims =
+                        vec![("solution.component.crate".into(), "rust.apg.cover".into())];
+                    touch(i, "struct", "modifies", "rust.other.cover");
+                },
+                vec![
+                    "coverage incomplete: solution node `solution.component.crate` implemented-by `rust.apg.cover` is touched by no plan task",
+                    "add one with `--verb creates --fqn rust.apg.cover`",
+                ],
+            ),
+            (
+                "module path stays exact",
+                |i| {
+                    i.delta.added_claims =
+                        vec![("solution.component.module".into(), "rust.apg.cover".into())];
+                    touch(i, "struct", "modifies", "rust.apg.sub.cover");
+                },
+                vec![
+                    "solution node `solution.component.module` implemented-by `rust.apg.cover` is touched by no plan task",
+                    "add one with `--verb creates --fqn rust.apg.cover`",
+                ],
+            ),
+            (
+                "uncovered added claim names the scanned-universe verb",
+                |i| {
+                    i.scanned.insert("rust.apg.x".into());
+                    i.delta.added_claims =
+                        vec![("solution.component.x".into(), "rust.apg.x".into())];
+                },
+                vec![
+                    "coverage incomplete: solution node `solution.component.x` implemented-by `rust.apg.x` is touched by no plan task",
+                    "add one with `--verb modifies --fqn rust.apg.x`",
+                ],
+            ),
+            (
+                "uncovered removed claim is an obligation too",
+                |i| {
+                    i.delta.removed_claims = vec![(
+                        "solution.component.legacy".into(),
+                        "github.com/x/y.Old".into(),
+                    )];
+                },
+                vec![
+                    "coverage incomplete: solution node `solution.component.legacy` implemented-by `github.com/x/y.Old` is touched by no plan task",
+                    "add one with `--verb creates --fqn github.com/x/y.Old`",
+                ],
+            ),
+            (
+                "surviving implemented-by claim on deleted code is deletion drift",
+                |i| {
+                    i.delta.surviving_claims = vec![(
+                        "solution.component.owned".into(),
+                        "github.com/x/y/Owned".into(),
+                    )];
+                    touch(i, "struct", "deletes", "github.com/x/y/Owned");
+                },
+                vec![
+                    "coverage incomplete: solution node `solution.component.owned` still claims code `github.com/x/y/Owned` that a plan task `deletes`",
+                    "reconcile or repoint the `implemented-by` claim",
+                ],
+            ),
+            (
+                "surviving details claim on deleted code is deletion drift",
+                |i| {
+                    i.delta.surviving_details_claims = vec![(
+                        "implementation.note.design".into(),
+                        "github.com/x/y/Owned".into(),
+                    )];
+                    touch(i, "struct", "deletes", "github.com/x/y/Owned");
+                },
+                vec![
+                    "coverage incomplete: note `implementation.note.design` still claims code `github.com/x/y/Owned` through a `details` edge that a plan task `deletes`",
+                    "reconcile or repoint the `details` edge",
+                ],
+            ),
+            (
+                "deletion drift tolerates the language root in the deleted target",
+                |i| {
+                    i.delta.surviving_claims =
+                        vec![("solution.component.owned".into(), "apg.owned".into())];
+                    touch(i, "struct", "deletes", "rust.apg.owned");
+                },
+                vec![
+                    "coverage incomplete: solution node `solution.component.owned` still claims code `apg.owned` that a plan task `deletes`",
+                ],
+            ),
+        ];
+        for (case, mutate, needles) in cases {
+            let mut inputs = verify_inputs_baseline();
+            mutate(&mut inputs);
+            let Err(problems) = verify_decision(&inputs) else {
+                panic!("{case}: expected a blocked verdict, got green");
+            };
+            assert_eq!(problems.len(), 1, "{case}: {problems:?}");
+            for needle in needles {
+                assert!(
+                    problems[0].contains(needle),
+                    "{case}: {needle:?} missing from {problems:?}"
+                );
+            }
+        }
+    }
+
+    /// Pure planned-add decision table: the node-kind refusal, the
+    /// real-scanned-code refusal naming the injected label (default `code`),
+    /// the already-declared re-add refusal naming the retired update and the
+    /// grouped `planned rm` command (from the injected planned universe and
+    /// from a `Record::PlannedNode` in the records), and the appended
+    /// PlannedNode (+ parent Contains) records for an absent FQN. The label
+    /// provider is only called on the Real refusal path.
+    #[test]
+    fn plan_add_planned_decision_table() {
+        let records = || vec![phase(1, None)];
+        let scanned: BTreeSet<String> = ["rust.apg.real"].into_iter().map(String::from).collect();
+        let planned: BTreeSet<String> =
+            ["rust.apg.pending"].into_iter().map(String::from).collect();
+        let universes = || (scanned.clone(), planned.clone());
+        let no_label = || None::<String>;
+        let function_label = || Some("Function".to_string());
+
+        // Node-kind check refuses first and never reads the label.
+        let err = plan_add_planned_decision(
+            &records(),
+            "interface",
+            "rust.apg.fresh",
+            "fresh",
+            None,
+            universes(),
+            || panic!("label read on a node-kind refusal"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "planned node kind must be module/file/struct/function, got `interface`"
+        );
+
+        // Real scanned code refuses naming the injected label.
+        let err = plan_add_planned_decision(
+            &records(),
+            "function",
+            "rust.apg.real",
+            "real",
+            None,
+            universes(),
+            function_label,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "planned node `rust.apg.real` already resolves to a `Function` code node — a plan never plans existing code (plan the delta, not the present)"
+        );
+
+        // A label that resolves to None degrades to the default `code`.
+        let err = plan_add_planned_decision(
+            &records(),
+            "function",
+            "rust.apg.real",
+            "real",
+            None,
+            universes(),
+            no_label,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "planned node `rust.apg.real` already resolves to a `code` code node — a plan never plans existing code (plan the delta, not the present)"
+        );
+
+        // Already declared in the injected planned universe: names the retired
+        // update and the grouped rm command for the project derived from the
+        // plan records.
+        let err = plan_add_planned_decision(
+            &records(),
+            "function",
+            "rust.apg.pending",
+            "pending",
+            None,
+            universes(),
+            || panic!("label read on a pending refusal"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "planned node `rust.apg.pending` is already declared — updating a planned node is retired (remove it and re-declare it): `apg plan planned rm foo rust.apg.pending`"
+        );
+
+        // The records half of the planned universe: a Record::PlannedNode in
+        // the plan records refuses the re-add even with an empty injected
+        // planned set (task_verb_universes unions the two).
+        let mut with_record = records();
+        with_record.push(Record::PlannedNode {
+            fqn: "rust.apg.recorded".into(),
+            kind: "function".into(),
+            name: "recorded".into(),
+            parent: "rust.apg".into(),
+        });
+        let err = plan_add_planned_decision(
+            &with_record,
+            "function",
+            "rust.apg.recorded",
+            "recorded",
+            None,
+            (scanned.clone(), BTreeSet::new()),
+            || panic!("label read on a pending refusal"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "planned node `rust.apg.recorded` is already declared — updating a planned node is retired (remove it and re-declare it): `apg plan planned rm foo rust.apg.recorded`"
+        );
+
+        // An absent FQN (Drift) is accepted: the PlannedNode alone when it has
+        // no parent.
+        let added = plan_add_planned_decision(
+            &records(),
+            "module",
+            "rust.apg.fresh",
+            "fresh",
+            None,
+            universes(),
+            || panic!("label read on an accepted declaration"),
+        )
+        .unwrap();
+        assert_eq!(
+            added,
+            vec![Record::PlannedNode {
+                fqn: "rust.apg.fresh".into(),
+                kind: "module".into(),
+                name: "fresh".into(),
+                parent: String::new(),
+            }]
+        );
+
+        // With a parent it also appends the parent Contains record.
+        let added = plan_add_planned_decision(
+            &records(),
+            "function",
+            "rust.apg.fresh.run",
+            "run",
+            Some("rust.apg.fresh"),
+            universes(),
+            || panic!("label read on an accepted declaration"),
+        )
+        .unwrap();
+        assert_eq!(
+            added,
+            vec![
+                Record::PlannedNode {
+                    fqn: "rust.apg.fresh.run".into(),
+                    kind: "function".into(),
+                    name: "run".into(),
+                    parent: "rust.apg.fresh".into(),
+                },
+                Record::Contains {
+                    from: "rust.apg.fresh".into(),
+                    to: "rust.apg.fresh.run".into(),
+                    properties: NodeProperties::default(),
+                },
+            ]
+        );
+    }
+
+    /// Pure phase-add decision table: existing-phase refusal names both the
+    /// update and rm follow-ups; a self-gate and a transitive Gates cycle are
+    /// refused through `push_gate`; an accepted phase returns exactly the
+    /// PlanPhase + plan Contains (+ prereq-ordered Gates) records to append.
+    #[test]
+    fn plan_add_phase_records_table() {
+        let existing = vec![phase(1, None)];
+
+        // Existing phase refuses, naming both follow-ups.
+        let err = plan_add_phase_records("foo", &existing, "foo/plan", 1, "P1", "D", &[])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("apg plan phase update foo 1"), "{err}");
+        assert!(err.contains("apg plan phase rm foo 1"), "{err}");
+
+        // A self-gate is a cycle.
+        let err = plan_add_phase_records("foo", &existing, "foo/plan", 2, "P2", "D", &[2])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("would create a cycle"), "{err}");
+
+        // Transitive cycle: phase 1 is gated on 2, so adding phase 2 gated on 1
+        // closes the cycle.
+        let mut gated = existing.clone();
+        gated.push(Record::Gates {
+            from: "foo/plan.phase-01".into(),
+            to: "foo/plan.phase-02".into(),
+        });
+        let err = plan_add_phase_records("foo", &gated, "foo/plan", 2, "P2", "D", &[1])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("would create a cycle"), "{err}");
+
+        // No prereqs: exactly the PlanPhase and plan Contains records.
+        let added = plan_add_phase_records("foo", &[], "foo/plan", 1, "P1", "D", &[]).unwrap();
+        assert_eq!(
+            added,
+            vec![
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "D".into(),
+                    status: "pending".into(),
+                    completion: None,
+                },
+                Record::Contains {
+                    from: "foo/plan".into(),
+                    to: "foo/plan.phase-01".into(),
+                    properties: NodeProperties::default(),
+                },
+            ]
+        );
+
+        // With prereqs: Gates edges follow in the given order, after the
+        // PlanPhase and Contains records.
+        let added =
+            plan_add_phase_records("foo", &existing, "foo/plan", 2, "P2", "D", &[3, 1]).unwrap();
+        assert_eq!(
+            added,
+            vec![
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-02".into(),
+                    number: 2,
+                    title: "P2".into(),
+                    deliverable: "D".into(),
+                    status: "pending".into(),
+                    completion: None,
+                },
+                Record::Contains {
+                    from: "foo/plan".into(),
+                    to: "foo/plan.phase-02".into(),
+                    properties: NodeProperties::default(),
+                },
+                Record::Gates {
+                    from: "foo/plan.phase-02".into(),
+                    to: "foo/plan.phase-03".into(),
+                },
+                Record::Gates {
+                    from: "foo/plan.phase-02".into(),
+                    to: "foo/plan.phase-01".into(),
+                },
+            ]
+        );
+    }
+
+    /// Pure task-add decision table: a nonexistent phase and a latched
+    /// (complete/terminal) phase refuse naming the phase FQN; an existing task
+    /// refuses naming the update and rm follow-ups; assignment and operation
+    /// validation read the injected universes; and an accepted task returns
+    /// exactly the Task + AssignedTo + Implements + per-kind operation (+
+    /// renames/moves Target) + phase Contains records to append.
+    #[test]
+    fn plan_add_task_records_table() {
+        let scanned: BTreeSet<String> = ["rust.apg.real"].into_iter().map(String::from).collect();
+        let planned: BTreeSet<String> =
+            ["rust.apg.pending"].into_iter().map(String::from).collect();
+        let agents: BTreeSet<String> = ["agent.implementer"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let components: BTreeSet<String> = ["solution.component.x"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let universes = || {
+            (
+                agents.clone(),
+                components.clone(),
+                scanned.clone(),
+                planned.clone(),
+            )
+        };
+        let assigned = || vec!["agent.implementer".to_string()];
+        let op = |kind: &str, verb: &str, target: &str, new_fqn: &str| TaskOperation {
+            kind: kind.into(),
+            verb: verb.into(),
+            target: target.into(),
+            new_fqn: new_fqn.into(),
+        };
+        let existing_phase = vec![phase(1, None)];
+
+        // Nonexistent phase refuses, naming the phase FQN.
+        let err = plan_add_task_records(
+            "foo",
+            &[],
+            1,
+            1,
+            "T1",
+            &assigned(),
+            Some("solution.component.x"),
+            &[],
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("no such phase"), "{err}");
+        assert!(err.contains("foo/plan.phase-01"), "{err}");
+
+        // A latched (complete/terminal) phase refuses, naming the phase.
+        let err = plan_add_task_records(
+            "foo",
+            &[phase(1, Some(true))],
+            1,
+            1,
+            "T1",
+            &assigned(),
+            Some("solution.component.x"),
+            &[],
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("complete (terminal)"), "{err}");
+        assert!(err.contains("foo/plan.phase-01"), "{err}");
+
+        // Existing task refuses, naming both follow-ups.
+        let err = plan_add_task_records(
+            "foo",
+            &[phase(1, None), task_record(1, 1, "planned")],
+            1,
+            1,
+            "T1",
+            &assigned(),
+            Some("solution.component.x"),
+            &[],
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("apg plan task update foo 1 1"), "{err}");
+        assert!(err.contains("apg plan task rm foo 1 1"), "{err}");
+
+        // Assignment validation reads the injected Agent roster.
+        let err = plan_add_task_records(
+            "foo",
+            &existing_phase,
+            1,
+            1,
+            "T1",
+            &["agent.ghost".to_string()],
+            Some("solution.component.x"),
+            &[],
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("agent.ghost"), "{err}");
+        assert!(err.contains("drift"), "{err}");
+        assert!(err.contains("Agent roster"), "{err}");
+
+        // Missing implements refuses.
+        let err = plan_add_task_records(
+            "foo",
+            &existing_phase,
+            1,
+            1,
+            "T1",
+            &assigned(),
+            None,
+            &[],
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("implements exactly one Component"), "{err}");
+
+        // Implements outside the injected Component universe refuses.
+        let err = plan_add_task_records(
+            "foo",
+            &existing_phase,
+            1,
+            1,
+            "T1",
+            &assigned(),
+            Some("solution.component.ghost"),
+            &[],
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("is not a Component"), "{err}");
+
+        // Operation validation reads the injected scanned/planned universes:
+        // a creates over real scanned code refuses.
+        let err = plan_add_task_records(
+            "foo",
+            &existing_phase,
+            1,
+            1,
+            "T1",
+            &assigned(),
+            Some("solution.component.x"),
+            &[op("function", "creates", "rust.apg.real", "")],
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("already resolves to scanned code"), "{err}");
+
+        // Minimal task: exactly Task + AssignedTo + Implements + Contains.
+        let added = plan_add_task_records(
+            "foo",
+            &existing_phase,
+            1,
+            1,
+            "T1",
+            &assigned(),
+            Some("solution.component.x"),
+            &[],
+            universes(),
+        )
+        .unwrap();
+        assert_eq!(
+            added,
+            vec![
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".into(),
+                    title: "T1".into(),
+                    status: "planned".into(),
+                },
+                Record::AssignedTo {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "agent.implementer".into(),
+                },
+                Record::Implements {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "solution.component.x".into(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                    properties: NodeProperties::default(),
+                },
+            ]
+        );
+
+        // With operations incl. a renames destination: operation edge records
+        // in operation order plus the Target record via push_task_operations,
+        // then Contains.
+        let added = plan_add_task_records(
+            "foo",
+            &existing_phase,
+            1,
+            1,
+            "T1",
+            &assigned(),
+            Some("solution.component.x"),
+            &[
+                op("function", "creates", "rust.apg.pending", ""),
+                op("function", "renames", "rust.apg.real", "rust.apg.fresh"),
+            ],
+            universes(),
+        )
+        .unwrap();
+        assert_eq!(
+            added,
+            vec![
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".into(),
+                    title: "T1".into(),
+                    status: "planned".into(),
+                },
+                Record::AssignedTo {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "agent.implementer".into(),
+                },
+                Record::Implements {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "solution.component.x".into(),
+                },
+                Record::FunctionCreate {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "rust.apg.pending".into(),
+                },
+                Record::FunctionRename {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "rust.apg.real".into(),
+                },
+                Record::Target {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "rust.apg.fresh".into(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                    properties: NodeProperties::default(),
+                },
+            ]
+        );
+    }
+
+    /// Pure task-update decision table: an absent task and a latched
+    /// (complete/terminal) phase refuse before any validation; an omitted
+    /// dimension keeps the stored edge set and a supplied dimension replaces
+    /// only its own edges; status and incident `Reviews` edges survive;
+    /// supplied operations replace the whole operation set including `Target`
+    /// edges, and an empty operation set clears to target-less; a renames
+    /// destination round-trips through the stored `Target` edge; and the
+    /// validators read the injected universes (drift agent, empty implements,
+    /// a target-less non-creates operation, and a creates over real code).
+    #[test]
+    fn plan_update_task_decision_table() {
+        let task_fqn = "foo/plan.phase-01.task-1";
+        let scanned: BTreeSet<String> = ["rust.apg.real"].into_iter().map(String::from).collect();
+        let planned: BTreeSet<String> =
+            ["rust.apg.pending"].into_iter().map(String::from).collect();
+        let agents: BTreeSet<String> = ["agent.implementer", "agent.reviewer"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let components: BTreeSet<String> = ["solution.component.x", "solution.component.y"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let universes = || {
+            (
+                agents.clone(),
+                components.clone(),
+                scanned.clone(),
+                planned.clone(),
+            )
+        };
+        let op = |kind: &str, verb: &str, target: &str, new_fqn: &str| TaskOperation {
+            kind: kind.into(),
+            verb: verb.into(),
+            target: target.into(),
+            new_fqn: new_fqn.into(),
+        };
+        let one_agent = |who: &str| vec![who.to_string()];
+        let base = || -> Vec<Record> {
+            vec![
+                phase(1, None),
+                contains_record(1, 1),
+                task_record(1, 1, "started"),
+                Record::AssignedTo {
+                    from: task_fqn.into(),
+                    to: "agent.implementer".into(),
+                },
+                Record::Implements {
+                    from: task_fqn.into(),
+                    to: "solution.component.x".into(),
+                },
+                Record::FunctionCreate {
+                    from: task_fqn.into(),
+                    to: "rust.apg.pending".into(),
+                },
+                Record::Reviews {
+                    from: "foo/feedback-1".into(),
+                    to: task_fqn.into(),
+                },
+            ]
+        };
+        let assigned_of = |records: &[Record]| -> Vec<String> {
+            records
+                .iter()
+                .filter_map(|r| match r {
+                    Record::AssignedTo { from, to } if from == task_fqn => Some(to.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let implements_of = |records: &[Record]| -> Vec<String> {
+            records
+                .iter()
+                .filter_map(|r| match r {
+                    Record::Implements { from, to } if from == task_fqn => Some(to.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let op_records = |records: &[Record]| -> Vec<Record> {
+            records
+                .iter()
+                .filter(|r| match r {
+                    Record::FunctionCreate { from, .. }
+                    | Record::FunctionModify { from, .. }
+                    | Record::FunctionDelete { from, .. }
+                    | Record::FunctionRename { from, .. }
+                    | Record::FunctionMove { from, .. }
+                    | Record::Target { from, .. } => from == task_fqn,
+                    _ => false,
+                })
+                .cloned()
+                .collect()
+        };
+
+        // Absent task refuses before any validation.
+        let err = plan_update_task_decision(
+            "foo",
+            &[phase(1, None)],
+            1,
+            1,
+            Some("T1"),
+            None,
+            None,
+            None,
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("is not a task of `foo`"), "{err}");
+        assert!(err.contains("apg plan task add foo 1 1"), "{err}");
+
+        // A latched (complete/terminal) phase refuses, naming the phase.
+        let latched = vec![
+            phase(1, Some(true)),
+            task_record(1, 1, "started"),
+            Record::AssignedTo {
+                from: task_fqn.into(),
+                to: "agent.implementer".into(),
+            },
+            Record::Implements {
+                from: task_fqn.into(),
+                to: "solution.component.x".into(),
+            },
+        ];
+        let err = plan_update_task_decision(
+            "foo",
+            &latched,
+            1,
+            1,
+            Some("T1"),
+            None,
+            None,
+            None,
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("complete (terminal)"), "{err}");
+        assert!(err.contains("foo/plan.phase-01"), "{err}");
+        assert!(err.contains("may no longer be updated"), "{err}");
+
+        // Every dimension omitted is a no-op rewrite: title, status and edges
+        // all unchanged.
+        let updated =
+            plan_update_task_decision("foo", &base(), 1, 1, None, None, None, None, universes())
+                .unwrap();
+        assert_eq!(updated, base());
+
+        // A title-only update changes the title and keeps the stored assigned,
+        // implements, operations, status and Reviews records byte-identical.
+        let updated = plan_update_task_decision(
+            "foo",
+            &base(),
+            1,
+            1,
+            Some("T1 renamed"),
+            None,
+            None,
+            None,
+            universes(),
+        )
+        .unwrap();
+        let mut expected = base();
+        for r in expected.iter_mut() {
+            if let Record::Task { title, .. } = r {
+                *title = "T1 renamed".into();
+            }
+        }
+        assert_eq!(updated, expected);
+        assert!(updated.contains(&Record::Task {
+            fqn: task_fqn.into(),
+            title: "T1 renamed".into(),
+            status: "started".into(),
+        }));
+        assert!(updated.contains(&Record::Reviews {
+            from: "foo/feedback-1".into(),
+            to: task_fqn.into(),
+        }));
+
+        // Supplied assigned replaces only the assigned-to edge set.
+        let updated = plan_update_task_decision(
+            "foo",
+            &base(),
+            1,
+            1,
+            None,
+            Some(&one_agent("agent.reviewer")),
+            None,
+            None,
+            universes(),
+        )
+        .unwrap();
+        assert_eq!(assigned_of(&updated), vec!["agent.reviewer".to_string()]);
+        assert_eq!(
+            implements_of(&updated),
+            vec!["solution.component.x".to_string()]
+        );
+        assert_eq!(op_records(&updated), op_records(&base()));
+        assert!(updated.contains(&task_record(1, 1, "started")));
+
+        // Supplied implements replaces only the implements edge.
+        let updated = plan_update_task_decision(
+            "foo",
+            &base(),
+            1,
+            1,
+            None,
+            None,
+            Some("solution.component.y"),
+            None,
+            universes(),
+        )
+        .unwrap();
+        assert_eq!(assigned_of(&updated), vec!["agent.implementer".to_string()]);
+        assert_eq!(
+            implements_of(&updated),
+            vec!["solution.component.y".to_string()]
+        );
+        assert_eq!(op_records(&updated), op_records(&base()));
+
+        let with_rename = || -> Vec<Record> {
+            let mut records = base();
+            records.push(Record::FunctionRename {
+                from: task_fqn.into(),
+                to: "rust.apg.real".into(),
+            });
+            records.push(Record::Target {
+                from: task_fqn.into(),
+                to: "rust.apg.fresh".into(),
+            });
+            records
+        };
+
+        // Omitted operations leave the stored rename + Target untouched (the
+        // rebuild through task_operations_from_records validates them).
+        let updated = plan_update_task_decision(
+            "foo",
+            &with_rename(),
+            1,
+            1,
+            Some("T1 renamed"),
+            None,
+            None,
+            None,
+            universes(),
+        )
+        .unwrap();
+        assert_eq!(
+            op_records(&updated),
+            vec![
+                Record::FunctionCreate {
+                    from: task_fqn.into(),
+                    to: "rust.apg.pending".into(),
+                },
+                Record::FunctionRename {
+                    from: task_fqn.into(),
+                    to: "rust.apg.real".into(),
+                },
+                Record::Target {
+                    from: task_fqn.into(),
+                    to: "rust.apg.fresh".into(),
+                },
+            ]
+        );
+
+        // Supplied operations replace the whole set, Target included, with a
+        // renames destination carried as a new Target edge.
+        let updated = plan_update_task_decision(
+            "foo",
+            &with_rename(),
+            1,
+            1,
+            None,
+            None,
+            None,
+            Some(&[op("function", "renames", "rust.apg.real", "rust.apg.other")]),
+            universes(),
+        )
+        .unwrap();
+        assert_eq!(
+            op_records(&updated),
+            vec![
+                Record::FunctionRename {
+                    from: task_fqn.into(),
+                    to: "rust.apg.real".into(),
+                },
+                Record::Target {
+                    from: task_fqn.into(),
+                    to: "rust.apg.other".into(),
+                },
+            ]
+        );
+
+        // Supplied empty operations clear the operation set to target-less,
+        // keeping the assignment, implements and Reviews edges.
+        let updated = plan_update_task_decision(
+            "foo",
+            &with_rename(),
+            1,
+            1,
+            None,
+            None,
+            None,
+            Some(&[]),
+            universes(),
+        )
+        .unwrap();
+        assert!(op_records(&updated).is_empty());
+        assert_eq!(assigned_of(&updated), vec!["agent.implementer".to_string()]);
+        assert_eq!(
+            implements_of(&updated),
+            vec!["solution.component.x".to_string()]
+        );
+        assert!(updated.contains(&Record::Reviews {
+            from: "foo/feedback-1".into(),
+            to: task_fqn.into(),
+        }));
+
+        // A non-creates operation with an empty target is refused.
+        let err = plan_update_task_decision(
+            "foo",
+            &base(),
+            1,
+            1,
+            None,
+            None,
+            None,
+            Some(&[op("function", "modifies", "", "")]),
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            err,
+            "function modifies operation edge requires a target FQN"
+        );
+
+        // A creates over real scanned code is refused.
+        let err = plan_update_task_decision(
+            "foo",
+            &base(),
+            1,
+            1,
+            None,
+            None,
+            None,
+            Some(&[op("function", "creates", "rust.apg.real", "")]),
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("already resolves to scanned code"), "{err}");
+
+        // Assignment validation reads the injected Agent roster (drift).
+        let err = plan_update_task_decision(
+            "foo",
+            &base(),
+            1,
+            1,
+            None,
+            Some(&one_agent("agent.ghost")),
+            None,
+            None,
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            err,
+            "assigned Agent `agent.ghost` is drift — it is absent from the branch graph's Agent roster (route the task to the agent-builder)"
+        );
+
+        // Effective implements cleared with `Some("")` is refused before any
+        // mutation.
+        let err = plan_update_task_decision(
+            "foo",
+            &base(),
+            1,
+            1,
+            None,
+            None,
+            Some(""),
+            None,
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            err,
+            "a task implements exactly one Component — pass --implements <component-fqn>"
+        );
+
+        // Omitted dimensions are still re-validated: a stored drift assignment
+        // refuses a title-only update.
+        let mut drifted = base();
+        for r in drifted.iter_mut() {
+            if let Record::AssignedTo { to, .. } = r {
+                *to = "agent.ghost".into();
+            }
+        }
+        let err = plan_update_task_decision(
+            "foo",
+            &drifted,
+            1,
+            1,
+            Some("T1"),
+            None,
+            None,
+            None,
+            universes(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("agent.ghost"), "{err}");
+        assert!(err.contains("drift"), "{err}");
+    }
+
+    /// Pure planned-update decision table: the absent-planned-node refusal, the
+    /// node-kind refusal, the Real-scanned-code refusal naming the injected
+    /// label (default `code`), acceptance while the FQN is not Real, in-place
+    /// kind/name/parent update, and the parent Contains repoint with set
+    /// semantics while every other incident edge survives. The label provider
+    /// is only called on the Real refusal path.
+    #[test]
+    fn plan_update_planned_decision_table() {
+        let fqn = "rust.apg.fresh";
+        let scanned: BTreeSet<String> = ["rust.apg.real"].into_iter().map(String::from).collect();
+        let planned: BTreeSet<String> =
+            ["rust.apg.pending"].into_iter().map(String::from).collect();
+        let universes = || (scanned.clone(), planned.clone());
+        let base = || -> Vec<Record> {
+            vec![
+                phase(1, None),
+                Record::PlannedNode {
+                    fqn: fqn.into(),
+                    kind: "module".into(),
+                    name: "fresh".into(),
+                    parent: "rust.apg".into(),
+                },
+                Record::PlannedNode {
+                    fqn: "rust.apg.real".into(),
+                    kind: "function".into(),
+                    name: "real".into(),
+                    parent: "rust.apg".into(),
+                },
+                Record::Contains {
+                    from: "rust.apg".into(),
+                    to: fqn.into(),
+                    properties: NodeProperties::default(),
+                },
+                Record::Contains {
+                    from: "rust.apg.other".into(),
+                    to: fqn.into(),
+                    properties: NodeProperties::default(),
+                },
+                Record::Contains {
+                    from: fqn.into(),
+                    to: "rust.apg.fresh.run".into(),
+                    properties: NodeProperties::default(),
+                },
+                Record::FunctionCreate {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: fqn.into(),
+                },
+                Record::Reviews {
+                    from: "foo/feedback-1".into(),
+                    to: fqn.into(),
+                },
+            ]
+        };
+        let planned_node = |records: &[Record], fqn: &str| -> Option<(String, String, String)> {
+            records.iter().find_map(|r| match r {
+                Record::PlannedNode {
+                    fqn: pf,
+                    kind,
+                    name,
+                    parent,
+                } if pf == fqn => Some((kind.clone(), name.clone(), parent.clone())),
+                _ => None,
+            })
+        };
+        let contains_targeting = |records: &[Record], fqn: &str| -> Vec<Record> {
+            records
+                .iter()
+                .filter(|r| matches!(r, Record::Contains { to, .. } if to == fqn))
+                .cloned()
+                .collect()
+        };
+
+        // Absent planned node refuses before any validation.
+        let err = plan_update_planned_decision(
+            &[phase(1, None)],
+            fqn,
+            None,
+            None,
+            None,
+            universes(),
+            || panic!("label read on an absent refusal"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "update planned: `rust.apg.fresh` is not declared in this plan (declare it first with `apg plan planned add <project> <kind> rust.apg.fresh`)"
+        );
+
+        // Invalid kind refuses before classification, never reading the label.
+        let err = plan_update_planned_decision(
+            &base(),
+            fqn,
+            Some("interface"),
+            None,
+            None,
+            universes(),
+            || panic!("label read on a node-kind refusal"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "planned node kind must be module/file/struct/function, got `interface`"
+        );
+
+        // Real scanned code refuses naming the injected label, even though the
+        // records carry a PlannedNode at the FQN (scanned wins).
+        let err = plan_update_planned_decision(
+            &base(),
+            "rust.apg.real",
+            None,
+            None,
+            None,
+            universes(),
+            || Some("Function".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "planned node `rust.apg.real` already resolves to a `Function` code node — a plan never plans existing code (plan the delta, not the present)"
+        );
+
+        // A label that resolves to None degrades to the default `code`.
+        let err = plan_update_planned_decision(
+            &base(),
+            "rust.apg.real",
+            None,
+            None,
+            None,
+            universes(),
+            || None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "planned node `rust.apg.real` already resolves to a `code` code node — a plan never plans existing code (plan the delta, not the present)"
+        );
+
+        // Supplied fields replace, omitted fields keep; the records' own
+        // PlannedNode makes the FQN Pending, so the label is never consulted.
+        let updated = plan_update_planned_decision(
+            &base(),
+            fqn,
+            Some("function"),
+            Some("freshness"),
+            None,
+            universes(),
+            || panic!("label read on a pending update"),
+        )
+        .unwrap();
+        assert_eq!(
+            planned_node(&updated, fqn),
+            Some(("function".into(), "freshness".into(), "rust.apg".into()))
+        );
+
+        // A supplied parent repoints the parent Contains with set semantics:
+        // every Contains targeting the FQN is dropped whatever its source, the
+        // new parent pushed; every other incident edge survives.
+        let updated = plan_update_planned_decision(
+            &base(),
+            fqn,
+            None,
+            None,
+            Some("rust.apg.module"),
+            universes(),
+            || panic!("label read on a pending update"),
+        )
+        .unwrap();
+        assert_eq!(
+            planned_node(&updated, fqn),
+            Some(("module".into(), "fresh".into(), "rust.apg.module".into()))
+        );
+        assert_eq!(
+            contains_targeting(&updated, fqn),
+            vec![Record::Contains {
+                from: "rust.apg.module".into(),
+                to: fqn.into(),
+                properties: NodeProperties::default(),
+            }]
+        );
+        assert!(updated.contains(&Record::Contains {
+            from: fqn.into(),
+            to: "rust.apg.fresh.run".into(),
+            properties: NodeProperties::default(),
+        }));
+        assert!(updated.contains(&Record::FunctionCreate {
+            from: "foo/plan.phase-01.task-1".into(),
+            to: fqn.into(),
+        }));
+        assert!(updated.contains(&Record::Reviews {
+            from: "foo/feedback-1".into(),
+            to: fqn.into(),
+        }));
+        assert!(updated.contains(&phase(1, None)));
+        assert_eq!(
+            planned_node(&updated, "rust.apg.real"),
+            Some(("function".into(), "real".into(), "rust.apg".into()))
+        );
+        assert_eq!(updated.len(), base().len() - 1);
+
+        // An empty parent clears the parent and drops every Contains targeting
+        // the FQN, pushing none.
+        let updated =
+            plan_update_planned_decision(&base(), fqn, None, None, Some(""), universes(), || {
+                panic!("label read on a pending update")
+            })
+            .unwrap();
+        assert_eq!(
+            planned_node(&updated, fqn),
+            Some(("module".into(), "fresh".into(), String::new()))
+        );
+        assert!(contains_targeting(&updated, fqn).is_empty());
+    }
+
+    /// Pure phase-remove decision table: the absent-phase refusal, the
+    /// terminal-latch refusal on the plain path AND with `force`, the
+    /// dependent-task refusal naming every task and the `--force` escape, the
+    /// `--force` cascade sweeping the phase, its tasks, incident edges,
+    /// target-bound Feedback and orphaned Notes, the no-task phase removing
+    /// alone without `--force`, and a persist error leaving the caller's records
+    /// unchanged while propagating the error.
+    #[test]
+    fn plan_rm_phase_decision_table() {
+        let base = || -> Vec<Record> {
+            vec![
+                phase(1, None),
+                task_record(1, 1, "planned"),
+                task_record(1, 2, "done"),
+                contains_record(1, 1),
+                contains_record(1, 2),
+                Record::Feedback {
+                    fqn: "foo/feedback-1".into(),
+                    body: "needs work".into(),
+                    status: "open".into(),
+                    disposition: String::new(),
+                },
+                Record::Reviews {
+                    from: "foo/feedback-1".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                },
+                Record::Note {
+                    fqn: "foo/plan.note-1".into(),
+                    body: "orphan".into(),
+                    kind: String::new(),
+                    properties: NodeProperties::default(),
+                },
+                Record::Details {
+                    from: "foo/plan.note-1".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                    properties: NodeProperties::default(),
+                },
+                phase(2, None),
+            ]
+        };
+
+        // Absent phase refuses before touching persist.
+        let mut records = base();
+        let err = plan_rm_phase_decision("foo", &mut records, 9, false, |_| {
+            panic!("persist called on an absent-phase refusal")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "no phase 9 in plan `foo` — nothing to remove (`foo/plan.phase-09`)"
+        );
+        assert_eq!(records, base());
+
+        // Terminal latch refuses on the plain path and with --force alike.
+        let latched = || vec![phase(1, Some(true)), task_record(1, 1, "done")];
+        for force in [false, true] {
+            let mut records = latched();
+            let err = plan_rm_phase_decision("foo", &mut records, 1, force, |_| {
+                panic!("persist called on a terminal-latch refusal")
+            })
+            .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "phase 1 of `foo` — `foo/plan.phase-01` is complete (terminal): its stored completion latch is set, so it may no longer be removed"
+            );
+            assert_eq!(records, latched());
+        }
+
+        // Dependent tasks refuse without --force, naming each task and the
+        // escape; persist is not called.
+        let mut records = base();
+        let err = plan_rm_phase_decision("foo", &mut records, 1, false, |_| {
+            panic!("persist called on a dependent-task refusal")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "phase 1 of `foo` still has dependent tasks: foo/plan.phase-01.task-1, foo/plan.phase-01.task-2 — pass --force to cascade the phase and its tasks (plus dependent feedback/notes)"
+        );
+        assert_eq!(records, base());
+
+        // --force cascades the phase, its tasks, their incident edges, the
+        // Feedback reviewing a removed task (and its Reviews edge), and the
+        // Note orphaned by the cascade; the unrelated phase survives.
+        let mut records = base();
+        let calls = std::cell::Cell::new(0);
+        let seen = std::cell::RefCell::new(Vec::<Vec<Record>>::new());
+        plan_rm_phase_decision("foo", &mut records, 1, true, |candidate| {
+            calls.set(calls.get() + 1);
+            seen.borrow_mut().push(candidate.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+        let candidate = seen.into_inner().pop().unwrap();
+        assert_eq!(candidate, records);
+        assert_eq!(candidate, vec![phase(2, None)]);
+
+        // A phase with no tasks is removed alone without --force.
+        let mut records = vec![phase(1, None), phase(2, None)];
+        plan_rm_phase_decision("foo", &mut records, 1, false, |candidate| {
+            assert_eq!(candidate, &[phase(2, None)][..]);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(records, vec![phase(2, None)]);
+
+        // A persist error propagates and leaves the caller's records unchanged.
+        let mut records = base();
+        let err = plan_rm_phase_decision("foo", &mut records, 1, true, |candidate| {
+            assert_eq!(candidate, &[phase(2, None)][..]);
+            anyhow::bail!("disk full")
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "disk full");
+        assert_eq!(records, base());
+    }
+
+    /// Pure task-remove decision table: the absent-task refusal, the
+    /// terminal-latch refusal on the plain path AND with `force`, the
+    /// done-status and incident-Feedback refusals naming each reason and the
+    /// `--force` escape, both reasons joined by `; `, the `--force` cascade
+    /// sweeping the task, its Contains edge, the reviewing Feedback and its
+    /// `Reviews` edge and the orphaned Note while an unrelated task/phase
+    /// survives, a task that is neither done nor feedback-bearing removing
+    /// WITHOUT `--force`, and a persist error leaving the caller's records
+    /// unchanged while propagating the error.
+    #[test]
+    fn plan_rm_task_decision_table() {
+        let base = || -> Vec<Record> {
+            vec![
+                phase(1, None),
+                task_record(1, 1, "planned"),
+                task_record(1, 2, "done"),
+                contains_record(1, 1),
+                contains_record(1, 2),
+                Record::Feedback {
+                    fqn: "foo/feedback-1".into(),
+                    body: "needs work".into(),
+                    status: "open".into(),
+                    disposition: String::new(),
+                },
+                Record::Reviews {
+                    from: "foo/feedback-1".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                },
+                Record::Note {
+                    fqn: "foo/plan.note-1".into(),
+                    body: "orphan".into(),
+                    kind: String::new(),
+                    properties: NodeProperties::default(),
+                },
+                Record::Details {
+                    from: "foo/plan.note-1".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                    properties: NodeProperties::default(),
+                },
+                phase(2, None),
+            ]
+        };
+
+        // Absent task refuses before touching persist.
+        let mut records = base();
+        let err = plan_rm_task_decision("foo", &mut records, 1, 9, false, |_| {
+            panic!("persist called on an absent-task refusal")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "no task 9 in phase 1 of `foo` — nothing to remove (`foo/plan.phase-01.task-9`)"
+        );
+        assert_eq!(records, base());
+
+        // Terminal latch refuses on the plain path and with --force alike.
+        let latched = || vec![phase(1, Some(true)), task_record(1, 1, "done")];
+        for force in [false, true] {
+            let mut records = latched();
+            let err = plan_rm_task_decision("foo", &mut records, 1, 1, force, |_| {
+                panic!("persist called on a terminal-latch refusal")
+            })
+            .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "task 1 under phase 1 of `foo` — `foo/plan.phase-01` is complete (terminal): its stored completion latch is set, so the task may no longer be removed"
+            );
+            assert_eq!(records, latched());
+        }
+
+        // A done task refuses without --force, naming the status and the escape.
+        let mut records = base();
+        let err = plan_rm_task_decision("foo", &mut records, 1, 2, false, |_| {
+            panic!("persist called on a done-status refusal")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "task `foo/plan.phase-01.task-2` cannot be removed — it is `done`; pass --force to cascade the task and its incident feedback/notes"
+        );
+        assert_eq!(records, base());
+
+        // Incident feedback refuses without --force, naming the feedback FQN.
+        let mut records = base();
+        let err = plan_rm_task_decision("foo", &mut records, 1, 1, false, |_| {
+            panic!("persist called on an incident-feedback refusal")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "task `foo/plan.phase-01.task-1` cannot be removed — it has incident feedback: foo/feedback-1; pass --force to cascade the task and its incident feedback/notes"
+        );
+        assert_eq!(records, base());
+
+        // A done task that also bears feedback lists both reasons, joined by "; ".
+        let mut records = base();
+        let done_feedback = {
+            let idx = records
+                .iter()
+                .position(
+                    |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"),
+                )
+                .unwrap();
+            records[idx] = task_record(1, 1, "done");
+            records.clone()
+        };
+        let err = plan_rm_task_decision("foo", &mut records, 1, 1, false, |_| {
+            panic!("persist called on a done+feedback refusal")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "task `foo/plan.phase-01.task-1` cannot be removed — it is `done`; it has incident feedback: foo/feedback-1; pass --force to cascade the task and its incident feedback/notes"
+        );
+        assert_eq!(records, done_feedback);
+
+        // --force cascades the task, its Contains edge, the Feedback reviewing
+        // it (and its Reviews edge) and the Note orphaned by the cascade; the
+        // unrelated task and phase survive.
+        let mut records = base();
+        let calls = std::cell::Cell::new(0);
+        let seen = std::cell::RefCell::new(Vec::<Vec<Record>>::new());
+        plan_rm_task_decision("foo", &mut records, 1, 1, true, |candidate| {
+            calls.set(calls.get() + 1);
+            seen.borrow_mut().push(candidate.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+        let candidate = seen.into_inner().pop().unwrap();
+        assert_eq!(candidate, records);
+        assert_eq!(
+            candidate,
+            vec![
+                phase(1, None),
+                task_record(1, 2, "done"),
+                contains_record(1, 2),
+                phase(2, None),
+            ]
+        );
+
+        // A task that is not done and bears no feedback removes without --force.
+        let mut records = vec![
+            phase(1, None),
+            task_record(1, 1, "planned"),
+            contains_record(1, 1),
+            phase(2, None),
+        ];
+        plan_rm_task_decision("foo", &mut records, 1, 1, false, |candidate| {
+            assert_eq!(candidate, &[phase(1, None), phase(2, None)][..]);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(records, vec![phase(1, None), phase(2, None)]);
+
+        // A persist error propagates and leaves the caller's records unchanged.
+        let mut records = base();
+        let expected = [
+            phase(1, None),
+            task_record(1, 2, "done"),
+            contains_record(1, 2),
+            phase(2, None),
+        ];
+        let err = plan_rm_task_decision("foo", &mut records, 1, 1, true, |candidate| {
+            assert_eq!(candidate, &expected[..]);
+            anyhow::bail!("disk full")
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "disk full");
+        assert_eq!(records, base());
+    }
+
+    /// Pure planned-remove decision table: the absent-planned-node refusal, the
+    /// creates-target refusal naming the creating task FQNs (sorted, deduped)
+    /// and the `--force` escape, the `--force` cascade sweeping the PlannedNode,
+    /// its parent Contains edge, its incident creates/Reviews/Details edges,
+    /// the reviewing Feedback and its Reviews edge and the orphaned Note while
+    /// an unrelated planned node and phase survive, a planned node with no
+    /// creating task removing WITHOUT `--force`, and a persist error leaving the
+    /// caller's records unchanged while propagating the error.
+    #[test]
+    fn plan_rm_planned_decision_table() {
+        let fqn = "rust.apg.fresh";
+        let base = || -> Vec<Record> {
+            vec![
+                phase(1, None),
+                Record::PlannedNode {
+                    fqn: fqn.into(),
+                    kind: "module".into(),
+                    name: "fresh".into(),
+                    parent: "rust.apg".into(),
+                },
+                Record::PlannedNode {
+                    fqn: "rust.apg.other".into(),
+                    kind: "function".into(),
+                    name: "other".into(),
+                    parent: "rust.apg".into(),
+                },
+                Record::Contains {
+                    from: "rust.apg".into(),
+                    to: fqn.into(),
+                    properties: NodeProperties::default(),
+                },
+                Record::FunctionCreate {
+                    from: "foo/plan.phase-01.task-2".into(),
+                    to: fqn.into(),
+                },
+                Record::ModuleCreate {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: fqn.into(),
+                },
+                Record::FileCreate {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: fqn.into(),
+                },
+                Record::Feedback {
+                    fqn: "foo/feedback-1".into(),
+                    body: "needs work".into(),
+                    status: "open".into(),
+                    disposition: String::new(),
+                },
+                Record::Reviews {
+                    from: "foo/feedback-1".into(),
+                    to: fqn.into(),
+                },
+                Record::Note {
+                    fqn: "foo/plan.note-1".into(),
+                    body: "orphan".into(),
+                    kind: String::new(),
+                    properties: NodeProperties::default(),
+                },
+                Record::Details {
+                    from: "foo/plan.note-1".into(),
+                    to: fqn.into(),
+                    properties: NodeProperties::default(),
+                },
+            ]
+        };
+        let surviving = || -> Vec<Record> {
+            vec![
+                phase(1, None),
+                Record::PlannedNode {
+                    fqn: "rust.apg.other".into(),
+                    kind: "function".into(),
+                    name: "other".into(),
+                    parent: "rust.apg".into(),
+                },
+            ]
+        };
+
+        // Absent planned node refuses before touching persist.
+        let mut records = base();
+        let err = plan_rm_planned_decision("foo", &mut records, "rust.apg.missing", false, |_| {
+            panic!("persist called on an absent-planned-node refusal")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "no planned node `rust.apg.missing` in plan `foo` — nothing to remove"
+        );
+        assert_eq!(records, base());
+
+        // Creating tasks refuse without --force, naming each deduped task FQN
+        // in sorted order and the escape; persist is not called.
+        let mut records = base();
+        let err = plan_rm_planned_decision("foo", &mut records, fqn, false, |_| {
+            panic!("persist called on a creates-target refusal")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "planned node `rust.apg.fresh` is targeted by a creates task: foo/plan.phase-01.task-1, foo/plan.phase-01.task-2 — pass --force to remove the planned node and its parent Contains edge"
+        );
+        assert_eq!(records, base());
+
+        // --force cascades the planned node, its parent Contains edge, its
+        // creates/Reviews/Details edges, the reviewing Feedback and the
+        // orphaned Note; the unrelated planned node and phase survive.
+        let mut records = base();
+        let calls = std::cell::Cell::new(0);
+        let seen = std::cell::RefCell::new(Vec::<Vec<Record>>::new());
+        plan_rm_planned_decision("foo", &mut records, fqn, true, |candidate| {
+            calls.set(calls.get() + 1);
+            seen.borrow_mut().push(candidate.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+        let candidate = seen.into_inner().pop().unwrap();
+        assert_eq!(candidate, records);
+        assert_eq!(candidate, surviving());
+
+        // A planned node with no creating task removes without --force.
+        let mut records = vec![
+            phase(1, None),
+            Record::PlannedNode {
+                fqn: "rust.apg.other".into(),
+                kind: "function".into(),
+                name: "other".into(),
+                parent: "rust.apg".into(),
+            },
+        ];
+        plan_rm_planned_decision("foo", &mut records, "rust.apg.other", false, |candidate| {
+            assert_eq!(candidate, &[phase(1, None)][..]);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(records, vec![phase(1, None)]);
+
+        // A persist error propagates and leaves the caller's records unchanged.
+        let mut records = base();
+        let err = plan_rm_planned_decision("foo", &mut records, fqn, true, |candidate| {
+            assert_eq!(candidate, &surviving()[..]);
+            anyhow::bail!("disk full")
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "disk full");
+        assert_eq!(records, base());
+    }
+
+    /// Pure task-status decision table: the four-value transition matrix over
+    /// records for the `started`/`done`/`cancelled` targets with each target's
+    /// own refusal wording, the absent-task refusal naming the task and
+    /// project, the unknown-target refusal, the frozen-latch guard naming the
+    /// terminal phase and the task for each target while a sibling latched
+    /// phase does not freeze this task, a non-terminal (`Some(false)`) phase
+    /// admitting the move, a task FQN without a `.task-` suffix falling through
+    /// the latch guard to not-found, and the in-place status write leaving
+    /// other tasks untouched.
+    #[test]
+    fn task_status_decision_table() {
+        const TASK: &str = "foo/plan.phase-01.task-1";
+        let base = |status: &str| -> Vec<Record> {
+            vec![
+                phase(1, None),
+                task_record(1, 1, status),
+                task_record(1, 2, "planned"),
+            ]
+        };
+        let refusal = |target: &str| -> &'static str {
+            match target {
+                "started" => "only a `planned` task may start",
+                "done" => "only a `started` task may be done",
+                _ => "only a `planned` or `started` task may be cancelled",
+            }
+        };
+
+        // The full transition matrix: each (from, target) pair either writes
+        // the target onto the task (leaving its sibling planned) or refuses
+        // with that target's own wording and leaves the records unchanged.
+        for (from, target, ok) in [
+            ("planned", "started", true),
+            ("planned", "cancelled", true),
+            ("planned", "done", false),
+            ("started", "done", true),
+            ("started", "cancelled", true),
+            ("started", "started", false),
+            ("done", "started", false),
+            ("done", "done", false),
+            ("done", "cancelled", false),
+            ("cancelled", "started", false),
+            ("cancelled", "done", false),
+            ("cancelled", "cancelled", false),
+        ] {
+            let mut records = base(from);
+            let result = task_status_decision("foo", &mut records, TASK, target);
+            if ok {
+                result.unwrap();
+                assert_eq!(records, base(target), "from={from} target={target}");
+                assert_eq!(records[2], task_record(1, 2, "planned"));
+            } else {
+                let err = result.unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!("task `{TASK}` is `{from}` — {}", refusal(target)),
+                    "from={from} target={target}"
+                );
+                assert_eq!(records, base(from), "from={from} target={target}");
+            }
+        }
+
+        // An absent task refuses naming the task and the plan.
+        let mut records = base("planned");
+        let err = task_status_decision("foo", &mut records, "foo/plan.phase-01.task-9", "done")
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "task `foo/plan.phase-01.task-9` not found in plan `foo`"
+        );
+        assert_eq!(records, base("planned"));
+
+        // An unknown target word refuses before reading the records.
+        let mut records = base("planned");
+        let err = task_status_decision("foo", &mut records, TASK, "planned").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "unknown task status `planned` — the target must be `started`, `done` or `cancelled`"
+        );
+        assert_eq!(records, base("planned"));
+
+        // A task whose target phase carries its stored completion latch is
+        // refused for every target, naming the terminal phase and the task.
+        for (from, target) in [
+            ("planned", "started"),
+            ("started", "done"),
+            ("started", "cancelled"),
+        ] {
+            let latched = || {
+                vec![
+                    phase(1, Some(true)),
+                    task_record(1, 1, from),
+                    task_record(1, 2, "planned"),
+                ]
+            };
+            let mut records = latched();
+            let err = task_status_decision("foo", &mut records, TASK, target).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "task `{TASK}` — its phase `foo/plan.phase-01` is complete (terminal): its stored completion latch is set, so the task may no longer be {target}"
+                )
+            );
+            assert_eq!(records, latched());
+        }
+
+        // A different latched phase does not freeze this task.
+        let mut records = vec![
+            phase(1, None),
+            task_record(1, 1, "started"),
+            phase(2, Some(true)),
+        ];
+        task_status_decision("foo", &mut records, TASK, "done").unwrap();
+        assert_eq!(
+            records,
+            vec![
+                phase(1, None),
+                task_record(1, 1, "done"),
+                phase(2, Some(true)),
+            ]
+        );
+
+        // An explicitly non-terminal phase (`completion: Some(false)`) is not
+        // latched and admits the move.
+        let mut records = vec![phase(1, Some(false)), task_record(1, 1, "planned")];
+        task_status_decision("foo", &mut records, TASK, "started").unwrap();
+        assert_eq!(
+            records,
+            vec![phase(1, Some(false)), task_record(1, 1, "started")]
+        );
+
+        // A task FQN with no `.task-` suffix falls through the latch guard to
+        // the not-found refusal even when a phase is latched.
+        let mut records = vec![phase(1, Some(true)), task_record(1, 1, "planned")];
+        let err =
+            task_status_decision("foo", &mut records, "foo/plan.phase-01", "done").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "task `foo/plan.phase-01` not found in plan `foo`"
+        );
+        assert_eq!(
+            records,
+            vec![phase(1, Some(true)), task_record(1, 1, "planned")]
+        );
+    }
+
+    /// Pure `plan_update_phase_at` decision table: the absent-phase refusal,
+    /// the latched (complete/terminal) phase refusal, in-place title-only and
+    /// deliverable-only updates preserving the task `Contains` edge and every
+    /// `Gates` edge, an omitted (`None`) `prereqs` leaving the outgoing gates
+    /// untouched, `--prereq` replacing only the phase's own outgoing `Gates`
+    /// set (once, with an incoming gate from a later phase surviving), and a
+    /// cycle-forming prereq refused through `push_gate` with the records
+    /// unchanged.
+    #[test]
+    fn plan_update_phase_table() {
+        let gate = |from: u32, to: u32| Record::Gates {
+            from: format!("foo/plan.phase-{from:02}"),
+            to: format!("foo/plan.phase-{to:02}"),
+        };
+        let base = || -> Vec<Record> {
+            vec![
+                phase(1, None),
+                phase(2, None),
+                phase(3, None),
+                phase(4, None),
+                contains_record(1, 1),
+                task_record(1, 1, "started"),
+                gate(1, 2),
+                gate(3, 1),
+            ]
+        };
+        let gates_from = |records: &[Record], n: u32| -> Vec<String> {
+            let from = format!("foo/plan.phase-{n:02}");
+            records
+                .iter()
+                .filter_map(|r| match r {
+                    Record::Gates { from: f, to } if f == &from => Some(to.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Absent phase refuses before any mutation.
+        let mut records = base();
+        let err = plan_update_phase_at("foo", &mut records, 9, Some("X"), Some("Y"), None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "update phase: `foo/plan.phase-09` is not a phase of `foo` (author it first with `apg plan phase add foo 9 …`)"
+        );
+        assert_eq!(records, base());
+
+        // A latched (complete/terminal) phase refuses before any mutation.
+        let mut latched = vec![
+            phase(1, Some(true)),
+            contains_record(1, 1),
+            task_record(1, 1, "done"),
+        ];
+        let before = latched.clone();
+        let err = plan_update_phase_at(
+            "foo",
+            &mut latched,
+            1,
+            Some("X"),
+            Some("Y"),
+            Some(&["2".to_string()]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            err,
+            "update phase 1 of `foo` — `foo/plan.phase-01` is complete (terminal): its stored completion latch is set, so its title, deliverable and prereqs may no longer be updated"
+        );
+        assert_eq!(latched, before);
+
+        // Title-only update is in place: the task Contains edge and both Gates
+        // edges (outgoing and incoming) survive untouched.
+        let mut records = base();
+        plan_update_phase_at("foo", &mut records, 1, Some("P1 renamed"), None, None).unwrap();
+        let mut expected = base();
+        if let Record::PlanPhase { title, .. } = &mut expected[0] {
+            *title = "P1 renamed".into();
+        }
+        assert_eq!(records, expected);
+        assert!(records.contains(&contains_record(1, 1)));
+        assert!(records.contains(&task_record(1, 1, "started")));
+        assert_eq!(
+            gates_from(&records, 1),
+            vec!["foo/plan.phase-02".to_string()]
+        );
+        assert!(records.contains(&gate(3, 1)), "incoming gate survives");
+
+        // Deliverable-only update keeps the title and everything else.
+        let mut records = base();
+        plan_update_phase_at("foo", &mut records, 1, None, Some("D1 renamed"), None).unwrap();
+        let mut expected = base();
+        if let Record::PlanPhase { deliverable, .. } = &mut expected[0] {
+            *deliverable = "D1 renamed".into();
+        }
+        assert_eq!(records, expected);
+
+        // An omitted prereqs leaves the outgoing gates untouched.
+        let mut records = base();
+        plan_update_phase_at("foo", &mut records, 1, None, None, None).unwrap();
+        assert_eq!(records, base());
+
+        // --prereq replaces only this phase's outgoing set (no duplicate of
+        // phase 2, the new phase 4 added), and the incoming gate 3 -> 1 stays.
+        let mut records = base();
+        let prereqs = vec!["2".to_string(), "4".to_string()];
+        plan_update_phase_at("foo", &mut records, 1, None, None, Some(&prereqs)).unwrap();
+        assert_eq!(
+            gates_from(&records, 1),
+            vec![
+                "foo/plan.phase-02".to_string(),
+                "foo/plan.phase-04".to_string(),
+            ]
+        );
+        assert_eq!(
+            gates_from(&records, 1)
+                .iter()
+                .filter(|t| *t == "foo/plan.phase-02")
+                .count(),
+            1,
+            "the old outgoing edge is replaced, not duplicated"
+        );
+        assert!(records.contains(&gate(3, 1)), "incoming gate survives");
+
+        // A cycle-forming prereq is refused through push_gate; with no
+        // outgoing edge of its own to remove, the records are unchanged.
+        let mut cyclic = vec![phase(1, None), phase(2, None), gate(2, 1)];
+        let before = cyclic.clone();
+        let err = plan_update_phase_at("foo", &mut cyclic, 1, None, None, Some(&["2".to_string()]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("would create a cycle"), "{err}");
+        assert!(err.contains("01 → 02"), "{err}");
+        assert_eq!(cyclic, before);
+    }
+
+    /// Pure lazy-load table over the in-memory store: a predecessor-written
+    /// phase file carrying the retired `plan` line beside a real `plan_phase`
+    /// record loads exactly that `PlanPhase` (the `plan` line skipped by name,
+    /// never deserialized), and a companion carrying the same retired line
+    /// beside a real `Feedback` loads exactly that `Feedback`.
+    #[test]
+    fn load_store_with_io_skips_retired_plan_line_beside_a_real_record() {
+        const LEGACY_PLAN: &str = "{\"type\":\"plan\",\"fqn\":\"foo/plan\",\"title\":\"Legacy\",\"strategy\":\"the old single file\"}\n";
+        let apg_root = Path::new("/mem/apg");
+        let store_dir = apg_root.join(".trans").join("plan");
+
+        // A phase file: the retired `plan` line is skipped while the
+        // neighbouring real `plan_phase` record still loads.
+        let phase_path = store_dir.join("phase-1.jsonl");
+        let io = LegacyLineIo {
+            inner: MemStoreIo::default(),
+            path: phase_path.clone(),
+            legacy: LEGACY_PLAN.into(),
+        };
+        io.inner
+            .write(&phase_path, &[phase(1, None)], false)
+            .unwrap();
+        let loaded = load_store_with_io(&io, apg_root, "foo").unwrap();
+        assert_eq!(
+            loaded,
+            vec![phase(1, None)],
+            "exactly the real record loads: {loaded:?}"
+        );
+        assert_eq!(
+            io.read(&phase_path).unwrap().unwrap().lines().count(),
+            2,
+            "the legacy line is present beside the real record"
+        );
+
+        // A companion: the retired `plan` line is skipped while the
+        // neighbouring real Feedback still loads.
+        let companion = apg_root.join(".trans").join("plans").join("foo.jsonl");
+        let feedback = Record::Feedback {
+            fqn: "foo/feedback-1".into(),
+            body: "b".into(),
+            status: "open".into(),
+            disposition: String::new(),
+        };
+        let io = LegacyLineIo {
+            inner: MemStoreIo::default(),
+            path: companion.clone(),
+            legacy: LEGACY_PLAN.into(),
+        };
+        io.inner
+            .write(&companion, std::slice::from_ref(&feedback), false)
+            .unwrap();
+        let loaded = load_store_with_io(&io, apg_root, "foo").unwrap();
+        assert_eq!(
+            loaded,
+            vec![feedback],
+            "exactly the real feedback loads: {loaded:?}"
+        );
+    }
+
+    /// Frozen-phase guard matrix over the new add/update/rm/status decisions:
+    /// with a latched phase (its stored completion latch set), every write into
+    /// it is refused naming the terminal phase — `plan_add_task_records`,
+    /// `plan_update_task_decision`, `plan_rm_phase_decision` and
+    /// `plan_rm_task_decision` (plain and `--force`), and
+    /// `task_status_decision` for every target — while an unlatched sibling
+    /// phase is still authorable, updatable and status-movable, and adding a
+    /// new sibling phase beside the latched one is legal.
+    #[test]
+    fn frozen_phase_guard_matrix_decisions() {
+        const LATCHED_TASK: &str = "foo/plan.phase-01.task-1";
+        const SIBLING_TASK: &str = "foo/plan.phase-02.task-1";
+        let agents: BTreeSet<String> = ["agent.implementer"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let components: BTreeSet<String> = ["solution.component.x"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let universes = || {
+            (
+                agents.clone(),
+                components.clone(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+            )
+        };
+        let assigned = || vec!["agent.implementer".to_string()];
+        let latched = || -> Vec<Record> {
+            vec![
+                phase(1, Some(true)),
+                contains_record(1, 1),
+                task_record(1, 1, "started"),
+                Record::AssignedTo {
+                    from: LATCHED_TASK.into(),
+                    to: "agent.implementer".into(),
+                },
+                Record::Implements {
+                    from: LATCHED_TASK.into(),
+                    to: "solution.component.x".into(),
+                },
+                phase(2, None),
+            ]
+        };
+        let terminal = |err: anyhow::Error| -> String {
+            let msg = err.to_string();
+            assert!(msg.contains("complete (terminal)"), "{msg}");
+            assert!(msg.contains("foo/plan.phase-01"), "{msg}");
+            msg
+        };
+
+        // Adding a task into the latched phase refuses.
+        let err = plan_add_task_records(
+            "foo",
+            &latched(),
+            1,
+            2,
+            "T2",
+            &assigned(),
+            Some("solution.component.x"),
+            &[],
+            universes(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            terminal(err),
+            "task under phase 1 of `foo` — `foo/plan.phase-01` is complete (terminal): its stored completion latch is set, so no task may be added to it"
+        );
+
+        // Updating a task of the latched phase refuses.
+        let err = plan_update_task_decision(
+            "foo",
+            &latched(),
+            1,
+            1,
+            Some("T1 renamed"),
+            None,
+            None,
+            None,
+            universes(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            terminal(err),
+            "task 1 under phase 1 of `foo` — `foo/plan.phase-01` is complete (terminal): its stored completion latch is set, so its title, assignment, implements and operation edges may no longer be updated"
+        );
+
+        // Removing the latched phase refuses on the plain path and with --force.
+        for force in [false, true] {
+            let mut records = latched();
+            let before = records.clone();
+            let err = plan_rm_phase_decision("foo", &mut records, 1, force, |_| {
+                panic!("persist called on a terminal-latch refusal")
+            })
+            .unwrap_err();
+            assert_eq!(
+                terminal(err),
+                "phase 1 of `foo` — `foo/plan.phase-01` is complete (terminal): its stored completion latch is set, so it may no longer be removed"
+            );
+            assert_eq!(records, before);
+        }
+
+        // Removing a task of the latched phase refuses on both paths too.
+        for force in [false, true] {
+            let mut records = latched();
+            let before = records.clone();
+            let err = plan_rm_task_decision("foo", &mut records, 1, 1, force, |_| {
+                panic!("persist called on a terminal-latch refusal")
+            })
+            .unwrap_err();
+            assert_eq!(
+                terminal(err),
+                "task 1 under phase 1 of `foo` — `foo/plan.phase-01` is complete (terminal): its stored completion latch is set, so the task may no longer be removed"
+            );
+            assert_eq!(records, before);
+        }
+
+        // Moving a task of the latched phase's status refuses for every target.
+        for target in ["started", "done", "cancelled"] {
+            let mut records = latched();
+            let before = records.clone();
+            let err = task_status_decision("foo", &mut records, LATCHED_TASK, target).unwrap_err();
+            assert_eq!(
+                terminal(err),
+                format!(
+                    "task `{LATCHED_TASK}` — its phase `foo/plan.phase-01` is complete (terminal): its stored completion latch is set, so the task may no longer be {target}"
+                )
+            );
+            assert_eq!(records, before);
+        }
+
+        // The unlatched sibling phase is still authorable: a task lands in it.
+        let added = plan_add_task_records(
+            "foo",
+            &latched(),
+            2,
+            1,
+            "T1",
+            &assigned(),
+            Some("solution.component.x"),
+            &[],
+            universes(),
+        )
+        .unwrap();
+        let mut records = latched();
+        records.extend(added);
+        assert!(records.contains(&task_record(2, 1, "planned")));
+
+        // ... and updatable.
+        let updated = plan_update_task_decision(
+            "foo",
+            &records,
+            2,
+            1,
+            Some("T1 renamed"),
+            None,
+            None,
+            None,
+            universes(),
+        )
+        .unwrap();
+        assert!(updated.contains(&Record::Task {
+            fqn: SIBLING_TASK.into(),
+            title: "T1 renamed".into(),
+            status: "planned".into(),
+        }));
+        assert!(
+            updated.contains(&phase(1, Some(true))),
+            "the latched phase is untouched"
+        );
+
+        // ... and status-movable.
+        let mut records = updated;
+        task_status_decision("foo", &mut records, SIBLING_TASK, "started").unwrap();
+        assert!(records.contains(&Record::Task {
+            fqn: SIBLING_TASK.into(),
+            title: "T1 renamed".into(),
+            status: "started".into(),
+        }));
+        assert!(records.contains(&phase(1, Some(true))));
+
+        // A new sibling phase beside the latched one is legal — it is its own
+        // phase, not a write into the latched phase.
+        let added =
+            plan_add_phase_records("foo", &latched(), "foo/plan", 3, "P3", "D", &[]).unwrap();
+        assert_eq!(
+            added,
+            vec![
+                phase(3, None),
+                Record::Contains {
+                    from: "foo/plan".into(),
+                    to: "foo/plan.phase-03".into(),
+                    properties: NodeProperties::default(),
+                },
+            ]
         );
     }
 }

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "relevant-set-resolver",
-  "body": "Stamp names and review-filable targets (code, durable node, plan-family, Agent) resolve paths and node content, refuse planned code, Feedback and UnresolvedTarget, and fold a plan-family feedback target's plan definition alone.",
+  "body": "Stamp names and review-filable targets resolve paths and node content over the injectable `ContentSource` seam, refuse planned code, Feedback and UnresolvedTarget, and fold a plan-family feedback target's plan definition alone.",
   "properties": {},
   "out": [
     {

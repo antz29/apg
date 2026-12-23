@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "verify-verdict",
+  "body": "The pass or refusal a pure verify decision yields from one `VerifyInputs` set, naming the failing gate arm on a refusal.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.verify-inputs",
+      "properties": {}
+    }
+  ]
+}

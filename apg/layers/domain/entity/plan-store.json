@@ -18,6 +18,16 @@
       "kind": "contains",
       "source": "domain.group.plan-tooling",
       "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
     }
   ]
 }

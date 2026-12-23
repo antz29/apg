@@ -37,6 +37,33 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
     // Review and Stage columns and each phase section's heading marker and
     // `review:`/`stage:` lines all render from this one input.
     let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(&apg_root)?;
+    let out = render_plan_markdown(project, &records, &stamps)?;
+    match p.get("out").as_deref() {
+        Some("-") => print!("{out}"),
+        Some(path) => {
+            std::fs::write(path, &out)?;
+            println!("Rendered plan {project} to {path}");
+        }
+        None => {
+            let out_path = apg_root
+                .join(specs::TRANS)
+                .join("plans")
+                .join(format!("{project}.md"));
+            std::fs::write(&out_path, &out)?;
+            println!("Rendered plan {project} to {}", out_path.display());
+        }
+    }
+    Ok(())
+}
+
+/// Render the plan markdown from the plan store's records and the phase
+/// stamp evidence: the `# Plan — <project>` header, the `## Phases` table and
+/// each phase's task section. Pure — no store, stamp log or filesystem read.
+pub(crate) fn render_plan_markdown(
+    project: &str,
+    records: &[Record],
+    stamps: &BTreeMap<u32, String>,
+) -> anyhow::Result<String> {
     let mut out = String::new();
     out.push_str(&format!("# Plan — {project}\n\n"));
     let mut phases: Vec<(u32, &str)> = records
@@ -62,7 +89,7 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
             })
             .unwrap_or_default();
         let status =
-            if phase_completion(&records, &plan_blocking_feedback(&records), &stamps, *n).is_ok() {
+            if phase_completion(records, &plan_blocking_feedback(records), stamps, *n).is_ok() {
                 "done"
             } else {
                 "pending"
@@ -74,7 +101,7 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
                 _ => None,
             })
             .collect();
-        let (_, review_sha, done, total) = phase_review_and_counts(&records, pfqn, &stamps)?;
+        let (_, review_sha, done, total) = phase_review_and_counts(records, pfqn, stamps)?;
         let reviewed = review_sha.is_some();
         let stage = phase_stage_position(reviewed, done, total);
         let review = match review_sha.as_deref() {
@@ -93,36 +120,21 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
     for (n, pfqn) in &phases {
         let pfqn = *pfqn;
         let marker =
-            if phase_completion(&records, &plan_blocking_feedback(&records), &stamps, *n).is_ok() {
+            if phase_completion(records, &plan_blocking_feedback(records), stamps, *n).is_ok() {
                 " (complete)"
             } else {
                 ""
             };
-        let (_, review_sha, _, _) = phase_review_and_counts(&records, pfqn, &stamps)?;
+        let (_, review_sha, _, _) = phase_review_and_counts(records, pfqn, stamps)?;
         let review_marker = match review_sha.as_deref() {
             Some(sha) if !sha.is_empty() => "[green]".to_string(),
             _ => "[unreviewed]".to_string(),
         };
         out.push_str(&format!("## Phase {n}{marker} {review_marker}\n\n"));
-        out.push_str(&render_phase_tasks_checked(&records, pfqn, &stamps)?);
+        out.push_str(&render_phase_tasks_checked(records, pfqn, stamps)?);
         out.push('\n');
     }
-    match p.get("out").as_deref() {
-        Some("-") => print!("{out}"),
-        Some(path) => {
-            std::fs::write(path, &out)?;
-            println!("Rendered plan {project} to {path}");
-        }
-        None => {
-            let out_path = apg_root
-                .join(specs::TRANS)
-                .join("plans")
-                .join(format!("{project}.md"));
-            std::fs::write(&out_path, &out)?;
-            println!("Rendered plan {project} to {}", out_path.display());
-        }
-    }
-    Ok(())
+    Ok(out)
 }
 
 /// The `apg project data <project>` read: the fixed TSV header `project`,
@@ -344,7 +356,7 @@ type PhaseSummary = (Vec<String>, Option<String>, usize, usize);
 /// `review:implementation-phase-<n>` stamp sha read from `stamps` where the
 /// retired recorded-review pair used to travel, and its terminal/total task
 /// counts (a `done` or `cancelled` task is terminal).
-fn phase_review_and_counts(
+pub(crate) fn phase_review_and_counts(
     records: &[Record],
     pfqn: &str,
     stamps: &BTreeMap<u32, String>,
@@ -386,7 +398,7 @@ fn phase_review_and_counts(
 
 /// The numeric task index `<k>` a `<project>/plan.phase-<n>.task-<k>` FQN ends
 /// in. A malformed FQN is a named error rather than an ordering fallback.
-fn task_index(fqn: &str) -> anyhow::Result<u32> {
+pub(crate) fn task_index(fqn: &str) -> anyhow::Result<u32> {
     let Some((_, k)) = fqn.rsplit_once(".task-") else {
         anyhow::bail!("plan task FQN `{fqn}` has no `.task-<k>` segment");
     };
@@ -400,7 +412,7 @@ fn task_index(fqn: &str) -> anyhow::Result<u32> {
 /// authored/reviewed), `implement` once the stamp is valid and its tasks are
 /// incomplete, and `implementation review` once every task is terminal. The
 /// caller's stage line also carries the outstanding feedback count.
-fn phase_stage_position(reviewed: bool, done: usize, total: usize) -> &'static str {
+pub(crate) fn phase_stage_position(reviewed: bool, done: usize, total: usize) -> &'static str {
     if !reviewed {
         "plan"
     } else if done < total {
@@ -511,7 +523,7 @@ pub fn staged_flow_stage(
 /// A task's operation edge as `(implementation kind, operation, from, to)`; the
 /// SCHEMA.md per-kind create/modify/delete/move/rename variants, `None` for
 /// every other record (the `target` destination edge included).
-fn task_op_edge(r: &Record) -> Option<(&'static str, &'static str, &str, &str)> {
+pub(crate) fn task_op_edge(r: &Record) -> Option<(&'static str, &'static str, &str, &str)> {
     use Record::*;
     Some(match r {
         ModuleCreate { from, to } => ("module", "create", from, to),
@@ -539,7 +551,7 @@ fn task_op_edge(r: &Record) -> Option<(&'static str, &'static str, &str, &str)> 
 }
 
 /// Render a plan FQN without its `{project}/` prefix.
-fn short_id(fqn: &str, project: &str) -> String {
+pub(crate) fn short_id(fqn: &str, project: &str) -> String {
     let prefix = format!("{project}/");
     fqn.strip_prefix(&prefix).unwrap_or(fqn).to_string()
 }

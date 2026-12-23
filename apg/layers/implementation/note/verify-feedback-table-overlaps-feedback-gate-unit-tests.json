@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "verify-feedback-table-overlaps-feedback-gate-unit-tests",
+  "body": "The verify_decision_feedback_status_table_open_actioned_refuse_resolved_terminal int table pins the same feedback-status decisions as the six feedback_gate_* unit tests in mod unit, which remain because the task holds no function-delete edge. Limit: the status decisions are pinned at both tiers. Upgrade by deleting the feedback_gate_* unit tests once a delete edge covers them.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.tests.int.verify_decision_feedback_status_table_open_actioned_refuse_resolved_terminal",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

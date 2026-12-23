@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "verify-inputs-derives-no-clone",
+  "body": "VerifyInputs derives Debug alone, not Clone, because GateRefusal (src/artifacts/stamp/gate.rs) derives no Clone. Limit: a consumer that must clone VerifyInputs cannot. Upgrade by deriving Clone on GateRefusal and then on VerifyInputs when a consumer needs to clone the inputs.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.verify.VerifyInputs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

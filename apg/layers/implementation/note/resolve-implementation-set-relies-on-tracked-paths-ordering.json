@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "resolve-implementation-set-relies-on-tracked-paths-ordering",
+  "body": "resolve_implementation_set folds ContentSource::tracked_paths() without re-sorting, so the returned entry order follows the source's tracked_paths() order; the trait documents tracked_paths() as sorted and deduplicated, and both built-in sources go through merge_tracked_paths. Limit: a custom ContentSource overriding tracked_paths with duplicated paths moves the folded sha (a repeated entry contributes twice), while an unsorted-but-deduplicated override changes only the returned entry order, never the sha (content_sha sorts entries by path and bytes before hashing).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.resolve_implementation_set",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

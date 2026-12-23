@@ -35,6 +35,7 @@
 //!   store: overwriting or deleting it is data loss, so [`save_store`] refuses
 //!   a companion that still holds one, naming the file and the store dir.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -43,6 +44,193 @@ use serde::{Deserialize, Serialize};
 use crate::artifacts;
 use crate::schema::Record;
 use crate::specs;
+
+/// The plan store's injectable I/O seam: every read, write, listing, rename
+/// and removal a plan-store operation performs.
+///
+/// The store's readers and writers resolve the worktree's `apg/.trans/plan/`
+/// directory and its plans-tier companion as paths and hand every file
+/// operation to a `StoreIo`, so the store has one real-filesystem
+/// implementation (whose write is the durable reingest path,
+/// [`artifacts::write_jsonl_and_reingest_with_durable`]) and one in-memory
+/// implementation that runs with no filesystem, git or database I/O. The
+/// trait is object-safe, so a caller may hold `&dyn StoreIo`.
+///
+/// Paths are the absolute store paths the store's own code builds: a bucket
+/// file inside the store directory (`phase-<n>.jsonl`, `tasks-<n>.jsonl`,
+/// `planned.jsonl`, `progress.jsonl`) or the plans-tier companion. A bucket
+/// `write` takes the bucket's records and the caller's `durable` flag, exactly
+/// what the durable reingest funnel takes.
+pub trait StoreIo {
+    /// Reads `path` as text; `Ok(None)` when the file does not exist.
+    fn read(&self, path: &Path) -> anyhow::Result<Option<String>>;
+
+    /// Whether `path` exists; the default derives it from [`Self::read`].
+    fn exists(&self, path: &Path) -> anyhow::Result<bool> {
+        Ok(self.read(path)?.is_some())
+    }
+
+    /// Lists the `*.jsonl` files directly under `dir`, in the store's natural
+    /// numeric order ([`specs::jsonl_files`]): `phase-2.jsonl` before
+    /// `phase-10.jsonl`. An absent directory lists empty.
+    fn list(&self, dir: &Path) -> anyhow::Result<Vec<PathBuf>>;
+
+    /// Writes `records` to `path` as the store's JSONL — one serialized record
+    /// per line plus `\n`, the form [`jsonl_bytes`] renders — with an empty
+    /// slice removing the file and creating nothing. On the real filesystem
+    /// this is the durable reingest funnel
+    /// ([`artifacts::write_jsonl_and_reingest_with_durable`]), so the session
+    /// applies and projects the write; `durable` is that call's durable flag.
+    fn write(&self, path: &Path, records: &[Record], durable: bool) -> anyhow::Result<()>;
+
+    /// Renames `from` to `to`.
+    fn rename(&self, from: &Path, to: &Path) -> anyhow::Result<()>;
+
+    /// Removes `path` — a file, or an empty directory (the store directory
+    /// once its last bucket is gone); an absent path is a successful no-op.
+    fn remove(&self, path: &Path) -> anyhow::Result<()>;
+}
+
+/// In-memory [`StoreIo`]: file contents live in a map keyed by store path.
+///
+/// Directories are implicit in the paths held, so an empty directory never
+/// exists to be listed, and removing a directory succeeds only once no file
+/// remains under it. Every call is pure in-memory (no filesystem, git or
+/// database I/O), so the store's read/write/list/rename/remove decisions run
+/// without real I/O; `write`'s `durable` flag is accepted and ignored.
+#[derive(Default)]
+pub struct MemStoreIo {
+    files: RefCell<BTreeMap<PathBuf, String>>,
+}
+
+impl StoreIo for MemStoreIo {
+    fn read(&self, path: &Path) -> anyhow::Result<Option<String>> {
+        Ok(self.files.borrow().get(path).cloned())
+    }
+
+    fn list(&self, dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
+        fn natural_key(stem: &str) -> (&str, Option<&str>, &str) {
+            match stem.char_indices().find(|(_, c)| c.is_ascii_digit()) {
+                Some((start, _)) => {
+                    let end = stem[start..]
+                        .char_indices()
+                        .find(|(_, c)| !c.is_ascii_digit())
+                        .map_or(stem.len(), |(i, _)| start + i);
+                    (&stem[..start], Some(&stem[start..end]), &stem[end..])
+                }
+                None => (stem, None, ""),
+            }
+        }
+        fn cmp_digits(a: &str, b: &str) -> std::cmp::Ordering {
+            let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+            a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+        }
+        let mut paths: Vec<PathBuf> = self
+            .files
+            .borrow()
+            .keys()
+            .filter(|p| p.parent() == Some(dir) && p.extension().is_some_and(|x| x == "jsonl"))
+            .cloned()
+            .collect();
+        paths.sort_by(|a, b| {
+            let (ap, an, ar) = natural_key(a.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
+            let (bp, bn, br) = natural_key(b.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
+            ap.cmp(bp)
+                .then_with(|| match (an, bn) {
+                    (Some(x), Some(y)) => cmp_digits(x, y),
+                    _ => an.is_some().cmp(&bn.is_some()),
+                })
+                .then_with(|| ar.cmp(br))
+                .then_with(|| a.cmp(b))
+        });
+        Ok(paths)
+    }
+
+    fn write(&self, path: &Path, records: &[Record], _durable: bool) -> anyhow::Result<()> {
+        if records.is_empty() {
+            self.files.borrow_mut().remove(path);
+        } else {
+            self.files
+                .borrow_mut()
+                .insert(path.to_path_buf(), jsonl_bytes(records)?);
+        }
+        Ok(())
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> anyhow::Result<()> {
+        let mut files = self.files.borrow_mut();
+        let Some(content) = files.remove(from) else {
+            anyhow::bail!("mem store: cannot rename absent `{}`", from.display());
+        };
+        files.insert(to.to_path_buf(), content);
+        Ok(())
+    }
+
+    fn remove(&self, path: &Path) -> anyhow::Result<()> {
+        let mut files = self.files.borrow_mut();
+        if files.remove(path).is_some() {
+            return Ok(());
+        }
+        if files.keys().any(|p| p.starts_with(path)) {
+            anyhow::bail!("mem store: directory `{}` is not empty", path.display());
+        }
+        Ok(())
+    }
+}
+
+/// Real-filesystem [`StoreIo`]: reads, lists, renames and removes on the
+/// worktree's store paths, and writes through the durable reingest funnel
+/// ([`artifacts::write_jsonl_and_reingest_with_durable`]) rooted at the
+/// resolved worktree `apg` root for the named project.
+pub struct FsStoreIo {
+    project_root: PathBuf,
+    project: String,
+}
+
+impl StoreIo for FsStoreIo {
+    fn read(&self, path: &Path) -> anyhow::Result<Option<String>> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn list(&self, dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
+        Ok(specs::jsonl_files(dir))
+    }
+
+    fn write(&self, path: &Path, records: &[Record], durable: bool) -> anyhow::Result<()> {
+        artifacts::write_jsonl_and_reingest_with_durable(
+            &self.project_root,
+            path,
+            &self.project,
+            records,
+            durable,
+        )
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> anyhow::Result<()> {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::rename(from, to)?;
+        Ok(())
+    }
+
+    fn remove(&self, path: &Path) -> anyhow::Result<()> {
+        let result = if path.is_dir() {
+            std::fs::remove_dir(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
 
 /// The plan-store directory of the named project's worktree.
 ///
@@ -149,37 +337,89 @@ fn apply_progress(records: &mut [Record], statuses: &BTreeMap<String, String>) {
 /// The returned record set is the same `Vec<Record>` shape the plan command
 /// surface already consumes, so no caller needs two code paths.
 pub fn load_store(apg_root_hint: &Path, project: &str) -> anyhow::Result<Vec<Record>> {
-    let store_dir = project_store_dir(apg_root_hint, project)?;
+    let project_root = super::envelope::project_apg_root(apg_root_hint, project)?;
+    let io = FsStoreIo {
+        project_root: project_root.clone(),
+        project: project.to_string(),
+    };
+    load_store_with_io(&io, &project_root, project)
+}
+
+/// [`load_store`] over an injected [`StoreIo`]: every read, listing and
+/// existence check goes through `io`, against the store directory and
+/// plans-tier companion under `apg_root` (the resolved worktree `apg` root).
+///
+/// The decisions are the same as [`load_store`]'s: absent store and absent
+/// companion read empty; the store's non-progress `*.jsonl` files load in
+/// `io.list` order; `progress.jsonl` folds last-wins into each task's status
+/// (absent progress → `planned`, orphan progress ignored); the companion
+/// contributes only its `Feedback`/`Reviews` records, with retired plan-store
+/// lines skipped by name and every other record filtered out.
+pub fn load_store_with_io(
+    io: &dyn StoreIo,
+    apg_root: &Path,
+    project: &str,
+) -> anyhow::Result<Vec<Record>> {
+    let store_dir = specs::plan_store_dir(apg_root);
     let mut records: Vec<Record> = Vec::new();
     let mut progress_path: Option<PathBuf> = None;
-    for path in specs::jsonl_files(&store_dir) {
+    for path in io.list(&store_dir)? {
         if path
             .file_name()
             .is_some_and(|name| name == "progress.jsonl")
         {
             progress_path = Some(path);
-        } else {
-            records.extend(specs::read_jsonl::<Record>(&path)?);
+            continue;
+        }
+        let Some(text) = io.read(&path)? else {
+            continue;
+        };
+        for (i, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let at = format!("{}:{}", path.display(), i + 1);
+            if let Some(record) = specs::parse_jsonl_line::<Record>(line, &at)? {
+                records.push(record);
+            }
         }
     }
     let statuses = match progress_path {
-        Some(path) => fold_progress(specs::read_jsonl::<ProgressRecord>(&path)?),
+        Some(path) => {
+            let mut lines: Vec<ProgressRecord> = Vec::new();
+            if let Some(text) = io.read(&path)? {
+                for (i, line) in text.lines().enumerate() {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let at = format!("{}:{}", path.display(), i + 1);
+                    if let Some(record) = specs::parse_jsonl_line::<ProgressRecord>(line, &at)? {
+                        lines.push(record);
+                    }
+                }
+            }
+            fold_progress(lines)
+        }
         None => BTreeMap::new(),
     };
     apply_progress(&mut records, &statuses);
 
-    let companion = specs::plan_jsonl_path(
-        &super::envelope::project_apg_root(apg_root_hint, project)?,
-        project,
-    );
-    if companion.exists() {
-        records.extend(
-            specs::read_jsonl::<Record>(&companion)?
-                .into_iter()
-                .filter(|record| {
-                    matches!(record, Record::Feedback { .. } | Record::Reviews { .. })
-                }),
-        );
+    let companion = specs::plan_jsonl_path(apg_root, project);
+    if let Some(text) = io.read(&companion)? {
+        for (i, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let at = format!("{}:{}", companion.display(), i + 1);
+            if let Some(record) = specs::parse_jsonl_line::<Record>(line, &at)?
+                && matches!(record, Record::Feedback { .. } | Record::Reviews { .. })
+            {
+                records.push(record);
+            }
+        }
     }
     Ok(records)
 }
@@ -337,13 +577,14 @@ fn jsonl_bytes(records: &[Record]) -> anyhow::Result<String> {
 /// Whether writing `records` to `path` would change the file: an absent file
 /// with a non-empty bucket differs, an existing file with byte-identical
 /// content does not, and an empty bucket differs only when a file is present
-/// (its desired state is "no file").
-fn bucket_changed(path: &Path, records: &[Record]) -> anyhow::Result<bool> {
+/// (its desired state is "no file"). The store is read through `io`, so the
+/// check works over any [`StoreIo`].
+fn bucket_changed(io: &dyn StoreIo, path: &Path, records: &[Record]) -> anyhow::Result<bool> {
     let want = jsonl_bytes(records)?;
     if want.is_empty() {
-        return Ok(path.exists());
+        return io.exists(path);
     }
-    Ok(std::fs::read(path).map_or(true, |on_disk| on_disk != want.as_bytes()))
+    Ok(io.read(path)?.as_deref() != Some(want.as_str()))
 }
 
 /// The bucket a store file name carries: `phase-<n>.jsonl` or
@@ -373,7 +614,7 @@ fn bucket_number(path: &Path) -> Option<(bool, u32)> {
 /// [`specs::jsonl_files`] lists on disk, written as an empty slice when the
 /// bucket map has no entry for it. Records are bucketed by [`bucket_records`]
 /// and written bucket by bucket through
-/// [`artifacts::write_jsonl_and_reingest`], one call per bucket whose
+/// [`StoreIo::write`], one call per bucket whose
 /// serialized content differs from the file on disk, ordered phase files →
 /// task files → `planned.jsonl` → the plans-tier companion → `progress.jsonl`
 /// **last**, so a removed phase's files are gone before the final projection
@@ -383,7 +624,8 @@ fn bucket_number(path: &Path) -> Option<(bool, u32)> {
 /// a phase's one-way completion latch: the save derives the stamp evidence once
 /// for the resolved worktree `apg` root
 /// ([`crate::artifacts::stamp::gate::implementation_phase_stamps`]) and folds it
-/// through [`super::status::latch_completed_phases`], so a save latches a phase
+/// through [`super::status::latch_completed_phases`] (injected via
+/// [`StampSource`] by [`save_store_with_io`]), so a save latches a phase
 /// exactly while the phase owns a non-empty task set, every task is `done` or
 /// `cancelled`, its `review:implementation-phase-<n>` stamp is present and
 /// current, and zero open Feedback reviews the phase or its tasks — never a
@@ -414,6 +656,39 @@ pub fn save_store(apg_root_hint: &Path, project: &str, records: &[Record]) -> an
     save_store_with_durable(apg_root_hint, project, records, false)
 }
 
+/// The implementation-phase stamp evidence a plan-store save folds into its
+/// one-way completion latch.
+///
+/// The save decision takes this evidence injected rather than reading the git
+/// stamp log itself, so the save path runs over an in-memory store with no
+/// filesystem, git or database I/O; [`save_store_with_durable`] builds the real
+/// evidence from the worktree's stamp log
+/// ([`crate::artifacts::stamp::gate::implementation_phase_stamps`]) and hands
+/// it through.
+#[derive(Default, Clone, Debug)]
+pub struct StampSource {
+    stamps: BTreeMap<u32, String>,
+}
+
+impl StampSource {
+    /// No current implementation-phase stamp: no phase latches unless it
+    /// already carries the latch.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Injected evidence: each phase number mapped to its current
+    /// `review:implementation-phase-<n>` stamp sha.
+    pub fn from_stamps(stamps: BTreeMap<u32, String>) -> Self {
+        Self { stamps }
+    }
+
+    /// The phase number → current stamp sha map the latch derives over.
+    pub fn stamps(&self) -> &BTreeMap<u32, String> {
+        &self.stamps
+    }
+}
+
 /// Like [`save_store`], but forwards `durable` to
 /// [`artifacts::write_jsonl_and_reingest_with_durable`] so the caller can wait
 /// behind every earlier pending write's durable step.
@@ -424,8 +699,39 @@ pub fn save_store_with_durable(
     durable: bool,
 ) -> anyhow::Result<()> {
     let project_root = super::envelope::project_apg_root(apg_root_hint, project)?;
-    let store_dir = project_store_dir(apg_root_hint, project)?;
-    let companion = specs::plan_jsonl_path(&project_root, project);
+    let io = FsStoreIo {
+        project_root: project_root.clone(),
+        project: project.to_string(),
+    };
+    let stamps = StampSource::from_stamps(
+        crate::artifacts::stamp::gate::implementation_phase_stamps(&project_root)?,
+    );
+    save_store_with_io(&io, &project_root, project, records, durable, &stamps)
+}
+
+/// [`save_store`] over an injected [`StoreIo`] with the phase's stamp evidence
+/// injected through [`StampSource`].
+///
+/// Every read, listing, write and removal goes through `io`, against the store
+/// directory and plans-tier companion under `apg_root` (the resolved worktree
+/// `apg` root): the legacy-companion guard reads the companion through `io` and
+/// refuses before any write; the latch folds `stamps` through
+/// [`super::status::latch_completed_phases`]; records are bucketed by
+/// [`bucket_records`]; the bucket set is the map's entries plus every
+/// `phase-<n>.jsonl`/`tasks-<n>.jsonl` `io.list` returns; each changed bucket
+/// ([`bucket_changed`]) is written through `io` in phase → tasks → planned →
+/// companion → progress order; and the store directory is removed through `io`
+/// once it lists no file.
+pub fn save_store_with_io(
+    io: &dyn StoreIo,
+    apg_root: &Path,
+    project: &str,
+    records: &[Record],
+    durable: bool,
+    stamps: &StampSource,
+) -> anyhow::Result<()> {
+    let store_dir = specs::plan_store_dir(apg_root);
+    let companion = specs::plan_jsonl_path(apg_root, project);
 
     // Fail closed before any write: the companion may still be an
     // installed-binary plan, and its records have no companion bucket, so an
@@ -433,9 +739,9 @@ pub fn save_store_with_durable(
     // The helper is consulted line by line, not through the masked `read_jsonl`
     // result: a retired `plan` line (skipped as `None` on every ordinary read)
     // counts as legacy-plan-present, so the guard never becomes a silent pass.
-    if companion.exists() {
+    if let Some(text) = io.read(&companion)? {
         let mut legacy = false;
-        for (i, line) in std::fs::read_to_string(&companion)?.lines().enumerate() {
+        for (i, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() {
                 continue;
@@ -463,15 +769,14 @@ pub fn save_store_with_durable(
 
     // One-way latch: a phase whose verdict holds gains `completion: Some(true)`
     // and an already-latched phase keeps it, so an unlatched phase still
-    // serializes exactly as before. The verdict rests on the resolved worktree
-    // root's implementation-phase stamp evidence, never a recorded review.
-    let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(&project_root)?;
-    let records = super::status::latch_completed_phases(records, &stamps);
+    // serializes exactly as before. The verdict rests on the injected
+    // implementation-phase stamp evidence, never a recorded review.
+    let records = super::status::latch_completed_phases(records, stamps.stamps());
     let buckets = bucket_records(project, &records);
 
     let mut phases: BTreeSet<u32> = buckets.phases.keys().copied().collect();
     let mut tasks: BTreeSet<u32> = buckets.tasks.keys().copied().collect();
-    for path in specs::jsonl_files(&store_dir) {
+    for path in io.list(&store_dir)? {
         let Some((is_tasks, n)) = bucket_number(&path) else {
             continue;
         };
@@ -500,24 +805,13 @@ pub fn save_store_with_durable(
     writes.push((store_dir.join("progress.jsonl"), buckets.progress));
 
     for (path, bucket) in writes {
-        if bucket_changed(&path, &bucket)? {
-            artifacts::write_jsonl_and_reingest_with_durable(
-                &project_root,
-                &path,
-                project,
-                &bucket,
-                durable,
-            )?;
+        if bucket_changed(io, &path, &bucket)? {
+            io.write(&path, &bucket, durable)?;
         }
     }
 
-    let empty = std::fs::read_dir(&store_dir).is_ok_and(|mut entries| entries.next().is_none());
-    if empty {
-        match std::fs::remove_dir(&store_dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
+    if io.list(&store_dir)?.is_empty() {
+        io.remove(&store_dir)?;
     }
     Ok(())
 }

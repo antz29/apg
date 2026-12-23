@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "plan-store-stamp-merge-seams-are-injectable",
+  "body": "The plan store, plan verify, stamp content, stamp gate and spec merge seams are injectable with in-memory implementations that serve as the unit and integration test surface, and the end-to-end tier keeps only real-I/O arms.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

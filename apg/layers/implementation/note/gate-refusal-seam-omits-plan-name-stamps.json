@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "gate-refusal-seam-omits-plan-name-stamps",
+  "body": "The pure gate_refusal_with_log seam cannot exercise present plan-name stamps (review:plan-skeleton, review:plan-phase-*, review:plan-holistic) because stamp_sha's plan-name arm reads the plan store from disk through WorktreeContent::plan_store_bytes. Limit: the pure gate-refusal matrix covers tier, implementation-phase and absent plan-name stamps; a present plan-name stamp needs the plan store. Upgrade by injecting plan-store bytes through ContentSource, or when a later task demotes the plan-name gate arms into the pure int tier.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.gate.gate_refusal_with_log",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

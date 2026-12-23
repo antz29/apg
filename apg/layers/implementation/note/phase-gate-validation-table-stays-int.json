@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "phase-gate-validation-table-stays-int",
+  "body": "The phase_gate_validation_table_cycle_refusal_and_set_semantics test sits in mod int because its body wires the two-helper gate pairing push_gate and link_phase_edges. Limit: its cases also assert single-helper gate validation, so the int placement overstates the seam. Upgrade to a mod unit single-helper test if a later review splits the gate pairing.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.tests.int.phase_gate_validation_table_cycle_refusal_and_set_semantics",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

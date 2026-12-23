@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "save-store-with-io-empty-dir-check-via-list",
+  "body": "save_store_with_io checks the empty store dir through the seam with io.list(&store_dir) (the only directory probe StoreIo exposes, listing *.jsonl), whereas the old fs path used read_dir (any entry); on the real filesystem a non-.jsonl stray file in apg/.trans/plan/ now leads to an io.remove(dir) failure (ENOTEMPTY propagated) instead of silently skipping dir removal — upgrade if a non-jsonl file in the plan store becomes a supported case.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.store.save_store_with_io",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

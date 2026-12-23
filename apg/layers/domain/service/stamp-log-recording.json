@@ -29,6 +29,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.stamp-issuance-is-tool-attributed",
       "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.stamp-event",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.stamp-log",
+      "properties": {}
     }
   ],
   "in": [

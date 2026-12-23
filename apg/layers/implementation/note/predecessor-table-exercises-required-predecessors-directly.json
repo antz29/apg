@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "predecessor-table-exercises-required-predecessors-directly",
+  "body": "The required_predecessors_table_authored_layers_alone_drive_the_gate int table exercises required_predecessors directly; the Change.authored_layers derivation (an edge-cleanup rewrite contributes no authored layer) is pinned only by the node_cmd unit test node_rm_authors_only_the_removed_layer in src/node_cmd/tests.rs. Limit: the authored_layers derivation sits outside the layers tests seam. Upgrade by folding the authored_layers derivation into the layers seam in a src/node_cmd/tests.rs task.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.tests.int.required_predecessors_table_authored_layers_alone_drive_the_gate",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

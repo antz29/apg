@@ -94,6 +94,26 @@
       "kind": "requires",
       "target": "requirements.requirement.freshness-render-matrix-completes-within-a-second",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-stamp-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-stamp-merge-e2e-binaries-hold-bounds",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-stamp-merge-coverage-collapses",
+      "properties": {}
     }
   ],
   "in": []

@@ -26,6 +26,16 @@
       "kind": "contains",
       "target": "domain.service.stamp-gate",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.stamp-event-input",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.verify-inputs",
+      "properties": {}
     }
   ],
   "in": []

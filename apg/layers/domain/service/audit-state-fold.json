@@ -14,6 +14,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.stamp-module-doc-names-the-fold-result",
       "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.stamp-log",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.feedback-audit-state",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.stamp-event",
+      "properties": {}
     }
   ],
   "in": [

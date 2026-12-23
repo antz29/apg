@@ -1,0 +1,113 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "plan-store-stamp-and-merge-decisions-are-pure",
+  "body": "The plan store, plan verify decision, stamp content source, stamp gate and spec merge run over injectable seams so their decision tables are pure unit and int tests and the end-to-end binaries keep only real-I/O arms.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.plan-verify-decision-is-pure-over-inputs",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.plan-store-decision-tables-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.plan-store-io-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.plan-store-stamp-reads-are-injected",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.stamp-gate-consumers-take-injected-events",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.stamp-content-folds-are-pure-matrices",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.stamp-content-source-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.plan-verify-decision-table-covers-gate-arms",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.plan-store-stamp-merge-e2e-binaries-hold-bounds",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.plan-store-stamp-merge-coverage-collapses",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.plan-store-stamp-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.spec-merge-three-way-is-pure-decision-table",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.source-contributor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-verification",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stamp-gate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-merge",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.source-layout",
+      "properties": {}
+    }
+  ]
+}

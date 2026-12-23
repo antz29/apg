@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "stamp-map",
+  "body": "The stamp state a plan-store save or latch decision reads, keyed by stamp name: the effective stamp state an injected stamp map or `StampSource` supplies.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.stamp-source",
+      "properties": {}
+    }
+  ]
+}

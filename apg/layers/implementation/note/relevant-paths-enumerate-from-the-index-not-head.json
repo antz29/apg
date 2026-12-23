@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "relevant-paths-enumerate-from-the-index-not-head",
-  "body": "The spec-name path set is enumerated from the status collection's index and entry paths alone, with no HEAD-tree walk, so a tracked path is covered because the index lists it — a collection without its index would under-cover every spec name. The implementation name keeps its own HEAD-tree-aware enumeration for this reason. Upgrade if a spec name must stay correct against a collection that carries no index.",
+  "body": "`relevant_paths` selects from `ContentSource::status_paths()` — the status-side path set: for the git `WorktreeContent` source the status collection's index paths ∪ its status-entry paths (untracked working-tree files included), for the in-memory `MemoryContentSource` its work ∪ head paths — kept when equal to a layer prefix or under it, then sorted and deduplicated, and keeps no separate status-collection walk. `resolve_implementation_set` selects the tracked set `ContentSource::tracked_paths()` (git: status index paths ∪ HEAD-tree leaves, untracked excluded). Limit: a `ContentSource` whose `status_paths` or `tracked_paths` under-covers the repository's files under-covers every name's path set. Upgrade if a stamp name must stay correct against a source that carries no index or entry paths.",
   "properties": {},
   "out": [
     {

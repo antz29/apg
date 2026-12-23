@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "plan-progress",
+  "body": "The task status records a project's plan store keeps apart from the task definitions: each task's planned, started, done or cancelled status in its own progress file.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.task-status",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.plan-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    }
+  ]
+}

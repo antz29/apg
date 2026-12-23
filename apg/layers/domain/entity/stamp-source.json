@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "stamp-source",
+  "body": "The stamp input a plan-store save or phase-completion latch reads: an injected stamp map or `StampSource` keyed by stamp name, so latch decisions run without a branch database or git.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.stamp-map",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.plan-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    }
+  ]
+}

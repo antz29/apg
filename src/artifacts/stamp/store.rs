@@ -12,6 +12,9 @@
 //! `serde::Serialize` value and [`StampStore::events`] reads back any
 //! `serde::de::DeserializeOwned` value, so the event model owns the payload
 //! while the store owns sequencing, ordering and durability.
+//!
+//! [`StampLog`] is the same event sequence held in memory: no redb handle,
+//! lock or filesystem, so a gate or fold consumer runs over an injected log.
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +27,9 @@ use serde::de::DeserializeOwned;
 
 use crate::artifacts::acquire_spec_lock;
 
+use super::event::StampEvent;
+use super::fold::{AuditState, fold_events};
+
 /// The event log's redb file name inside a worktree's `apg/.trans/`.
 pub const STAMP_DB_FILE: &str = "stamp.redb";
 
@@ -35,6 +41,50 @@ const EVENTS: TableDefinition<u64, &[u8]> = TableDefinition::new("events");
 /// `<apg_root>/.trans/stamp.redb`.
 pub fn store_path(apg_root: &Path) -> PathBuf {
     apg_root.join(".trans").join(STAMP_DB_FILE)
+}
+
+/// An in-memory stamp/feedback event log: the `(seq, event)` pairs
+/// [`StampStore::events`] returns, in ascending `seq` order, with the same
+/// append-assigned strictly increasing sequence and no redb handle, lock or
+/// filesystem. A gate or fold consumer takes an injected log in place of the
+/// store so its decisions run purely.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StampLog {
+    events: Vec<(u64, StampEvent)>,
+}
+
+impl StampLog {
+    /// An empty log: no event, so every required stamp name is missing.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Wraps seq-ordered `(seq, event)` pairs — the shape
+    /// [`StampStore::events`] yields — keeping them in the order given.
+    pub fn from_events(events: Vec<(u64, StampEvent)>) -> Self {
+        Self { events }
+    }
+
+    /// Appends `event` as the log's next event and returns the assigned `seq`:
+    /// one past the last event's seq, or 1 for an empty log. The log is
+    /// append-only; no earlier event is edited or removed.
+    pub fn append(&mut self, event: StampEvent) -> u64 {
+        let seq = self.events.last().map_or(1, |(seq, _)| seq + 1);
+        self.events.push((seq, event));
+        seq
+    }
+
+    /// Every event in ascending `seq` order — the sequence a gate matches
+    /// effective stamps over and the audit-state fold reads.
+    pub fn events(&self) -> &[(u64, StampEvent)] {
+        &self.events
+    }
+
+    /// The audit state folded from this log, keyed by `items`' feedback FQNs
+    /// ([`fold_events`]).
+    pub fn fold(&self, items: &[String]) -> AuditState {
+        fold_events(&self.events, items)
+    }
 }
 
 /// The open store: a read-write [`Database`] for appends, or a

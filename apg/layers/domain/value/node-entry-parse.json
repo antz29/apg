@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "node-entry-parse",
+  "body": "The parsed node entry a stamp content source supplies for one durable node path: its body, properties and the edges its name's tiers own.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.content-source",
+      "properties": {}
+    }
+  ]
+}

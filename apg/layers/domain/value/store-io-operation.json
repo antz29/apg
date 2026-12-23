@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "store-io-operation",
+  "body": "One operation of the plan store I/O seam — read, write, list, rename or remove — served by both the real-filesystem and in-memory implementations.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.store-io",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "working-tree-bytes",
+  "body": "The working-tree bytes a stamp content source supplies for one tracked path, read from git or an in-memory map.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.content-source",
+      "properties": {}
+    }
+  ]
+}

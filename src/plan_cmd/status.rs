@@ -275,6 +275,44 @@ fn refuse_latched_task_phase(
     Ok(())
 }
 
+/// The pure decision core of a task-status move over in-memory plan records —
+/// no filesystem, database, git or process: validate the target word, refuse a
+/// task whose target phase carries its stored completion latch (see
+/// [`refuse_latched_task_phase`]), refuse an absent task naming the task and
+/// project, admit only a move [`task_status_transition_allowed`] allows —
+/// refusing every other move with the target's own wording — then write
+/// `target` onto the task's status in place.
+///
+/// `target` is one of `started`, `done` or `cancelled`; any other word is
+/// refused before the records are read.
+pub fn task_status_decision(
+    project: &str,
+    records: &mut [Record],
+    task_fqn: &str,
+    target: &str,
+) -> anyhow::Result<()> {
+    let refusal = match target {
+        "started" => "only a `planned` task may start",
+        "done" => "only a `started` task may be done",
+        "cancelled" => "only a `planned` or `started` task may be cancelled",
+        other => anyhow::bail!(
+            "unknown task status `{other}` — the target must be `started`, `done` or `cancelled`"
+        ),
+    };
+    refuse_latched_task_phase(records, task_fqn, target)?;
+    let Some(status) = records.iter_mut().find_map(|r| match r {
+        Record::Task { fqn, status, .. } if fqn == task_fqn => Some(status),
+        _ => None,
+    }) else {
+        anyhow::bail!("task `{task_fqn}` not found in plan `{project}`");
+    };
+    if !task_status_transition_allowed(status, target) {
+        anyhow::bail!("task `{task_fqn}` is `{status}` — {refusal}");
+    }
+    *status = target.to_string();
+    Ok(())
+}
+
 /// Flips a task's status from `started` to `done` in the transient plan JSONL
 /// (assertion only — no promotion, no graph verification), reached by the
 /// grouped `apg plan task status <project> <task-fqn> done` leaf. The move is
@@ -295,25 +333,7 @@ pub fn plan_done_at_with_durable(
     durable: bool,
 ) -> anyhow::Result<()> {
     let mut records = load_plan(apg_root, project)?;
-    refuse_latched_task_phase(&records, task_fqn, "done")?;
-    let mut found = false;
-    for r in &mut records {
-        match r {
-            Record::Task { fqn, status, .. } if fqn == task_fqn => {
-                if !task_status_transition_allowed(status, "done") {
-                    anyhow::bail!(
-                        "task `{task_fqn}` is `{status}` — only a `started` task may be done"
-                    );
-                }
-                *status = "done".to_string();
-                found = true;
-            }
-            _ => {}
-        }
-    }
-    if !found {
-        anyhow::bail!("task `{task_fqn}` not found in plan `{project}`");
-    }
+    task_status_decision(project, &mut records, task_fqn, "done")?;
     write_through_with_durable(apg_root, project, &records, durable)?;
     println!("Task done (assertion): {task_fqn}");
     Ok(())

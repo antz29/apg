@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "plan-coverage-check",
-  "body": "The plan-verify derived-coverage stage: it computes the change-set's spec delta from the merge-base and requires exactly that delta's implementation claims to be touched by a plan task.",
+  "body": "The plan-verify derived-coverage stage computes the change-set's spec delta from the merge-base, requires only that delta's implementation claims to be touched by a plan task, and reads through the pure verify decision over injected inputs.",
   "properties": {},
   "out": [
     {

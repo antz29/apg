@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "implementation-stamps-wrapper-early-return-needs-repo-io",
+  "body": "The implementation_phase_stamps wrapper's early-return path (skipping git discovery when the log records no review implementation-phase name) is filesystem/git I/O and remains covered only by existing scratch-repo fixtures, while the fold itself is covered by the pure implementation_phase_stamps_with_log seam. Upgrade by adding an e2e scratch-repo row if that early exit matters.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.gate.implementation_phase_stamps",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -18,12 +18,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::artifacts::db::ArtifactDb;
-use crate::git::state::StatusCollection;
 use crate::layers::{LAYERS_DIR, Layer, NodeFile, OutEdge};
 use crate::schema::Record;
 use crate::specs::LAYOUT;
 
-use super::identity::WorktreeContent;
+use super::identity::{ContentSource, WorktreeContent};
 use super::sha::{ResolvedEntry, content_sha};
 
 /// The name a stamp is issued under.
@@ -233,29 +232,28 @@ pub fn relevant_prefixes(name: StampName) -> Vec<String> {
         .collect()
 }
 
-/// The tracked paths under `name`'s prefixes: the status collection's index
-/// paths unioned with its entry paths — so a staged addition and a working-tree
-/// change are both covered — kept when equal to a prefix or under it, sorted
-/// and deduplicated. The selected paths fold through the node-aware
+/// The status-side paths under `name`'s prefixes: the content source's
+/// [`ContentSource::status_paths`] — on the git source the status collection's
+/// index paths unioned with its status-entry paths, so untracked working-tree
+/// node files and staged additions are both covered; on the in-memory source
+/// its work ∪ head paths — kept when equal to a prefix or under it, sorted and
+/// deduplicated. The selected paths fold through the node-aware
 /// [`entry_for_path`], so durable node files contribute structured node
-/// content.
-pub fn relevant_paths(name: StampName, status: &StatusCollection) -> Vec<String> {
+/// content. [`resolve_implementation_set`] folds the tracked set instead.
+pub fn relevant_paths(name: StampName, content: &impl ContentSource) -> Vec<String> {
     let prefixes = relevant_prefixes(name);
-    let mut paths: Vec<String> = status
-        .index
-        .iter()
-        .map(|entry| entry.path.as_str())
-        .chain(status.entries.iter().map(|entry| entry.path.as_str()))
+    let mut paths: Vec<String> = content
+        .status_paths()
+        .into_iter()
         .filter(|path| {
             prefixes.iter().any(|prefix| {
                 let prefix = prefix.as_str();
-                *path == prefix
+                path == prefix
                     || path
                         .strip_prefix(prefix)
                         .is_some_and(|rest| rest.starts_with('/'))
             })
         })
-        .map(str::to_owned)
         .collect();
     paths.sort();
     paths.dedup();
@@ -285,27 +283,29 @@ pub fn relevant_paths(name: StampName, status: &StatusCollection) -> Vec<String>
 ///   [`entry_for_path`] — body, properties and sorted out-edges, in-edges
 ///   excluded — so a later-tier edge write's in-half into the reviewed node
 ///   leaves the requirements content sha and the feedback filing sha unchanged.
-///   The mapping is shape-only; [`feedback_target_sha`] classifies the
-///   target from the branch DB before folding, so a foreign symbol shaped like
-///   an authored FQN (an `UnresolvedTarget`) is refused rather than filed
-///   against a phantom node file;
+///   The mapping is shape-only; the caller classifies the target from the
+///   branch graph and [`feedback_target_sha`] refuses a classified target, so
+///   a foreign symbol shaped like an authored FQN (an `UnresolvedTarget`) is
+///   refused rather than filed against a phantom node file;
 /// - a **plan-family node** (`<project>/plan…`) is the plan store's content
 ///   files — the ones the corresponding plan name's definition projection reads
 ///   through [`WorktreeContent::plan_store_bytes`] — with `progress.jsonl`
 ///   dropped: a task's status is runtime progress, never plan content. This set
 ///   only classifies the target and proves it non-empty; the path set itself is
-///   never folded. For a plan-family target [`feedback_target_sha`] reads the
-///   store's records and folds the target's plan definition alone through
-///   [`feedback_plan_definition_text`] — a task target its task's definition, a
-///   phase target the phase definition and its tasks, the whole-plan target
-///   every phase and task — never [`stamp_sha`] and never the touched code
-///   files or the solution layer, so a definition edit moves the sha while a
-///   touched-file edit, a status flip or a completion-latch write does not.
+///   never folded. For a plan-family target the caller injects the store's raw
+///   bytes and [`feedback_target_sha`] folds the target's plan definition alone
+///   through [`feedback_plan_definition_text`] — a task target its task's
+///   definition, a phase target the phase definition and its tasks, the
+///   whole-plan target every phase and task — never [`stamp_sha`] and never the
+///   touched code files or the solution layer, so a definition edit moves the
+///   sha while a touched-file edit, a status flip or a completion-latch write
+///   does not.
 ///
 /// Planned code (`status: planned` — no location, so absent from `code_paths`),
 /// `Feedback` nodes (`<project>/feedback-<n>`) and `UnresolvedTarget` targets are
-/// not review-filable: [`feedback_target_sha`] classifies the target from the
-/// branch DB, independently of the path set, and refuses them naming the class.
+/// not review-filable: the caller gathers the target's graph classification,
+/// independently of the path set, and [`feedback_target_sha`] refuses a
+/// classified target naming the class.
 /// Pure: the caller hands in the model it already holds
 /// — the branch graph's code-path map and the plan store's own file list
 /// rendered repo-relative ([`crate::specs::plan_files`], which is the store and
@@ -391,9 +391,25 @@ fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampN
 }
 
 /// The content sha a feedback item's reviewed target is filed against — the
-/// I/O-bearing twin of [`feedback_target_paths`]: the target's relevant path
-/// set (used for classification and refused when empty) folds into one content
+/// pure twin of [`feedback_target_paths`]: the target's relevant path set
+/// (used for classification and refused when empty) folds into one content
 /// sha — or, for a plan-family target, its plan definition text alone does.
+///
+/// Pure: the function reads no repository, database, session or filesystem —
+/// the caller gathers the graph facts it already holds and injects them, and
+/// the content itself comes from `content`:
+///
+/// - `target_classification` — the branch graph's classification of the
+///   target: `Some((class, reason))` for a `status: planned` code node, a
+///   `Feedback` node or an `UnresolvedTarget`, `None` otherwise;
+/// - `agent_path` — the located `Agent` row's recorded path when the branch
+///   graph holds one for an `agent.<stem>` target, `None` otherwise;
+/// - `plan_files` — the plan store's file list rendered repo-relative
+///   ([`crate::specs::plan_files`], never the plans-tier feedback mirror); it
+///   only classifies a plan-family target and proves it non-empty;
+/// - `plan_store` — the plan store's raw content bytes
+///   ([`WorktreeContent::plan_store_bytes`]), the source the plan-family fold
+///   parses; `apg_root` renders only the store path in the refusal messages.
 ///
 /// A **code or durable-node** target folds its selected paths once through the
 /// node-aware [`entry_for_path`] and [`content_sha`], exactly as a stamp's
@@ -414,74 +430,54 @@ fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampN
 /// entry nor working-tree content and folds a constant — a plan target's sha
 /// would never move. A raw-byte fold is no better: the store's own
 /// `progress.jsonl` records every task status flip, so each one would move
-/// every plan target's sha. Instead this function reads the plan store's
-/// records ([`WorktreeContent::plan_store_bytes`] through
-/// [`parse_plan_records`]) and folds the target's plan-definition text alone
-/// through [`feedback_plan_definition_text`]: a task target folds its task's
-/// definition, a phase target the phase definition and its tasks, and the
-/// whole-plan target every phase and task. Never the touched code files and
-/// never the solution layer: a definition edit moves the sha while a
-/// touched-file edit, a status flip or a completion-latch write does not.
+/// every plan target's sha. Instead this function parses the injected
+/// `plan_store` bytes through [`parse_plan_records`] and folds the target's
+/// plan-definition text alone through [`feedback_plan_definition_text`]: a task
+/// target folds its task's definition, a phase target the phase definition and
+/// its tasks, and the whole-plan target every phase and task. Never the
+/// touched code files and never the solution layer: a definition edit moves the
+/// sha while a touched-file edit, a status flip or a completion-latch write
+/// does not.
 ///
-/// An **Agent** target resolves its definition file from the branch graph's
-/// located `Agent` row (read over the live session) rather than restating the
-/// `.opencode/agents/<stem>.md`
-/// shape, so its filing sha folds the actual definition file the graph records.
+/// An **Agent** target folds the injected `agent_path` when the graph holds a
+/// located `Agent` row, otherwise the `.opencode/agents/<stem>.md` shape
+/// [`feedback_target_paths`] selected — the path is never queried here.
 ///
-/// The target's graph node is classified from the branch graph over the live
-/// session **before**
-/// the path set is folded — independently of whether [`feedback_target_paths`]
-/// found a path — and a `status: planned` code node, a `Feedback` node or an
-/// `UnresolvedTarget` is refused with its **class and reason**: a planned code
-/// node has no source file yet, a `Feedback` node is a review item rather than
-/// a file-backed target, and an `UnresolvedTarget` is an unresolved symbol
-/// reference with no source file (even when its FQN has a durable node's
-/// shape). An empty path set for any other target is refused generically.
+/// The target's **classification** is checked before the path set is folded —
+/// independently of whether [`feedback_target_paths`] found a path — and a
+/// `status: planned` code node, a `Feedback` node or an `UnresolvedTarget` is
+/// refused with its **class and reason**: a planned code node has no source
+/// file yet, a `Feedback` node is a review item rather than a file-backed
+/// target, and an `UnresolvedTarget` is an unresolved symbol reference with no
+/// source file (even when its FQN has a durable node's shape). An empty path
+/// set for any other target is refused generically.
 ///
-/// The plan store's file list is [`crate::specs::plan_files`] under `apg_root`
-/// — the store's own content files, never the plans-tier feedback mirror, which
-/// is where the feedback item itself lives; including it would make the filing
-/// sha self-referential. Each is rendered repo-relative against
-/// `content.repo`'s workdir, the identity [`feedback_target_paths`] compares.
-/// The plan-family fold reads the same store's records through
-/// [`WorktreeContent::plan_store_bytes`], never the mirror. `project` names the
-/// target's project in the refusal below and selects the plan store's project.
+/// `project` names the target's project in the refusal and selects the plan
+/// store's path.
+#[allow(clippy::too_many_arguments)]
 pub fn feedback_target_sha(
     target: &str,
     apg_root: &Path,
     project: &str,
-    content: &WorktreeContent<'_>,
+    content: &impl ContentSource,
     code_paths: &BTreeMap<String, Vec<String>>,
+    target_classification: Option<(&'static str, &'static str)>,
+    agent_path: Option<&str>,
+    plan_files: &[String],
+    plan_store: Option<&[u8]>,
 ) -> anyhow::Result<String> {
-    let workdir = content.repo.workdir().ok_or_else(|| {
-        anyhow::anyhow!("feedback: repository for target `{target}` has no working tree")
-    })?;
-    let plan_files: Vec<String> = crate::specs::plan_files(apg_root)
-        .iter()
-        .map(|path| crate::cache::rel_path_of(workdir, path.to_string_lossy().as_ref()))
-        .collect();
-    let mut paths = feedback_target_paths(target, project, code_paths, &plan_files);
-    if target.starts_with("agent.") && !code_paths.contains_key(target) {
-        let rows = session_query_rows(
-            apg_root,
-            &format!(
-                "MATCH (n:Agent {{fqn: {}}}) RETURN n.path AS path",
-                crate::artifacts::db::lit(target)
-            ),
-        )?;
-        for row in rows {
-            let path = session_cell(&row, "path");
-            if !path.is_empty() {
-                paths = vec![path];
-            }
-        }
+    let mut paths = feedback_target_paths(target, project, code_paths, plan_files);
+    if target.starts_with("agent.")
+        && !code_paths.contains_key(target)
+        && let Some(path) = agent_path
+    {
+        paths = vec![path.to_string()];
     }
-    // Classify from the graph independently of the path set: a durable-shaped
-    // UnresolvedTarget maps to a phantom node path above. An unavailable graph
-    // (request or query error) yields no classification, as the old `.ok()` did.
-    let classified = feedback_target_classification(apg_root, target);
+    // The caller classified the target from the graph independently of the
+    // path set: a durable-shaped UnresolvedTarget maps to a phantom node path
+    // above, so the classification check comes before the path fold.
     const FILABLE_TARGET_CLASSES: &str = "a review-filable target is located code (Module/File/Struct/Function), a durable layer node (<layer>.<type>.<name>), a plan-family node (<project>/plan, <project>/plan.phase-<n>, <project>/plan.phase-<n>.task-<k>), or an Agent definition (agent.<stem>)";
-    if let Some((class, reason)) = classified {
+    if let Some((class, reason)) = target_classification {
         anyhow::bail!(
             "feedback: target `{target}` has no reviewable file for project `{project}` — it is {class}: {reason}, so there is nothing to file against; {FILABLE_TARGET_CLASSES}"
         );
@@ -493,13 +489,13 @@ pub fn feedback_target_sha(
     }
     if let Some(name) = plan_target_name(target, project)? {
         let store = crate::specs::plan_store_dir(apg_root);
-        let bytes = WorktreeContent::plan_store_bytes(apg_root, project).ok_or_else(|| {
+        let bytes = plan_store.ok_or_else(|| {
             anyhow::anyhow!(
                 "stamp: no plan store for project `{project}` at `{}`",
                 store.display()
             )
         })?;
-        let text = std::str::from_utf8(&bytes).map_err(|e| {
+        let text = std::str::from_utf8(bytes).map_err(|e| {
             anyhow::anyhow!("stamp: plan store `{}` is not UTF-8: {e}", store.display())
         })?;
         let records = parse_plan_records(text)?;
@@ -543,7 +539,7 @@ pub fn feedback_target_sha(
 /// [`crate::session::request`], no database handle opened here) and returns the
 /// streamed row objects, keyed by the query's `AS` column names. A session or
 /// `error` response is refused with its message.
-fn session_query_rows(
+pub(crate) fn session_query_rows(
     apg_root: &Path,
     cypher: &str,
 ) -> anyhow::Result<Vec<serde_json::Map<String, serde_json::Value>>> {
@@ -572,7 +568,7 @@ fn session_query_rows(
 }
 
 /// One string cell of a streamed session row, keyed by its `AS` column name.
-fn session_cell(row: &serde_json::Map<String, serde_json::Value>, key: &str) -> String {
+pub(crate) fn session_cell(row: &serde_json::Map<String, serde_json::Value>, key: &str) -> String {
     row.get(key)
         .and_then(|v| v.as_str())
         .unwrap_or_default()
@@ -585,7 +581,7 @@ fn session_cell(row: &serde_json::Map<String, serde_json::Value>, key: &str) -> 
 /// `Feedback` node or an `UnresolvedTarget`, else `None`. An unavailable graph
 /// (session request error, `error` response or malformed row) yields `None`,
 /// preserving the old `.ok()` guard so classification never hard-fails.
-fn feedback_target_classification(
+pub(crate) fn feedback_target_classification(
     apg_root: &Path,
     target: &str,
 ) -> Option<(&'static str, &'static str)> {
@@ -678,49 +674,16 @@ pub fn node_content_bytes(node: &NodeFile) -> Vec<u8> {
 }
 
 /// The structured content entry for a durable node file at `path`, or `None`
-/// when `path` is not a real durable node file.
-///
-/// `path` must be a repo-relative `apg/layers/<layer dir>/<declared node type>/<name>.json`
-/// with a durable layer and a node type that layer declares; its working-tree
-/// bytes (read through [`WorktreeContent::working_tree_bytes`]) must parse as
-/// a [`NodeFile`] whose `layer`/`type`/`name` identity matches the path
-/// segments. The yielded entry folds [`node_content_bytes`], so a later tier's
-/// in-edge half written into the node does not move its bytes; every wrong
-/// shape, undeclared type, absent/unparsable content or identity mismatch
-/// yields `None`.
-pub fn node_entry_for_path(path: &str, content: &WorktreeContent<'_>) -> Option<ResolvedEntry> {
-    let rest = path.strip_prefix(&format!("{LAYOUT}/{LAYERS_DIR}/"))?;
-    let mut segments = rest.split('/');
-    let (layer_dir, node_type, file) = match (
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-    ) {
-        (Some(layer_dir), Some(node_type), Some(file), None) => (layer_dir, node_type, file),
-        _ => return None,
-    };
-    let name = file.strip_suffix(".json")?;
-    if name.is_empty() {
-        return None;
-    }
-    let layer = Layer::ALL
-        .iter()
-        .copied()
-        .find(|layer| *layer != Layer::Plans && layer.layer_dir() == layer_dir)?;
-    if !layer.node_types().contains(&node_type) {
-        return None;
-    }
-    let bytes = content.working_tree_bytes(path).ok()??;
-    let text = std::str::from_utf8(&bytes).ok()?;
-    let node: NodeFile = serde_json::from_str(text).ok()?;
-    if node.layer != layer_dir || node.node_type != node_type || node.name != name {
-        return None;
-    }
-    Some(ResolvedEntry {
-        path: path.to_owned(),
-        bytes: node_content_bytes(&node),
-    })
+/// when `path` is not a real durable node file — the node-aware entry the
+/// resolvers fold. Delegates to [`ContentSource::node_entry`], the trait's
+/// provided node-entry parse over the content source's working-tree bytes:
+/// `path` must be a repo-relative
+/// `apg/layers/<layer dir>/<declared node type>/<name>.json` with a durable
+/// layer and a node type that layer declares, and its bytes must parse as a
+/// [`NodeFile`] whose `layer`/`type`/`name` identity matches the path segments;
+/// the entry folds [`node_content_bytes`].
+pub fn node_entry_for_path(path: &str, content: &impl ContentSource) -> Option<ResolvedEntry> {
+    content.node_entry(path)
 }
 
 /// The canonical per-path content entry: `path`'s content under the one
@@ -751,7 +714,7 @@ pub fn node_entry_for_path(path: &str, content: &WorktreeContent<'_>) -> Option<
 /// A `head_entry` refusal propagates as a named `Err`; a `head_entry` or
 /// `working_tree_bytes` panic propagates: a corruption is never folded into
 /// the absent tag.
-pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> anyhow::Result<ResolvedEntry> {
+pub fn entry_for_path(path: &str, content: &impl ContentSource) -> anyhow::Result<ResolvedEntry> {
     if let Some(entry) = node_entry_for_path(path, content) {
         return Ok(entry);
     }
@@ -793,7 +756,7 @@ pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> anyhow::Resu
 /// bug.
 pub fn resolve_relevant_set(
     name: StampName,
-    content: &WorktreeContent<'_>,
+    content: &impl ContentSource,
 ) -> anyhow::Result<Vec<ResolvedEntry>> {
     match name {
         StampName::Requirements | StampName::Domain | StampName::Solution | StampName::Global => {}
@@ -809,7 +772,7 @@ pub fn resolve_relevant_set(
             "resolve_relevant_set serves the specification names; implementation names belong to resolve_implementation_set"
         ),
     }
-    let mut entries: Vec<ResolvedEntry> = relevant_paths(name, content.status)
+    let mut entries: Vec<ResolvedEntry> = relevant_paths(name, content)
         .into_iter()
         .map(|path| entry_for_path(&path, content))
         .collect::<anyhow::Result<_>>()?;
@@ -818,8 +781,11 @@ pub fn resolve_relevant_set(
 }
 
 /// The implementation name's content entries: every path in the worktree's
-/// tracked set folded once through the node-aware [`entry_for_path`], sorted by
-/// path.
+/// **tracked** set ([`ContentSource::tracked_paths`] — on the git source the
+/// index paths unioned with the HEAD tree's leaves, untracked working-tree
+/// files excluded; on the in-memory source its work ∪ head paths) folded once
+/// through the node-aware [`entry_for_path`], sorted by path. It folds the
+/// tracked set, not the status-side set [`relevant_paths`] selects from.
 ///
 /// A durable node file in the tracked set folds as its canonical structured
 /// node content (body, properties and sorted out-edges, with in-edges excluded);
@@ -829,11 +795,11 @@ pub fn resolve_relevant_set(
 /// The implementation name's relevant set is the whole non-excluded tracked
 /// tree, not a layer-prefix set, so this resolver does not consult [`layers`]
 /// or [`relevant_paths`] — those yield nothing for the name by design.
-/// [`WorktreeContent::tracked_paths`] already returns the set sorted and
+/// [`ContentSource::tracked_paths`] already returns the set sorted and
 /// deduplicated (its ordering is `merge_tracked_paths`'s), so mapping it
 /// preserves the path order and nothing is re-sorted behind that guarantee.
 pub fn resolve_implementation_set(
-    content: &WorktreeContent<'_>,
+    content: &impl ContentSource,
 ) -> anyhow::Result<Vec<ResolvedEntry>> {
     content
         .tracked_paths()
@@ -870,7 +836,7 @@ pub fn resolve_implementation_set(
 pub fn resolve_plan_relevant_set(
     name: StampName,
     project: &str,
-    content: &WorktreeContent<'_>,
+    content: &impl ContentSource,
     records: &[Record],
     code_paths: &BTreeMap<String, Vec<String>>,
 ) -> anyhow::Result<Vec<ResolvedEntry>> {
@@ -890,7 +856,7 @@ pub fn resolve_plan_relevant_set(
         ),
     };
 
-    let mut paths = relevant_paths(name, content.status);
+    let mut paths = relevant_paths(name, content);
     paths.extend(plan_touched_files(name, records, code_paths));
     paths.sort();
     paths.dedup();
@@ -1489,7 +1455,7 @@ pub fn stamp_sha(
     name: StampName,
     apg_root: &Path,
     project: &str,
-    content: &WorktreeContent<'_>,
+    content: &impl ContentSource,
     code_paths: &BTreeMap<String, Vec<String>>,
 ) -> anyhow::Result<String> {
     match name {
@@ -1518,5 +1484,53 @@ pub fn stamp_sha(
                 name, project, content, &records, code_paths,
             )?))
         }
+    }
+}
+
+/// The content sha a stamp is issued under, with the plan records handed in
+/// instead of read from the plan store — the pure records-injected twin of
+/// [`stamp_sha`].
+///
+/// Every arm ends in [`content_sha`], exactly as [`stamp_sha`]'s:
+///
+/// - [`StampName::PlanSkeleton`], [`StampName::PlanPhase`],
+///   [`StampName::PhasePreStart`] and [`StampName::PlanHolistic`] fold
+///   [`resolve_plan_relevant_set`] over the supplied `records`; they read no
+///   plan store and do no filesystem I/O.
+/// - [`StampName::Requirements`], [`StampName::Domain`],
+///   [`StampName::Solution`] and [`StampName::Global`] fold
+///   [`resolve_relevant_set`]'s entries.
+/// - [`StampName::Implementation`] and [`StampName::ImplementationPhase`] fold
+///   [`resolve_implementation_set`]'s.
+///
+/// For the plan names this equals [`stamp_sha`] whenever `records` are the
+/// records `load_store` returns: [`plan_definition_text`] (through
+/// [`project_plan_definition`]) clears `plan_phase.status`,
+/// `plan_phase.completion` and `task.status`, text-sorts the serialised lines
+/// and drops `feedback`/`reviews` records, so the `load_store` records fold to
+/// a byte-identical definition projection to
+/// `parse_plan_records(WorktreeContent::plan_store_bytes(apg_root, project))`.
+/// The tier and implementation names take no `apg_root`, `project` or store
+/// read, the same as [`stamp_sha`].
+pub fn stamp_sha_with_records(
+    name: StampName,
+    project: &str,
+    content: &impl ContentSource,
+    records: &[Record],
+    code_paths: &BTreeMap<String, Vec<String>>,
+) -> anyhow::Result<String> {
+    match name {
+        StampName::Requirements | StampName::Domain | StampName::Solution | StampName::Global => {
+            Ok(content_sha(&resolve_relevant_set(name, content)?))
+        }
+        StampName::Implementation | StampName::ImplementationPhase(_) => {
+            Ok(content_sha(&resolve_implementation_set(content)?))
+        }
+        StampName::PlanSkeleton
+        | StampName::PlanPhase(_)
+        | StampName::PhasePreStart(_)
+        | StampName::PlanHolistic => Ok(content_sha(&resolve_plan_relevant_set(
+            name, project, content, records, code_paths,
+        )?)),
     }
 }

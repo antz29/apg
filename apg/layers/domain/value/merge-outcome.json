@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "merge-outcome",
+  "body": "The outcome a three-way merge decision yields: the canonical merged node file, or a reported same-field conflict.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.three-way-merge",
+      "properties": {}
+    }
+  ]
+}

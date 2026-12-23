@@ -195,33 +195,44 @@ pub fn plan_update_phase_at(
     Ok(())
 }
 
-/// Core of the `task update` arm: update a task's fields IN PLACE, preserving
-/// its `status` and every incident `Reviews` edge. A supplied `assigned` or
-/// `implements` dimension replaces that edge set; a supplied `operations`
-/// dimension replaces the task's whole operation edge set (an empty slice is a
-/// target-less activity, an omitted slice leaves the edges untouched). Every
-/// effective dimension is re-validated exactly as `add` does — see
-/// [`validate_task_assignment`] and [`validate_task_operations`] — so an update
-/// can never introduce a dangling assignment or an invalid operation, and the
-/// effective `implements` Component must name exactly one solution Component
-/// (a cleared or empty value is refused before any mutation). An absent
-/// task is refused before any mutation, and so is any update of a task whose
-/// target phase carries its stored completion latch (a complete/terminal phase
-/// is frozen — title, assignment, implements and every operation edge alike;
-/// the guard is per target phase, so a task of a different, unlatched phase
-/// still updates).
+/// Pure decision core of the `task update` arm: update a task's fields IN
+/// PLACE, preserving its `status` and every incident `Reviews` edge. A supplied
+/// `assigned` or `implements` dimension replaces that edge set; a supplied
+/// `operations` dimension replaces the task's whole operation edge set (an
+/// empty slice is a target-less activity, an omitted slice leaves the edges
+/// untouched). Every effective dimension is re-validated exactly as `add` does
+/// — see [`validate_task_assignment`] and [`validate_task_operations`] — so an
+/// update can never introduce a dangling assignment or an invalid operation,
+/// and the effective `implements` Component must name exactly one solution
+/// Component (a cleared or empty value is refused before any mutation). An
+/// absent task is refused before any mutation, and so is any update of a task
+/// whose target phase carries its stored completion latch (a complete/terminal
+/// phase is frozen — title, assignment, implements and every operation edge
+/// alike; the guard is per target phase, so a task of a different, unlatched
+/// phase still updates).
+///
+/// `universes` = `(agents, components, scanned, planned)`: the branch graph's
+/// Agent roster, the solution layer's Component FQNs, and the two task-verb
+/// code-reference universes `validate_task_operations` classifies against.
+/// Returns the updated record set; the input is left untouched on a refusal.
+/// Pure — no I/O.
 #[allow(clippy::too_many_arguments)]
-pub fn plan_update_task_at(
-    apg_root: &Path,
+pub fn plan_update_task_decision(
     project: &str,
-    records: &mut Vec<Record>,
+    records: &[Record],
     phase: u32,
     k: u32,
     title: Option<&str>,
     assigned: Option<&[String]>,
     implements: Option<&str>,
     operations: Option<&[TaskOperation]>,
-) -> anyhow::Result<()> {
+    universes: (
+        BTreeSet<String>,
+        BTreeSet<String>,
+        BTreeSet<String>,
+        BTreeSet<String>,
+    ),
+) -> anyhow::Result<Vec<Record>> {
     let fqn = format!("{project}/plan.phase-{phase:02}.task-{k}");
     if !records
         .iter()
@@ -269,41 +280,41 @@ pub fn plan_update_task_at(
         None => cur_implements,
     };
     let eff_operations: &[TaskOperation] = operations.unwrap_or(&cur_operations);
-    let (agents, components) = task_assignment_universes(apg_root)?;
+    let (agents, components, scanned, planned) = universes;
     validate_task_assignment(
         eff_assigned,
         eff_implements.as_deref(),
         &agents,
         &components,
     )?;
-    let (scanned, planned) = task_verb_universes(apg_root, records)?;
     validate_task_operations(eff_operations, &scanned, &planned)?;
     // Rewrite only the dimensions the update supplies, leaving every other
     // incident edge — `status` and `Reviews` included — untouched.
+    let mut updated = records.to_vec();
     if let Some(assigned) = assigned {
-        records.retain(|r| !matches!(r, Record::AssignedTo { from, .. } if from == &fqn));
+        updated.retain(|r| !matches!(r, Record::AssignedTo { from, .. } if from == &fqn));
         for agent in assigned {
-            records.push(Record::AssignedTo {
+            updated.push(Record::AssignedTo {
                 from: fqn.clone(),
                 to: agent.clone(),
             });
         }
     }
     if let Some(component) = implements {
-        records.retain(|r| !matches!(r, Record::Implements { from, .. } if from == &fqn));
-        records.push(Record::Implements {
+        updated.retain(|r| !matches!(r, Record::Implements { from, .. } if from == &fqn));
+        updated.push(Record::Implements {
             from: fqn.clone(),
             to: component.to_string(),
         });
     }
     if let Some(operations) = operations {
-        records.retain(|r| {
+        updated.retain(|r| {
             !(task_operation_of(r).is_some_and(|(_, _, from, _)| from == fqn)
                 || matches!(r, Record::Target { from, .. } if from == &fqn))
         });
-        push_task_operations(records, &fqn, operations);
+        push_task_operations(&mut updated, &fqn, operations);
     }
-    for r in records.iter_mut() {
+    for r in updated.iter_mut() {
         if let Record::Task {
             fqn: tf, title: t, ..
         } = r
@@ -313,24 +324,64 @@ pub fn plan_update_task_at(
             *t = x.to_string();
         }
     }
+    Ok(updated)
+}
+
+/// Core of the `task update` arm: gathers the assignment and task-verb
+/// universes and applies [`plan_update_task_decision`].
+#[allow(clippy::too_many_arguments)]
+pub fn plan_update_task_at(
+    apg_root: &Path,
+    project: &str,
+    records: &mut Vec<Record>,
+    phase: u32,
+    k: u32,
+    title: Option<&str>,
+    assigned: Option<&[String]>,
+    implements: Option<&str>,
+    operations: Option<&[TaskOperation]>,
+) -> anyhow::Result<()> {
+    let (agents, components) = task_assignment_universes(apg_root)?;
+    let (scanned, planned) = task_verb_universes(apg_root, records)?;
+    let updated = plan_update_task_decision(
+        project,
+        records,
+        phase,
+        k,
+        title,
+        assigned,
+        implements,
+        operations,
+        (agents, components, scanned, planned),
+    )?;
+    *records = updated;
     Ok(())
 }
 
-/// Core of the retired planned-node update: update a planned node's
-/// kind/name/parent IN PLACE, repointing the parent `Contains` edge
-/// (set-semantics for parent) while preserving every other incident edge. It is
-/// unreachable from the grouped surface — a planned node is revised by removing
-/// and re-declaring it (`apg plan planned rm` then `apg plan planned add`).
-/// Refuses a real code FQN (a realized placeholder is no longer a plan) and an
-/// absent planned node.
-pub fn plan_update_planned_at(
-    apg_root: &Path,
-    records: &mut Vec<Record>,
+/// Pure decision core of the retired planned-node update: update a planned
+/// node's kind/name/parent IN PLACE, repointing the parent `Contains` edge
+/// (set semantics: every `Contains` targeting the FQN is dropped, the new
+/// parent pushed when non-empty) while preserving every other incident edge. It
+/// is unreachable from the grouped surface — a planned node is revised by
+/// removing and re-declaring it (`apg plan planned rm` then `apg plan planned
+/// add`). Refuses an absent planned node, an invalid node kind, and a real code
+/// FQN (a realized placeholder is no longer a plan), naming the injected code
+/// label (defaulting to `code`).
+///
+/// `universes` = the two task-verb code-reference universes: `scanned` (every
+/// real code FQN the last scan produced) and `planned` (the injected planned
+/// universe); the plan records' own `Record::PlannedNode` FQNs are unioned
+/// into `planned` here, matching `task_verb_universes`. The label closure is
+/// called only on the Real refusal path. Pure — no I/O.
+pub fn plan_update_planned_decision(
+    records: &[Record],
     fqn: &str,
     node_kind: Option<&str>,
     name: Option<&str>,
     parent: Option<&str>,
-) -> anyhow::Result<()> {
+    universes: (BTreeSet<String>, BTreeSet<String>),
+    label: impl FnOnce() -> Option<String>,
+) -> anyhow::Result<Vec<Record>> {
     let Some((cur_kind, cur_name, cur_parent)) = records.iter().find_map(|r| match r {
         Record::PlannedNode {
             fqn: pf,
@@ -350,21 +401,23 @@ pub fn plan_update_planned_at(
     }
     // A planned FQN that has since become real scanned code is no longer a
     // placeholder — the scanner-replace superseded the plan's claim on it.
-    let (scanned, planned) = task_verb_universes(apg_root, records)?;
+    let (scanned, mut planned) = universes;
+    planned.extend(records.iter().filter_map(|r| match r {
+        Record::PlannedNode { fqn, .. } => Some(fqn.clone()),
+        _ => None,
+    }));
     if crate::layers::classify_code_ref(fqn, &scanned, &planned)
         == crate::layers::CodeRefStatus::Real
     {
-        let label = session_impl_label(apg_root, fqn)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "code".to_string());
+        let label = label().unwrap_or_else(|| "code".to_string());
         anyhow::bail!(
             "planned node `{fqn}` already resolves to a `{label}` code node — a plan never plans existing code (plan the delta, not the present)"
         );
     }
     let eff_name = name.unwrap_or(cur_name.as_str());
     let eff_parent = parent.unwrap_or(cur_parent.as_str());
-    for r in records.iter_mut() {
+    let mut updated = records.to_vec();
+    for r in updated.iter_mut() {
         if let Record::PlannedNode {
             fqn: pf,
             kind,
@@ -381,14 +434,38 @@ pub fn plan_update_planned_at(
     // Repoint the parent `Contains` edge (set semantics): drop every Contains
     // edge targeting this planned node, then add the new parent when one is
     // set. No other incident edge is touched.
-    records.retain(|r| !matches!(r, Record::Contains { to, .. } if to == fqn));
+    updated.retain(|r| !matches!(r, Record::Contains { to, .. } if to == fqn));
     if !eff_parent.is_empty() {
-        records.push(Record::Contains {
+        updated.push(Record::Contains {
             from: eff_parent.to_string(),
             to: fqn.to_string(),
             properties: NodeProperties::default(),
         });
     }
+    Ok(updated)
+}
+
+/// Core of the retired planned-node update: gathers the task-verb code-reference
+/// universes (`task_verb_universes`) and the Real-path Implementation label
+/// (`session_impl_label`) and applies [`plan_update_planned_decision`].
+pub fn plan_update_planned_at(
+    apg_root: &Path,
+    records: &mut Vec<Record>,
+    fqn: &str,
+    node_kind: Option<&str>,
+    name: Option<&str>,
+    parent: Option<&str>,
+) -> anyhow::Result<()> {
+    let updated = plan_update_planned_decision(
+        records,
+        fqn,
+        node_kind,
+        name,
+        parent,
+        task_verb_universes(apg_root, records)?,
+        || session_impl_label(apg_root, fqn).ok().flatten(),
+    )?;
+    *records = updated;
     Ok(())
 }
 
@@ -591,31 +668,25 @@ fn persist_rm(
     Ok(())
 }
 
-/// Core of the `phase rm` arm: refuse a phase carrying its stored completion
-/// latch (a complete/terminal phase is frozen — the removal is refused on both
-/// paths, `--force` included), then refuse while the phase still has any task
-/// (naming the task and the `--force` escape). BOTH paths cascade the phase plus
-/// every incident edge and every Note orphaned by the removal, then delete each
-/// Feedback whose `Reviews` target was removed, together with that `Reviews`
-/// edge, and [`persist_rm`] reports the count; the `--force` path also removes
-/// the phase's tasks. A phase whose only dependents are Feedback/Note is
-/// removable WITHOUT `--force` (the guard counts tasks only). An absent phase is
-/// an error. The session's transient write holds `specs.lock` across the
-/// critical section, so the core takes no lock of its own.
-pub fn plan_rm_phase_at(apg_root: &Path, project: &str, n: u32, force: bool) -> anyhow::Result<()> {
-    plan_rm_phase_at_with_durable(apg_root, project, n, force, false)
-}
-
-/// Like [`plan_rm_phase_at`], but forwards `durable` to [`persist_rm`] so a
-/// durable caller waits behind every earlier pending write's durable step.
-pub fn plan_rm_phase_at_with_durable(
-    apg_root: &Path,
+/// Pure decision core of the `phase rm` arm: refuse an absent phase, refuse a
+/// phase carrying its stored completion latch (a complete/terminal phase is
+/// frozen — the removal is refused on both paths, `--force` included), then
+/// refuse while the phase still has any task (naming the tasks and the
+/// `--force` escape). BOTH paths cascade the phase plus every incident edge and
+/// every Note orphaned by the removal, and delete each Feedback whose `Reviews`
+/// target was removed together with that `Reviews` edge ([`cascade_remove`]);
+/// the `--force` path also removes the phase's tasks. A phase whose only
+/// dependents are Feedback/Note is removable WITHOUT `--force` (the guard counts
+/// tasks only). `persist` receives the candidate record set; `records` is
+/// replaced only once it returns `Ok`, so a persist error leaves the caller's
+/// records unchanged. Pure — no I/O.
+pub fn plan_rm_phase_decision(
     project: &str,
+    records: &mut Vec<Record>,
     n: u32,
     force: bool,
-    durable: bool,
+    persist: impl FnOnce(&[Record]) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let mut records = load_plan(apg_root, project)?;
     let phase_fqn = format!("{project}/plan.phase-{n:02}");
     if !records
         .iter()
@@ -657,42 +728,56 @@ pub fn plan_rm_phase_at_with_durable(
     if force {
         remove.extend(tasks);
     }
-    cascade_remove(&mut records, &remove);
-    persist_rm(apg_root, project, &records, durable)
+    let mut candidate = records.clone();
+    cascade_remove(&mut candidate, &remove);
+    persist(&candidate)?;
+    *records = candidate;
+    Ok(())
 }
 
-/// Core of the `task rm` arm: refuse a task whose target phase carries its
-/// stored completion latch (a complete/terminal phase is frozen — the guard is
-/// per target phase, so a task of a different, unlatched phase still removes),
-/// then refuse when the task is `done` or has ANY
-/// incident Feedback (naming the status/Feedback and the `--force` escape);
-/// `--force` cascades the task, its Contains edge, and any Note orphaned by the
-/// removal, then deletes each Feedback whose `Reviews` target was the removed
-/// task, together with that `Reviews` edge, and [`persist_rm`] reports the
-/// count. An absent task is an error. The session's transient write holds
-/// `specs.lock` across the critical section, so the core takes no lock of its
-/// own.
-pub fn plan_rm_task_at(
-    apg_root: &Path,
-    project: &str,
-    phase: u32,
-    k: u32,
-    force: bool,
-) -> anyhow::Result<()> {
-    plan_rm_task_at_with_durable(apg_root, project, phase, k, force, false)
+/// Core of the `phase rm` arm: loads the plan and routes it through
+/// [`plan_rm_phase_decision`], persisting through [`persist_rm`]. The session's
+/// transient write holds `specs.lock` across the critical section, so the core
+/// takes no lock of its own.
+pub fn plan_rm_phase_at(apg_root: &Path, project: &str, n: u32, force: bool) -> anyhow::Result<()> {
+    plan_rm_phase_at_with_durable(apg_root, project, n, force, false)
 }
 
-/// Like [`plan_rm_task_at`], but forwards `durable` to [`persist_rm`] so a
+/// Like [`plan_rm_phase_at`], but forwards `durable` to [`persist_rm`] so a
 /// durable caller waits behind every earlier pending write's durable step.
-pub fn plan_rm_task_at_with_durable(
+pub fn plan_rm_phase_at_with_durable(
     apg_root: &Path,
     project: &str,
-    phase: u32,
-    k: u32,
+    n: u32,
     force: bool,
     durable: bool,
 ) -> anyhow::Result<()> {
     let mut records = load_plan(apg_root, project)?;
+    plan_rm_phase_decision(project, &mut records, n, force, |candidate| {
+        persist_rm(apg_root, project, candidate, durable)
+    })
+}
+
+/// Pure decision core of the `task rm` arm: refuse an absent task, refuse a
+/// task whose target phase carries its stored completion latch (a
+/// complete/terminal phase is frozen — the guard is per target phase, so a
+/// task of a different, unlatched phase still removes), then refuse when the
+/// task is `done` or has ANY incident Feedback (naming the status/Feedback and
+/// the `--force` escape). The cascade removes the task, its Contains edge, and
+/// any Note orphaned by the removal, then deletes each Feedback whose `Reviews`
+/// target was the removed task, together with that `Reviews` edge
+/// ([`cascade_remove`]); a task that is not done and has no incident Feedback
+/// is removable WITHOUT `--force`. `persist` receives the candidate record
+/// set; `records` is replaced only once it returns `Ok`, so a persist error
+/// leaves the caller's records unchanged. Pure — no I/O.
+pub fn plan_rm_task_decision(
+    project: &str,
+    records: &mut Vec<Record>,
+    phase: u32,
+    k: u32,
+    force: bool,
+    persist: impl FnOnce(&[Record]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let fqn = format!("{project}/plan.phase-{phase:02}.task-{k}");
     let Some(status) = records.iter().find_map(|r| match r {
         Record::Task {
@@ -741,38 +826,62 @@ pub fn plan_rm_task_at_with_durable(
             );
         }
     }
-    cascade_remove(&mut records, &[fqn]);
-    persist_rm(apg_root, project, &records, durable)
+    let mut candidate = records.clone();
+    cascade_remove(&mut candidate, std::slice::from_ref(&fqn));
+    persist(&candidate)?;
+    *records = candidate;
+    Ok(())
 }
 
-/// Core of the `planned rm` arm: refuse while a `creates` task still targets
-/// the FQN (naming the task and the `--force` escape); `--force` removes the
-/// PlannedNode plus its parent Contains edge (and every other incident edge).
-/// An absent planned node is an error. The session's transient write holds
-/// `specs.lock` across the critical section, so the core takes no lock of its
-/// own.
-///
-/// A creating task is recognised by the `{kind}_create` operation edge it
-/// carries (SCHEMA.md task edges).
-pub fn plan_rm_planned_at(
+/// Core of the `task rm` arm: loads the plan and routes it through
+/// [`plan_rm_task_decision`], persisting through [`persist_rm`]. The session's
+/// transient write holds `specs.lock` across the critical section, so the core
+/// takes no lock of its own.
+pub fn plan_rm_task_at(
     apg_root: &Path,
     project: &str,
-    fqn: &str,
+    phase: u32,
+    k: u32,
     force: bool,
 ) -> anyhow::Result<()> {
-    plan_rm_planned_at_with_durable(apg_root, project, fqn, force, false)
+    plan_rm_task_at_with_durable(apg_root, project, phase, k, force, false)
 }
 
-/// Like [`plan_rm_planned_at`], but forwards `durable` to [`persist_rm`] so a
+/// Like [`plan_rm_task_at`], but forwards `durable` to [`persist_rm`] so a
 /// durable caller waits behind every earlier pending write's durable step.
-pub fn plan_rm_planned_at_with_durable(
+pub fn plan_rm_task_at_with_durable(
     apg_root: &Path,
     project: &str,
-    fqn: &str,
+    phase: u32,
+    k: u32,
     force: bool,
     durable: bool,
 ) -> anyhow::Result<()> {
     let mut records = load_plan(apg_root, project)?;
+    plan_rm_task_decision(project, &mut records, phase, k, force, |candidate| {
+        persist_rm(apg_root, project, candidate, durable)
+    })
+}
+
+/// Pure decision core of the `planned rm` arm: refuse an absent planned node,
+/// refuse while a `creates` task still targets the FQN (naming the creating
+/// tasks and the `--force` escape), then cascade the PlannedNode plus its
+/// parent Contains edge and every other incident edge, the Feedback reviewing
+/// it (with its `Reviews` edge) and any Note orphaned by the removal
+/// ([`cascade_remove`]). A planned node with no creating task is removable
+/// WITHOUT `--force`. `persist` receives the candidate record set; `records`
+/// is replaced only once it returns `Ok`, so a persist error leaves the caller's
+/// records unchanged. Pure — no I/O.
+///
+/// A creating task is recognised by the `{kind}_create` operation edge it
+/// carries (SCHEMA.md task edges).
+pub fn plan_rm_planned_decision(
+    project: &str,
+    records: &mut Vec<Record>,
+    fqn: &str,
+    force: bool,
+    persist: impl FnOnce(&[Record]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     if !records
         .iter()
         .any(|r| matches!(r, Record::PlannedNode { fqn: pf, .. } if pf == fqn))
@@ -801,8 +910,39 @@ pub fn plan_rm_planned_at_with_durable(
             creators.join(", ")
         );
     }
-    cascade_remove(&mut records, &[fqn.to_string()]);
-    persist_rm(apg_root, project, &records, durable)
+    let mut candidate = records.clone();
+    cascade_remove(&mut candidate, &[fqn.to_string()]);
+    persist(&candidate)?;
+    *records = candidate;
+    Ok(())
+}
+
+/// Core of the `planned rm` arm: loads the plan and routes it through
+/// [`plan_rm_planned_decision`], persisting through [`persist_rm`]. The
+/// session's transient write holds `specs.lock` across the critical section,
+/// so the core takes no lock of its own.
+pub fn plan_rm_planned_at(
+    apg_root: &Path,
+    project: &str,
+    fqn: &str,
+    force: bool,
+) -> anyhow::Result<()> {
+    plan_rm_planned_at_with_durable(apg_root, project, fqn, force, false)
+}
+
+/// Like [`plan_rm_planned_at`], but forwards `durable` to [`persist_rm`] so a
+/// durable caller waits behind every earlier pending write's durable step.
+pub fn plan_rm_planned_at_with_durable(
+    apg_root: &Path,
+    project: &str,
+    fqn: &str,
+    force: bool,
+    durable: bool,
+) -> anyhow::Result<()> {
+    let mut records = load_plan(apg_root, project)?;
+    plan_rm_planned_decision(project, &mut records, fqn, force, |candidate| {
+        persist_rm(apg_root, project, candidate, durable)
+    })
 }
 
 /// The per-kind operation-edge flags: `--<kind>-<verb> <fqn>` builds the
@@ -995,22 +1135,21 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Core of the `phase` add arm: refuses an existing
+/// Pure decision core of the `phase` add arm: refuses an existing
 /// phase (no implicit upsert — the strict surface is add/update/rm), then
-/// appends the PlanPhase + Contains records and every prereq `Gates` edge —
+/// returns the PlanPhase + Contains records and every prereq `Gates` edge —
 /// each gated through the same cycle check `apg plan phase update` uses (a
-/// self-gate or transitive Gates cycle is rejected before any write).
-#[allow(clippy::too_many_arguments)]
-pub fn plan_add_phase_at(
-    apg_root: &Path,
+/// self-gate or transitive Gates cycle is rejected before any write) against
+/// the existing `records`. Pure — no I/O.
+pub fn plan_add_phase_records(
     project: &str,
-    records: &mut Vec<Record>,
+    records: &[Record],
     plan_fqn: &str,
     n: u32,
     title: &str,
     deliverable: &str,
     prereqs: &[u32],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<Record>> {
     let fqn = format!("{project}/plan.phase-{n:02}");
     crate::layers::refuse_if_present(
         records
@@ -1040,6 +1179,24 @@ pub fn plan_add_phase_at(
             to: format!("{project}/plan.phase-{g:02}"),
         });
     }
+    Ok(recs)
+}
+
+/// Core of the `phase` add arm: builds the appended records through
+/// [`plan_add_phase_records`], gates the phase-add boundary, and extends the
+/// records.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_add_phase_at(
+    apg_root: &Path,
+    project: &str,
+    records: &mut Vec<Record>,
+    plan_fqn: &str,
+    n: u32,
+    title: &str,
+    deliverable: &str,
+    prereqs: &[u32],
+) -> anyhow::Result<()> {
+    let recs = plan_add_phase_records(project, records, plan_fqn, n, title, deliverable, prereqs)?;
     // The phase-add boundary — after every existing refusal, so a refusal lands
     // no `phase-<n>.jsonl`.
     artifacts::stamp::gate::require_predecessor(
@@ -1054,15 +1211,19 @@ pub fn plan_add_phase_at(
     Ok(())
 }
 
-/// Core of the `task` add arm: verifies the target
-/// phase exists (a task under a nonexistent `plan.phase-NN` is rejected
-/// before any write), refuses a target phase carrying its stored completion
-/// latch (a complete/terminal phase takes no new task — the guard is per
-/// target phase, so a task under a different, unlatched phase still lands),
-/// refuses an existing task (no implicit upsert), validates
-/// the task's assignment and its operation edge set, gates the first task into
-/// an otherwise empty phase on the plan-skeleton boundary, and appends the Task
-/// + `assigned-to`/`implements` + per-kind operation records + Contains.
+/// Pure decision core of the `task` add arm: verifies the target phase exists
+/// (a task under a nonexistent `plan.phase-NN` is rejected before any write),
+/// refuses a target phase carrying its stored completion latch (a
+/// complete/terminal phase takes no new task — the guard is per target phase,
+/// so a task under a different, unlatched phase still lands), refuses an
+/// existing task (no implicit upsert), validates the task's assignment and its
+/// operation edge set over the injected universes, and returns the Task +
+/// `assigned-to`/`implements` + per-kind operation records + Contains records
+/// to append. Pure — no I/O.
+///
+/// `universes` = `(agents, components, scanned, planned)`: the branch graph's
+/// Agent roster, the solution layer's Component FQNs, and the two task-verb
+/// code-reference universes `validate_task_operations` classifies against.
 ///
 /// The Task record stores its title+status alone; the assignment and the
 /// operation ride beside it as the SCHEMA.md task edges: exactly one
@@ -1074,17 +1235,22 @@ pub fn plan_add_phase_at(
 /// `{kind}_{rename,move}` to the live source plus a `target` edge to the
 /// planned destination. An empty operation set is a target-less activity.
 #[allow(clippy::too_many_arguments)]
-pub fn plan_add_task_at(
-    apg_root: &Path,
+pub fn plan_add_task_records(
     project: &str,
-    records: &mut Vec<Record>,
+    records: &[Record],
     phase: u32,
     k: u32,
     title: &str,
     assigned: &[String],
     implements: Option<&str>,
     operations: &[TaskOperation],
-) -> anyhow::Result<()> {
+    universes: (
+        BTreeSet<String>,
+        BTreeSet<String>,
+        BTreeSet<String>,
+        BTreeSet<String>,
+    ),
+) -> anyhow::Result<Vec<Record>> {
     let fqn = format!("{project}/plan.phase-{phase:02}.task-{k}");
     let phase_fqn = format!("{project}/plan.phase-{phase:02}");
     let Some(completion) = records.iter().find_map(|r| match r {
@@ -1112,28 +1278,9 @@ pub fn plan_add_task_at(
         &format!("apg plan task update {project} {phase} {k}"),
         &format!("apg plan task rm {project} {phase} {k}"),
     )?;
-    let (agents, components) = task_assignment_universes(apg_root)?;
+    let (agents, components, scanned, planned) = universes;
     validate_task_assignment(assigned, implements, &agents, &components)?;
-    let (scanned, planned) = task_verb_universes(apg_root, records)?;
     validate_task_operations(operations, &scanned, &planned)?;
-    // The plan-skeleton boundary — the first task into an empty phase alone, so
-    // a refusal lands no `tasks-<n>.jsonl`.
-    let phase_empty = !records.iter().any(|r| match r {
-        Record::Task { fqn: tf, .. } => tf
-            .strip_prefix(&phase_fqn)
-            .is_some_and(|rest| rest.starts_with('.')),
-        _ => false,
-    });
-    if phase_empty {
-        artifacts::stamp::gate::require_predecessor(
-            apg_root,
-            project,
-            &artifacts::stamp::gate::predecessor_requirements(
-                artifacts::stamp::gate::Stage::FirstTaskAdd,
-                artifacts::stamp::gate::global_delta_touched(apg_root)?,
-            ),
-        )?;
-    }
     let mut recs = vec![Record::Task {
         fqn: fqn.clone(),
         title: title.to_string(),
@@ -1157,48 +1304,103 @@ pub fn plan_add_task_at(
         to: fqn.clone(),
         properties: NodeProperties::default(),
     });
+    Ok(recs)
+}
+
+/// Core of the `task` add arm: gathers the assignment and task-verb universes,
+/// builds the appended records through [`plan_add_task_records`], gates the
+/// first task into an otherwise empty phase on the plan-skeleton boundary, and
+/// extends the records.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_add_task_at(
+    apg_root: &Path,
+    project: &str,
+    records: &mut Vec<Record>,
+    phase: u32,
+    k: u32,
+    title: &str,
+    assigned: &[String],
+    implements: Option<&str>,
+    operations: &[TaskOperation],
+) -> anyhow::Result<()> {
+    let phase_fqn = format!("{project}/plan.phase-{phase:02}");
+    let (agents, components) = task_assignment_universes(apg_root)?;
+    let (scanned, planned) = task_verb_universes(apg_root, records)?;
+    let recs = plan_add_task_records(
+        project,
+        records,
+        phase,
+        k,
+        title,
+        assigned,
+        implements,
+        operations,
+        (agents, components, scanned, planned),
+    )?;
+    // The plan-skeleton boundary — the first task into an empty phase alone, so
+    // a refusal lands no `tasks-<n>.jsonl`.
+    let phase_empty = !records.iter().any(|r| match r {
+        Record::Task { fqn: tf, .. } => tf
+            .strip_prefix(&phase_fqn)
+            .is_some_and(|rest| rest.starts_with('.')),
+        _ => false,
+    });
+    if phase_empty {
+        artifacts::stamp::gate::require_predecessor(
+            apg_root,
+            project,
+            &artifacts::stamp::gate::predecessor_requirements(
+                artifacts::stamp::gate::Stage::FirstTaskAdd,
+                artifacts::stamp::gate::global_delta_touched(apg_root)?,
+            ),
+        )?;
+    }
     records.extend(recs);
     Ok(())
 }
 
-/// Core of the `planned` add arm: validates the node
-/// kind, refuses a FQN that is **real scanned code** and a FQN the plan
-/// already declares (no implicit upsert — the strict surface is add/update/rm),
-/// then appends the `Record::PlannedNode` + its parent `Contains` edge.
+/// Pure decision core of the `planned` add arm: validates the node kind,
+/// refuses a FQN that is **real scanned code** (naming the injected code label,
+/// defaulting to `code`) and a FQN the plan already declares (no implicit
+/// upsert — the strict surface is add/update/rm), then returns the
+/// `Record::PlannedNode` + its parent `Contains` edge records to append (no
+/// `Contains` without a parent).
 ///
-/// The refusal reuses the task verbs' two code-reference universes
-/// (`task_verb_universes`): `scanned` = every real code FQN the last scan
-/// produced, `planned` = the planned-node universe (DB `status: planned`
-/// nodes UNION the plan records' `Record::PlannedNode` FQNs). A
-/// `CodeRefStatus::Real` FQN is refused (a plan never plans existing code);
-/// a `CodeRefStatus::Pending` FQN is already declared and is refused too (a
-/// planned node is revised by removing and re-declaring it — the grouped
-/// surface carries no planned-node update). An
-/// absent FQN is `Drift` (a planned node may be declared before anything
-/// exists), and an `UnresolvedTarget` at the FQN is never read
-/// (`code_universes` reads only the four Implementation labels — an unresolved
-/// reference is not code).
-pub fn plan_add_planned_at(
-    apg_root: &Path,
-    records: &mut Vec<Record>,
+/// `universes` = the two task-verb code-reference universes: `scanned` (every
+/// real code FQN the last scan produced) and `planned` (the injected
+/// planned-node universe — DB `status: planned` nodes); the plan records' own
+/// `Record::PlannedNode` FQNs are unioned into `planned` here, matching
+/// `task_verb_universes`. A `CodeRefStatus::Real` FQN is refused (a plan never
+/// plans existing code); a `CodeRefStatus::Pending` FQN is already declared and
+/// is refused too (a planned node is revised by removing and re-declaring it —
+/// the grouped surface carries no planned-node update). An absent FQN is
+/// `Drift` (a planned node may be declared before anything exists), and an
+/// `UnresolvedTarget` at the FQN is never read (`code_universes` reads only the
+/// four Implementation labels — an unresolved reference is not code). The label
+/// closure is called only on the Real refusal path. Pure — no I/O.
+pub fn plan_add_planned_decision(
+    records: &[Record],
     node_kind: &str,
     fqn: &str,
     name: &str,
     parent: Option<&str>,
-) -> anyhow::Result<()> {
+    universes: (BTreeSet<String>, BTreeSet<String>),
+    label: impl FnOnce() -> Option<String>,
+) -> anyhow::Result<Vec<Record>> {
     if !["module", "file", "struct", "function"].contains(&node_kind) {
         anyhow::bail!("planned node kind must be module/file/struct/function, got `{node_kind}`");
     }
+    let (scanned, mut planned) = universes;
+    planned.extend(records.iter().filter_map(|r| match r {
+        Record::PlannedNode { fqn, .. } => Some(fqn.clone()),
+        _ => None,
+    }));
     // A plan never plans code that already exists: only a FQN that resolves
     // to REAL scanned code makes the planned placeholder incoherent (the
     // scanner-replace only ever supersedes, never the reverse).
-    let (scanned, planned) = task_verb_universes(apg_root, records)?;
     let status = crate::layers::classify_code_ref(fqn, &scanned, &planned);
     if status == crate::layers::CodeRefStatus::Real {
-        let label = session_impl_label(apg_root, fqn)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "code".to_string());
+        let label = label().unwrap_or_else(|| "code".to_string());
         anyhow::bail!(
             "planned node `{fqn}` already resolves to a `{label}` code node — a plan never plans existing code (plan the delta, not the present)"
         );
@@ -1212,20 +1414,44 @@ pub fn plan_add_planned_at(
             "planned node `{fqn}` is already declared — updating a planned node is retired (remove it and re-declare it): `apg plan planned rm {project} {fqn}`"
         );
     }
-    let rec = Record::PlannedNode {
+    let mut added = vec![Record::PlannedNode {
         fqn: fqn.to_string(),
         kind: node_kind.to_string(),
         name: name.to_string(),
         parent: parent.unwrap_or_default().to_string(),
-    };
-    records.push(rec);
+    }];
     if let Some(parent) = parent {
-        records.push(Record::Contains {
+        added.push(Record::Contains {
             from: parent.to_string(),
             to: fqn.to_string(),
             properties: NodeProperties::default(),
         });
     }
+    Ok(added)
+}
+
+/// Core of the `planned` add arm: gathers the two task-verb code-reference
+/// universes (`task_verb_universes`) and the Real-path Implementation label
+/// (`session_impl_label`), delegates the decision to
+/// [`plan_add_planned_decision`], and appends its records.
+pub fn plan_add_planned_at(
+    apg_root: &Path,
+    records: &mut Vec<Record>,
+    node_kind: &str,
+    fqn: &str,
+    name: &str,
+    parent: Option<&str>,
+) -> anyhow::Result<()> {
+    let added = plan_add_planned_decision(
+        records,
+        node_kind,
+        fqn,
+        name,
+        parent,
+        task_verb_universes(apg_root, records)?,
+        || session_impl_label(apg_root, fqn).ok().flatten(),
+    )?;
+    records.extend(added);
     Ok(())
 }
 

@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "task-status",
+  "body": "A task's progress state — `planned`, `started`, `done` or `cancelled` — recorded in the plan store apart from the task definition.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.plan-progress",
+      "properties": {}
+    }
+  ]
+}

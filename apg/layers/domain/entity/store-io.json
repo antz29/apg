@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "store-io",
+  "body": "The plan store's injectable I/O seam: read, write, list, rename and remove operations served by a real-filesystem implementation and an in-memory implementation, with no filesystem, git or database I/O.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.store-io-operation",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.plan-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    }
+  ]
+}

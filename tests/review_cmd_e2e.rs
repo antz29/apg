@@ -323,12 +323,30 @@ fn feedback_target_sha_at(repo: &Repo, apg_root: &Path, target: &str) -> String 
         repo: &git,
         status: &status,
     };
+    let plan_files: Vec<String> = {
+        let workdir = git
+            .workdir()
+            .expect("the fixture main checkout has a working tree");
+        specs::plan_files(apg_root)
+            .iter()
+            .map(|path| apg::cache::rel_path_of(workdir, path.to_string_lossy().as_ref()))
+            .collect()
+    };
+    let plan_store = if target.starts_with("foo/plan") {
+        WorktreeContent::plan_store_bytes(apg_root, "foo")
+    } else {
+        None
+    };
     feedback_target_sha(
         target,
         apg_root,
         "foo",
         &content,
         &std::collections::BTreeMap::new(),
+        None,
+        None,
+        &plan_files,
+        plan_store.as_deref(),
     )
     .expect("the fixture plan target resolves")
 }
@@ -352,12 +370,25 @@ fn feedback_node_target_sha_in_worktree(apg_root: &Path, wt: &Path, target: &str
         repo: &git,
         status: &status,
     };
+    let plan_files: Vec<String> = {
+        let workdir = git
+            .workdir()
+            .expect("the fixture worktree has a working tree");
+        specs::plan_files(apg_root)
+            .iter()
+            .map(|path| apg::cache::rel_path_of(workdir, path.to_string_lossy().as_ref()))
+            .collect()
+    };
     feedback_target_sha(
         target,
         apg_root,
         "foo",
         &content,
         &std::collections::BTreeMap::new(),
+        None,
+        None,
+        &plan_files,
+        None,
     )
     .expect("the fixture durable node target resolves")
 }
@@ -3020,12 +3051,25 @@ mod e2e {
                 repo: &wt_repo,
                 status: &status,
             };
+            let plan_files: Vec<String> = {
+                let workdir = wt_repo
+                    .workdir()
+                    .expect("the scratch worktree has a working tree");
+                specs::plan_files(&apg_root)
+                    .iter()
+                    .map(|path| apg::cache::rel_path_of(workdir, path.to_string_lossy().as_ref()))
+                    .collect()
+            };
             feedback_target_sha(
                 target,
                 &apg_root,
                 "foo",
                 &content,
                 &std::collections::BTreeMap::new(),
+                None,
+                Some(definition),
+                &plan_files,
+                None,
             )
             .expect("an Agent target resolves to its definition file")
         };
@@ -3116,8 +3160,32 @@ mod e2e {
                 repo: &wt_repo,
                 status: &status,
             };
-            feedback_target_sha(target, &apg_root, "foo", &content, &code_paths)
-                .unwrap_or_else(|e| panic!("{target} must resolve a filing sha: {e}"))
+            let plan_files: Vec<String> = {
+                let workdir = wt_repo
+                    .workdir()
+                    .expect("the scratch worktree has a working tree");
+                specs::plan_files(&apg_root)
+                    .iter()
+                    .map(|path| apg::cache::rel_path_of(workdir, path.to_string_lossy().as_ref()))
+                    .collect()
+            };
+            let plan_store = if target.starts_with("foo/plan") {
+                WorktreeContent::plan_store_bytes(&apg_root, "foo")
+            } else {
+                None
+            };
+            feedback_target_sha(
+                target,
+                &apg_root,
+                "foo",
+                &content,
+                &code_paths,
+                None,
+                None,
+                &plan_files,
+                plan_store.as_deref(),
+            )
+            .unwrap_or_else(|e| panic!("{target} must resolve a filing sha: {e}"))
         };
 
         let targets = [

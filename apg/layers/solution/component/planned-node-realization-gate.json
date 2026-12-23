@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "planned-node-realization-gate",
-  "body": "The verify gate's planned-node realization arm: the candidate identities it accepts for a planned FQN, each checked against the branch graph for an implementation label and a cleared planned status.",
+  "body": "The verify gate's planned-node realization arm: the candidate identities it accepts for a planned FQN, each checked in the pure verify decision against the injected code universe for an implementation label and a cleared planned status.",
   "properties": {},
   "out": [
     {

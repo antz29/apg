@@ -114,6 +114,81 @@
       "kind": "driven-by",
       "target": "requirements.requirement.parity-test-comment-names-live-plan-grammar",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-io-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-reads-are-injected",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-decision-tables-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.plan-store",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.plan-task",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.plan-progress",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.plan-phase",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.store-io",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.stamp-source",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.plan-store",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.plan-task",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.plan-phase",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.plan-progress",
+      "properties": {}
     }
   ],
   "in": [

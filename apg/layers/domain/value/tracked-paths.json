@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "tracked-paths",
+  "body": "The repository-relative paths a stamp content source reads for a name's relevant set, taken from git or an in-memory list.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.content-source",
+      "properties": {}
+    }
+  ]
+}

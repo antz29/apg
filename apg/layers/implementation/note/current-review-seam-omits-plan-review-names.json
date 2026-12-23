@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "current-review-seam-omits-plan-review-names",
+  "body": "The current_review_stamps_with_log seam's plan-review arm reads the plan store from disk through relevant_set::stamp_sha -> WorktreeContent::plan_store_bytes (filesystem, not git or database). Limit: the pure matrix avoids plan review names and pins tier plus implementation-phase reviews over MemoryContentSource. Upgrade by injecting plan-store bytes when the resolver seam is extended.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.gate.current_review_stamps_with_log",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

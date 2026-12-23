@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "phase-gates",
+  "body": "The Gates prerequisite a phase metadata record carries, naming the earlier phase whose review gates the phase's authoring and completion.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.plan-phase",
+      "properties": {}
+    }
+  ]
+}

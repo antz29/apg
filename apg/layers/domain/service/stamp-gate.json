@@ -39,6 +39,36 @@
       "kind": "driven-by",
       "target": "requirements.requirement.outdated-feedback-blocks-the-gate",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-gate-consumers-take-injected-events",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.stamp-event-input",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.verify-inputs",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.plan-coverage",
+      "properties": {}
     }
   ],
   "in": [

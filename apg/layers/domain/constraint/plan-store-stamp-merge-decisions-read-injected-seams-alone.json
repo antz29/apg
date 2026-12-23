@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "plan-store-stamp-merge-decisions-read-injected-seams-alone",
+  "body": "A plan-store, plan-verify, stamp-content, stamp-gate and spec-merge decision reads its injected store, stamp, content and event seams alone, so pure unit and int tests pin their decision tables while the e2e tier keeps only real-I/O arms.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

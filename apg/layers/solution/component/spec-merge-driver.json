@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "spec-merge-driver",
-  "body": "The structural merge driver: the apg spec merge-driver command over git's merge machinery and the pure three-way merge core that unions disjoint node-file additions and reports a same-field conflict.",
+  "body": "The structural merge driver: the apg spec merge-driver command over git's merge machinery and a pure three-way merge decision table over base, ours and theirs node files that unions disjoint additions and reports a same-field conflict.",
   "properties": {},
   "out": [
     {

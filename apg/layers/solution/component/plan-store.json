@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "plan-store",
-  "body": "The plan store in a worktree's `apg/.trans/plan/`: per-phase metadata and task files, one planned-node file, one progress file, the project resolution, the completion latch a completing stamp persists, and a complete phase's terminal refusal.",
+  "body": "The worktree plan store in `apg/.trans/plan/`: split phase, task, planned and progress files, project resolution, completion latch, and an injectable `StoreIo` seam with real-filesystem and in-memory implementations and injected stamp reads.",
   "properties": {},
   "out": [
     {
@@ -53,6 +53,16 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.plan_cmd.status.persist_completion_latch",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.plan_cmd.store.load_store",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.plan_cmd.store.save_store_with_durable",
       "properties": {}
     }
   ],

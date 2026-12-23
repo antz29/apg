@@ -164,6 +164,56 @@
       "kind": "requires",
       "target": "requirements.requirement.freshness-verdict-tests-are-unit-or-int",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-io-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-stamp-reads-are-injected",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-verify-decision-is-pure-over-inputs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-verify-decision-table-covers-gate-arms",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-content-source-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-decision-tables-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-gate-consumers-take-injected-events",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-content-folds-are-pure-matrices",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.spec-merge-three-way-is-pure-decision-table",
+      "properties": {}
     }
   ],
   "in": []

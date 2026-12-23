@@ -144,6 +144,31 @@
       "kind": "driven-by",
       "target": "requirements.requirement.freshness-render-matrix-completes-within-a-second",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-merge-e2e-binaries-hold-bounds",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-merge-coverage-collapses",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.test-tier",
+      "properties": {}
     }
   ],
   "in": [

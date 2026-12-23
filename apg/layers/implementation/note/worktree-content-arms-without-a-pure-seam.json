@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "worktree-content-arms-without-a-pure-seam",
+  "body": "Four stamp arms stay real-I/O only and have no pure injectable seam over ContentSource: the plan-name arm of stamp_sha (reads the split plan store through WorktreeContent::plan_store_bytes), the plan store read and refusal in WorktreeContent::plan_store_bytes, the unreadable-repository panic in WorktreeContent::head_entry, and the database query in relevant_set::branch_code_paths. Limit: those decisions are pinned only by scratch-repo e2e fixtures, not by pure unit/int tables. Upgrade when a pure plan-store-bytes or DB-rows seam exists on ContentSource.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.identity.WorktreeContent",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

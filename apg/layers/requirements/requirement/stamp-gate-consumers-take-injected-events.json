@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-gate-consumers-take-injected-events",
+  "body": "Stamp gate consumers accept an injected `StampLog` or `StampEvent` sequence in place of the stamp store, so gate-arm matrices run over an in-memory log with no stamp store, git or database read.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stamp-gate",
+      "properties": {}
+    }
+  ]
+}

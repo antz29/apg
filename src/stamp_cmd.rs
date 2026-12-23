@@ -12,9 +12,16 @@
 //! evidence to [`gate`], and the append itself to [`issue`]. On success the
 //! content sha the event recorded is printed.
 
+use std::collections::BTreeMap;
+
+use anyhow::Context;
+
 use crate::artifacts::parse_args;
+use crate::artifacts::stamp::identity::{ContentSource, MemoryContentSource, WorktreeContent};
 use crate::artifacts::stamp::relevant_set::StampName;
+use crate::artifacts::stamp::store::{StampLog, StampStore};
 use crate::artifacts::stamp::{gate, grant, issue, relevant_set};
+use crate::git::{RepoStatusSource, StatusSource};
 use crate::schema::Record;
 
 /// Issues a stamp of `name`'s reviewed set in `project` as the signing agent
@@ -87,27 +94,42 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
     }
 
     // The plan boundary a phase review sits behind: a current plan skeleton and
-    // a phase that declares a task. The skeleton is a plan name, so
-    // `require_predecessor` opens the branch database and hashes the plan store
-    // exactly as the issuer does; the phase's task set is the shared
-    // `Contains`-derived member set the completion latch and the start gate use,
-    // never the `tasks-<n>.jsonl` bucket and never an FQN prefix.
+    // a phase that declares a task. The wrapper gathers the event log (empty-log
+    // short-cut mirrors `gate::require_predecessor` — no git/status/code-path
+    // I/O) and the records, then the pure [`plan_phase_arm_refusal`] decides.
     if let StampName::PlanPhase(number) = stamp {
-        gate::require_predecessor(&apg_root, project, &[StampName::PlanSkeleton])?;
-        let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
-        let holds_a_task = records
-            .iter()
-            .find_map(|record| match record {
-                Record::PlanPhase { fqn, number: n, .. } if *n == number => Some(fqn.as_str()),
-                _ => None,
-            })
-            .is_some_and(|phase_fqn| {
-                !crate::plan_cmd::status::phase_members(&records, phase_fqn).is_empty()
-            });
-        if !holds_a_task {
-            anyhow::bail!(
-                "refused: stamp name `{name}` reviews plan phase {number}, which declares no task — `review:plan-phase-{number}` requires a current `review:plan-skeleton` and at least one task in phase {number}. Fix: add a task to phase {number} (`apg plan task add {project} {number} …`), re-issue `review:plan-skeleton`, then re-run `apg plan stamp {project} {name}`."
-            );
+        let log = match StampStore::open(&apg_root)? {
+            Some(store) => StampLog::from_events(store.events()?),
+            None => StampLog::new(),
+        };
+        if log.events().is_empty() {
+            let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
+            plan_phase_arm_refusal(
+                project,
+                name,
+                number,
+                &records,
+                &log,
+                &MemoryContentSource::default(),
+                &BTreeMap::new(),
+            )?;
+        } else {
+            let repo = git2::Repository::discover(&apg_root).with_context(|| {
+                format!(
+                    "stamp: discovering the repository for `{}`",
+                    apg_root.display()
+                )
+            })?;
+            let status = RepoStatusSource::scan(&repo)
+                .capture()
+                .context("stamp: capturing the worktree status")?;
+            let content = WorktreeContent {
+                repo: &repo,
+                status: &status,
+            };
+            let code_paths = relevant_set::branch_code_paths_at(&apg_root)?;
+            let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
+            plan_phase_arm_refusal(project, name, number, &records, &log, &content, &code_paths)?;
         }
     }
 
@@ -118,24 +140,41 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
     // passed over: the stored latch is the evidence, never a re-derived verdict,
     // so a phase whose tasks happen to look terminal is still gated while
     // unlatched. Phases come from the store's own `PlanPhase` records; no
-    // `tasks-<n>.jsonl` bucket and no FQN prefix is consulted.
+    // `tasks-<n>.jsonl` bucket and no FQN prefix is consulted. The wrapper
+    // gathers the event log (empty-log short-cut mirrors `gate::require_predecessor`
+    // — no git/status/code-path I/O) and the records, then the pure
+    // [`holistic_arm_refusal`] decides.
     if let StampName::PlanHolistic = stamp {
-        let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
-        let mut phases: Vec<(u32, Option<bool>)> = records
-            .iter()
-            .filter_map(|record| match record {
-                Record::PlanPhase {
-                    number, completion, ..
-                } => Some((*number, *completion)),
-                _ => None,
-            })
-            .collect();
-        phases.sort_unstable_by_key(|(number, _)| *number);
-        for (number, completion) in phases {
-            if completion == Some(true) {
-                continue;
-            }
-            gate::require_predecessor(&apg_root, project, &[StampName::PlanPhase(number)])?;
+        let log = match StampStore::open(&apg_root)? {
+            Some(store) => StampLog::from_events(store.events()?),
+            None => StampLog::new(),
+        };
+        if log.events().is_empty() {
+            let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
+            holistic_arm_refusal(
+                project,
+                &records,
+                &log,
+                &MemoryContentSource::default(),
+                &BTreeMap::new(),
+            )?;
+        } else {
+            let repo = git2::Repository::discover(&apg_root).with_context(|| {
+                format!(
+                    "stamp: discovering the repository for `{}`",
+                    apg_root.display()
+                )
+            })?;
+            let status = RepoStatusSource::scan(&repo)
+                .capture()
+                .context("stamp: capturing the worktree status")?;
+            let content = WorktreeContent {
+                repo: &repo,
+                status: &status,
+            };
+            let code_paths = relevant_set::branch_code_paths_at(&apg_root)?;
+            let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
+            holistic_arm_refusal(project, &records, &log, &content, &code_paths)?;
         }
     }
 
@@ -150,35 +189,7 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
     // review.
     if let StampName::ImplementationPhase(number) = stamp {
         let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
-        let phase_fqn = records.iter().find_map(|record| match record {
-            Record::PlanPhase { fqn, number: n, .. } if *n == number => Some(fqn.as_str()),
-            _ => None,
-        });
-        let members = phase_fqn
-            .map(|phase_fqn| crate::plan_cmd::status::phase_members(&records, phase_fqn))
-            .unwrap_or_default();
-        if members.is_empty() {
-            anyhow::bail!(
-                "refused: stamp name `{name}` reviews implementation phase {number}, which declares no task — a phase with no members can never complete and has nothing terminal to review. Fix: add a task to phase {number} (`apg plan task add {project} {number} …`), then re-run `apg plan stamp {project} {name}`."
-            );
-        }
-        for task in members {
-            let status = records
-                .iter()
-                .find_map(|record| match record {
-                    Record::Task { fqn, status, .. } if fqn.as_str() == task => {
-                        Some(status.as_str())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let status = crate::plan_cmd::store::task_status_or_planned(status);
-            if !matches!(status, "done" | "cancelled") {
-                anyhow::bail!(
-                    "refused: stamp name `{name}` reviews implementation phase {number}, but task `{task}` is `{status}` — `review:implementation-phase-{number}` requires every task of phase {number} to be `done` or `cancelled`. Fix: finish or cancel `{task}` (`apg plan task status {project} {task} done`), then re-run `apg plan stamp {project} {name}`."
-                );
-            }
-        }
+        implementation_phase_arm_refusal(project, name, number, &records)?;
     }
 
     // The phase pre-start arm: a later phase revalidates its plan against the
@@ -192,27 +203,47 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
     // predecessor. Phase 1 has no predecessor phase whose completion the
     // pre-start review could require — the holistic plan review covers it.
     if let StampName::PhasePreStart(number) = stamp {
-        if number <= 1 {
-            anyhow::bail!(
-                "refused: stamp name `{name}` reviews the pre-start of plan phase {number}, which has no predecessor phase whose completion the pre-start review could require — the holistic plan review covers phase 1. Fix: no pre-start stamp is issued for phase {number}; issue the plan's holistic review instead, and reserve `review:phase-pre-start-<n>` for a phase above 1."
-            );
+        let log = match StampStore::open(&apg_root)? {
+            Some(store) => StampLog::from_events(store.events()?),
+            None => StampLog::new(),
+        };
+        if log.events().is_empty() {
+            let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
+            phase_pre_start_arm_refusal(
+                project,
+                name,
+                number,
+                &records,
+                &log,
+                &MemoryContentSource::default(),
+                &BTreeMap::new(),
+            )?;
+        } else {
+            let repo = git2::Repository::discover(&apg_root).with_context(|| {
+                format!(
+                    "stamp: discovering the repository for `{}`",
+                    apg_root.display()
+                )
+            })?;
+            let status = RepoStatusSource::scan(&repo)
+                .capture()
+                .context("stamp: capturing the worktree status")?;
+            let content = WorktreeContent {
+                repo: &repo,
+                status: &status,
+            };
+            let code_paths = relevant_set::branch_code_paths_at(&apg_root)?;
+            let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
+            phase_pre_start_arm_refusal(
+                project,
+                name,
+                number,
+                &records,
+                &log,
+                &content,
+                &code_paths,
+            )?;
         }
-        let previous = number - 1;
-        let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
-        let latched = records.iter().any(|record| {
-            matches!(
-                record,
-                Record::PlanPhase { number, completion, .. }
-                    if *number == previous && *completion == Some(true)
-            )
-        });
-        if !latched {
-            anyhow::bail!(
-                "refused: stamp name `{name}` reviews the pre-start of plan phase {number} — the plan declares no completed phase {previous} carrying its stored completion latch (`completion: true`), the predecessor this pre-start review requires. Fix: complete phase {previous} first (a non-empty task set, every task `done` or `cancelled`, its valid `review:implementation-phase-{previous}` stamp and zero open Feedback on the phase or its tasks), then re-run `apg plan stamp {project} {name}`."
-            );
-        }
-        gate::require_predecessor(&apg_root, project, &[StampName::PlanPhase(number)])?;
-        gate::require_predecessor(&apg_root, project, &[StampName::PlanHolistic])?;
     }
 
     let sha = issue::issue_stamp_with_durable(stamp, name, &apg_root, project, &signer, durable)?;
@@ -238,5 +269,202 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
         crate::plan_cmd::status::persist_completion_latch(&apg_root, project, durable)?;
     }
     println!("{sha}");
+    Ok(())
+}
+
+/// The pure decision core of `cmd_stamp`'s `review:plan-phase-<n>` arm: refuses
+/// unless `review:plan-skeleton` is a current predecessor in `log` through the
+/// records-aware gate [`gate::require_predecessor_with_log_records`] over the
+/// injected `records`, `content` and `code_paths`, then unless phase `number`
+/// declares at least one task — its member set,
+/// [`phase_members`](crate::plan_cmd::status::phase_members), over `records`.
+///
+/// The skeleton gate runs first, so a missing or stale skeleton is named before
+/// a taskless phase; an absent phase record declares no task either and refuses
+/// identically. No repository, status capture, stamp log, plan store or session
+/// is opened here: the caller gathers those and hands them in.
+pub fn plan_phase_arm_refusal(
+    project: &str,
+    name: &str,
+    number: u32,
+    records: &[Record],
+    log: &StampLog,
+    content: &impl ContentSource,
+    code_paths: &BTreeMap<String, Vec<String>>,
+) -> anyhow::Result<()> {
+    gate::require_predecessor_with_log_records(
+        project,
+        &[StampName::PlanSkeleton],
+        log,
+        content,
+        code_paths,
+        records,
+    )?;
+    let holds_a_task = records
+        .iter()
+        .find_map(|record| match record {
+            Record::PlanPhase { fqn, number: n, .. } if *n == number => Some(fqn.as_str()),
+            _ => None,
+        })
+        .is_some_and(|phase_fqn| {
+            !crate::plan_cmd::status::phase_members(records, phase_fqn).is_empty()
+        });
+    if !holds_a_task {
+        anyhow::bail!(
+            "refused: stamp name `{name}` reviews plan phase {number}, which declares no task — `review:plan-phase-{number}` requires a current `review:plan-skeleton` and at least one task in phase {number}. Fix: add a task to phase {number} (`apg plan task add {project} {number} …`), re-issue `review:plan-skeleton`, then re-run `apg plan stamp {project} {name}`."
+        );
+    }
+    Ok(())
+}
+
+/// The pure decision core of `cmd_stamp`'s `review:implementation-phase-<n>`
+/// arm: refuses a phase with no members — it can never complete and has nothing
+/// terminal to review — then walks the members in ascending FQN order
+/// (`phase_members`' lexicographic order, never numeric task number) and names
+/// the first member whose status, folded through
+/// [`task_status_or_planned`](crate::plan_cmd::store::task_status_or_planned),
+/// is not `done` or `cancelled`. An absent phase record yields an empty member
+/// set and refuses identically.
+///
+/// No repository, status capture, stamp log, plan store or session is opened
+/// here: the caller gathers the records and hands them in.
+pub fn implementation_phase_arm_refusal(
+    project: &str,
+    name: &str,
+    number: u32,
+    records: &[Record],
+) -> anyhow::Result<()> {
+    let phase_fqn = records.iter().find_map(|record| match record {
+        Record::PlanPhase { fqn, number: n, .. } if *n == number => Some(fqn.as_str()),
+        _ => None,
+    });
+    let members = phase_fqn
+        .map(|phase_fqn| crate::plan_cmd::status::phase_members(records, phase_fqn))
+        .unwrap_or_default();
+    if members.is_empty() {
+        anyhow::bail!(
+            "refused: stamp name `{name}` reviews implementation phase {number}, which declares no task — a phase with no members can never complete and has nothing terminal to review. Fix: add a task to phase {number} (`apg plan task add {project} {number} …`), then re-run `apg plan stamp {project} {name}`."
+        );
+    }
+    for task in members {
+        let status = records
+            .iter()
+            .find_map(|record| match record {
+                Record::Task { fqn, status, .. } if fqn.as_str() == task => Some(status.as_str()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let status = crate::plan_cmd::store::task_status_or_planned(status);
+        if !matches!(status, "done" | "cancelled") {
+            anyhow::bail!(
+                "refused: stamp name `{name}` reviews implementation phase {number}, but task `{task}` is `{status}` — `review:implementation-phase-{number}` requires every task of phase {number} to be `done` or `cancelled`. Fix: finish or cancel `{task}` (`apg plan task status {project} {task} done`), then re-run `apg plan stamp {project} {name}`."
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The pure decision core of `cmd_stamp`'s `review:plan-holistic` arm: walks
+/// the store's `PlanPhase` records in ascending number, skipping any phase
+/// already latched complete (`completion == Some(true)`, the plan-write latch —
+/// never a derived verdict), and refuses at the first unlatched phase whose
+/// `review:plan-phase-<n>` is not a current predecessor stamp in `log` — the
+/// records-aware gate [`gate::require_predecessor_with_log_records`]
+/// recomputes each name's content sha over the injected `content`, `records`
+/// and `code_paths` alone. The walk stops at the first offender, so the
+/// refusal names the earliest unlatched phase without a current review; every
+/// unlatched phase holding a current review (or no phases at all) accepts.
+///
+/// No repository, status capture, stamp log, plan store or session is opened
+/// here: the caller gathers those and hands them in.
+pub fn holistic_arm_refusal(
+    project: &str,
+    records: &[Record],
+    log: &StampLog,
+    content: &impl ContentSource,
+    code_paths: &BTreeMap<String, Vec<String>>,
+) -> anyhow::Result<()> {
+    let mut phases: Vec<(u32, Option<bool>)> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::PlanPhase {
+                number, completion, ..
+            } => Some((*number, *completion)),
+            _ => None,
+        })
+        .collect();
+    phases.sort_unstable_by_key(|(number, _)| *number);
+    for (number, completion) in phases {
+        if completion == Some(true) {
+            continue;
+        }
+        gate::require_predecessor_with_log_records(
+            project,
+            &[StampName::PlanPhase(number)],
+            log,
+            content,
+            code_paths,
+            records,
+        )?;
+    }
+    Ok(())
+}
+
+/// The pure decision core of `cmd_stamp`'s `review:phase-pre-start-<n>` arm:
+/// refuses phase 1 (it has no predecessor phase whose completion the pre-start
+/// review could require), then requires phase `n - 1` to carry its stored
+/// `completion: Some(true)` latch over `records` (an undeclared or
+/// derived-terminal-but-unlatched predecessor refuses identically), then walks
+/// the ladder of current predecessors in `log` through the records-aware gate
+/// [`gate::require_predecessor_with_log_records`], recomputing each name's
+/// content sha over the injected `content`, `records` and `code_paths` alone:
+/// `review:plan-phase-<n>` before `review:plan-holistic`, so each rung's
+/// refusal names only its own missing or stale predecessor.
+///
+/// No repository, status capture, stamp log, plan store or session is opened
+/// here: the caller gathers those and hands them in.
+pub fn phase_pre_start_arm_refusal(
+    project: &str,
+    name: &str,
+    number: u32,
+    records: &[Record],
+    log: &StampLog,
+    content: &impl ContentSource,
+    code_paths: &BTreeMap<String, Vec<String>>,
+) -> anyhow::Result<()> {
+    if number <= 1 {
+        anyhow::bail!(
+            "refused: stamp name `{name}` reviews the pre-start of plan phase {number}, which has no predecessor phase whose completion the pre-start review could require — the holistic plan review covers phase 1. Fix: no pre-start stamp is issued for phase {number}; issue the plan's holistic review instead, and reserve `review:phase-pre-start-<n>` for a phase above 1."
+        );
+    }
+    let previous = number - 1;
+    let latched = records.iter().any(|record| {
+        matches!(
+            record,
+            Record::PlanPhase { number, completion, .. }
+                if *number == previous && *completion == Some(true)
+        )
+    });
+    if !latched {
+        anyhow::bail!(
+            "refused: stamp name `{name}` reviews the pre-start of plan phase {number} — the plan declares no completed phase {previous} carrying its stored completion latch (`completion: true`), the predecessor this pre-start review requires. Fix: complete phase {previous} first (a non-empty task set, every task `done` or `cancelled`, its valid `review:implementation-phase-{previous}` stamp and zero open Feedback on the phase or its tasks), then re-run `apg plan stamp {project} {name}`."
+        );
+    }
+    gate::require_predecessor_with_log_records(
+        project,
+        &[StampName::PlanPhase(number)],
+        log,
+        content,
+        code_paths,
+        records,
+    )?;
+    gate::require_predecessor_with_log_records(
+        project,
+        &[StampName::PlanHolistic],
+        log,
+        content,
+        code_paths,
+        records,
+    )?;
     Ok(())
 }

@@ -109,6 +109,31 @@
       "kind": "driven-by",
       "target": "requirements.requirement.plan-task-feedback-sha-tracks-its-definition",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-content-folds-are-pure-matrices",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-and-merge-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-content-source-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-stamp-tests-need-no-branch-database",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.content-source",
+      "properties": {}
     }
   ],
   "in": [

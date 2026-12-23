@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "test-layout",
-  "body": "The test organization of the root crate: each module's unit and integration tests in a sibling file, its end-to-end tests in a per-module top-level integration crate, and the cargo aliases for the libtest filters.",
+  "body": "The test organization of the root crate: each module's unit and integration tests in a sibling file, its end-to-end tests in a per-module top-level integration crate at its real-I/O arms alone, and the cargo aliases for the libtest filters.",
   "properties": {},
   "out": [
     {
@@ -28,6 +28,41 @@
     {
       "kind": "implemented-by",
       "target": "src/git/tests.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/artifacts/stamp/tests.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/plan_cmd/tests.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/spec_merge/tests.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "tests/plan_cmd_e2e.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "tests/spec_merge_e2e.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "tests/stamp_sha_e2e.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "tests/stamp_cmd_e2e.rs",
       "properties": {}
     }
   ],

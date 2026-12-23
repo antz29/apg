@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "mem-store-io-list-natural-comparator-copy",
+  "body": "MemStoreIo::list carries a private copy of specs::jsonl_files' natural comparator because specs::natural_cmp is private; make specs::natural_cmp pub(crate) when a second StoreIo needs the same ordering.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.store.MemStoreIo.list",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

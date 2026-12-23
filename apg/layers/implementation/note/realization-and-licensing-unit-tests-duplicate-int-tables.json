@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "realization-and-licensing-unit-tests-duplicate-int-tables",
+  "body": "The unit tests realization_candidates_cover_both_rootings and planned_modify_licensing pin the same decisions as the verify_decision_unrealized_planned_node_table_language_root_tolerant and verify_decision_planned_modify_licensing_table_earlier_phase_create_licenses int tables and remain in mod unit because the task holds no function-delete edge; deleting realization_candidates_cover_both_rootings also strands the test-only re-export pub(crate) use verify::realization_candidates; in src/plan_cmd/mod.rs, outside the task's file scope. Limit: duplicate decision coverage at two tiers. Upgrade: delete both tests and the #[cfg(test)] re-export when a task carries function-delete edges plus a src/plan_cmd/mod.rs modify edge.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.tests.unit.realization_candidates_cover_both_rootings",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "plan-render-phase-order-has-no-unit-seam",
-  "body": "The phase-table numeric order in `plan_render` has no pure-in-memory seam because the render reads the plan store and sorts inline; the unit tier pins the per-phase task order, the own-FQN lookup and the parse error, while the phase-table order rests on the e2e tier. That e2e seeds zero-padded phase FQNs, so a phase-order regression to FQN string sorting would still pass there; only the unpadded task indices discriminate numeric from lexicographic order. Upgrade by extracting a `#[cfg(test)]` phase-order helper, or by seeding unpadded phase FQNs, so the default gate pins the phase order.",
+  "body": "The phase-table numeric order runs through the pure `render_plan_markdown` seam, which sorts phases by their numeric index and renders the phase table and sections; the default gate pins it with the `render_plan_markdown_table_format_order_and_markers` int table over unpadded phase FQNs. Extend that table when the render format or ordering gains a new decision.",
   "properties": {},
   "out": [
     {

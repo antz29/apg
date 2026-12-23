@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "content-sha-core",
-  "body": "The pure hashing core: it folds an ordered sequence of resolved entries — each a path and its bytes — into one byte-stable blake3 digest.",
+  "body": "The pure hashing core: it folds an ordered sequence of resolved entries — each a path and its bytes — into one byte-stable blake3 digest, the entries supplied by the injectable `ContentSource` seam.",
   "properties": {},
   "out": [
     {

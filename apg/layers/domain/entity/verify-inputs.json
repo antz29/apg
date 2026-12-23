@@ -1,0 +1,38 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "verify-inputs",
+  "body": "The inputs a pure plan-verify decision reads: stamps, records, feedback, snapshots and the code universe, so no verify decision reads git, a stamp log or a database directly.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.verify-verdict",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.gate-arm",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.plan-verification",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.plan-verification",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.stamp-gate",
+      "properties": {}
+    }
+  ]
+}

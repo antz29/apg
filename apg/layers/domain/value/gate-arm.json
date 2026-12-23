@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "gate-arm",
+  "body": "One arm of the verify gate decision table: a required stamp name, a feedback state, an unrealized planned node or a coverage tolerance.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.verify-inputs",
+      "properties": {}
+    }
+  ]
+}

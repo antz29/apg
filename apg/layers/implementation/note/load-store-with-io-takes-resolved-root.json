@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "load-store-with-io-takes-resolved-root",
+  "body": "load_store_with_io takes the resolved worktree apg root rather than the registry-resolving hint, so it stays pure-in-memory; upgrade if a caller needs project-name resolution inside the IO layer.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.store.load_store_with_io",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -22,7 +22,8 @@ use std::path::Path;
 
 use crate::backlog::BacklogItem;
 use crate::layers::{
-    LAYERS_DIR, NodeFile, node_file_path, parse_fqn, validate_edges, validate_node, write_node,
+    LAYERS_DIR, Layer, NodeFile, node_file_path, parse_fqn, validate_edges, validate_node,
+    write_node,
 };
 use crate::specs;
 
@@ -315,6 +316,109 @@ pub fn cmd_conflicts() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Apply a chosen side, field and edge resolution to one unmerged node file —
+/// the pure decision half of [`cmd_resolve`], with no filesystem, git, process
+/// or database access.
+///
+/// The resolution starts from `side` (default `ours` — the current branch's
+/// stage, the one git expects the result in); an absent chosen stage is an
+/// error naming the conflict's path. The resolved node's identity is pinned to
+/// the requested `(layer, node_type, name)` so a mangled stage can never ferry
+/// the resolution to a different file. Each `fields` selection then replaces
+/// `body` or one `properties.<key>` with the named stage's value — a key the
+/// named stage lacks is removed; and each `edges` selection replaces that one
+/// `out`/`in` edge `(kind, other)` with the named stage's matching edge —
+/// when the named stage holds none, the edge is removed.
+pub fn apply_resolution(
+    conflict: &UnmergedLayerFile,
+    side: Option<&str>,
+    fields: &[(&str, &str)],
+    edges: &[(&str, &str, &str, &str)],
+    layer: Layer,
+    node_type: &str,
+    name: &str,
+) -> anyhow::Result<NodeFile> {
+    let stage = |s: &str| -> Option<&NodeFile> {
+        match s {
+            "base" => conflict.base.as_ref(),
+            "ours" => conflict.ours.as_ref(),
+            "theirs" => conflict.theirs.as_ref(),
+            _ => None,
+        }
+    };
+
+    let chosen = side.unwrap_or("ours");
+    let mut resolved = stage(chosen)
+        .ok_or_else(|| anyhow::anyhow!("`{}` has no `{chosen}` stage", conflict.path))?
+        .clone();
+    // The path is the identity; the chosen stage's own fields can only agree,
+    // but pin them to the requested FQN so a mangled stage can never ferry the
+    // resolution to a different file.
+    resolved.layer = layer.layer_dir().to_string();
+    resolved.node_type = node_type.to_string();
+    resolved.name = name.to_string();
+
+    for (field, chosen) in fields {
+        let source = stage(chosen)
+            .ok_or_else(|| anyhow::anyhow!("`{}` has no `{chosen}` stage", conflict.path))?;
+        if *field == "body" {
+            resolved.body = source.body.clone();
+        } else if let Some(key) = field.strip_prefix("properties.") {
+            if key.is_empty() {
+                anyhow::bail!(
+                    "--field `{field}`: a properties field needs a key (`properties.<key>`)"
+                );
+            }
+            match source.properties.get(key) {
+                Some(value) => {
+                    resolved.properties.insert(key.to_string(), value.clone());
+                }
+                None => {
+                    resolved.properties.remove(key);
+                }
+            }
+        } else {
+            anyhow::bail!("--field `{field}` must be `body` or `properties.<key>`");
+        }
+    }
+
+    for (dir, kind, other, chosen) in edges {
+        let source = stage(chosen)
+            .ok_or_else(|| anyhow::anyhow!("`{}` has no `{chosen}` stage", conflict.path))?;
+        match *dir {
+            "out" => {
+                let replacement = source
+                    .out
+                    .iter()
+                    .find(|e| e.kind == *kind && e.target == *other)
+                    .cloned();
+                resolved
+                    .out
+                    .retain(|e| !(e.kind == *kind && e.target == *other));
+                if let Some(edge) = replacement {
+                    resolved.out.push(edge);
+                }
+            }
+            "in" => {
+                let replacement = source
+                    .in_edges
+                    .iter()
+                    .find(|e| e.kind == *kind && e.source == *other)
+                    .cloned();
+                resolved
+                    .in_edges
+                    .retain(|e| !(e.kind == *kind && e.source == *other));
+                if let Some(edge) = replacement {
+                    resolved.in_edges.push(edge);
+                }
+            }
+            _ => unreachable!("--edge direction is validated above"),
+        }
+    }
+
+    Ok(resolved)
+}
+
 /// `apg spec resolve <fqn> [--side base|ours|theirs]
 /// [--field body=<side>]... [--field properties.<key>=<side>]...
 /// [--edge out|in:<kind>:<other>=<side>]...` — apply a chosen side, field, or
@@ -458,83 +562,8 @@ pub fn cmd_resolve(args: &[String]) -> anyhow::Result<()> {
             )
         })?;
 
-    let stage = |s: &str| -> Option<&NodeFile> {
-        match s {
-            "base" => conflict.base.as_ref(),
-            "ours" => conflict.ours.as_ref(),
-            "theirs" => conflict.theirs.as_ref(),
-            _ => None,
-        }
-    };
-
     let chosen = side.unwrap_or("ours");
-    let mut resolved = stage(chosen)
-        .ok_or_else(|| anyhow::anyhow!("`{}` has no `{chosen}` stage", conflict.path))?
-        .clone();
-    // The path is the identity; the chosen stage's own fields can only agree,
-    // but pin them to the requested FQN so a mangled stage can never ferry the
-    // resolution to a different file.
-    resolved.layer = layer.layer_dir().to_string();
-    resolved.node_type = node_type.clone();
-    resolved.name = name.clone();
-
-    for (field, chosen) in &fields {
-        let source = stage(chosen)
-            .ok_or_else(|| anyhow::anyhow!("`{}` has no `{chosen}` stage", conflict.path))?;
-        if *field == "body" {
-            resolved.body = source.body.clone();
-        } else if let Some(key) = field.strip_prefix("properties.") {
-            if key.is_empty() {
-                anyhow::bail!(
-                    "--field `{field}`: a properties field needs a key (`properties.<key>`)"
-                );
-            }
-            match source.properties.get(key) {
-                Some(value) => {
-                    resolved.properties.insert(key.to_string(), value.clone());
-                }
-                None => {
-                    resolved.properties.remove(key);
-                }
-            }
-        } else {
-            anyhow::bail!("--field `{field}` must be `body` or `properties.<key>`");
-        }
-    }
-
-    for (dir, kind, other, chosen) in &edges {
-        let source = stage(chosen)
-            .ok_or_else(|| anyhow::anyhow!("`{}` has no `{chosen}` stage", conflict.path))?;
-        match *dir {
-            "out" => {
-                let replacement = source
-                    .out
-                    .iter()
-                    .find(|e| e.kind == *kind && e.target == *other)
-                    .cloned();
-                resolved
-                    .out
-                    .retain(|e| !(e.kind == *kind && e.target == *other));
-                if let Some(edge) = replacement {
-                    resolved.out.push(edge);
-                }
-            }
-            "in" => {
-                let replacement = source
-                    .in_edges
-                    .iter()
-                    .find(|e| e.kind == *kind && e.source == *other)
-                    .cloned();
-                resolved
-                    .in_edges
-                    .retain(|e| !(e.kind == *kind && e.source == *other));
-                if let Some(edge) = replacement {
-                    resolved.in_edges.push(edge);
-                }
-            }
-            _ => unreachable!("--edge direction is validated above"),
-        }
-    }
+    let resolved = apply_resolution(conflict, side, &fields, &edges, layer, &node_type, &name)?;
 
     // The same shared durable-spec validators the write path and merge driver
     // run, so a malformed resolved node never reaches the writer.

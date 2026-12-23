@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "gate-event-sequence",
+  "body": "The ordered event sequence a stamp-gate consumer reads: an injected `StampLog` or `StampEvent` slice supplying the events the gate-arm matrices fold.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.stamp-event-input",
+      "properties": {}
+    }
+  ]
+}
