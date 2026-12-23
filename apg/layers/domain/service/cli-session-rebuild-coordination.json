@@ -59,6 +59,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.cli-session-lock-probe-per-worktree",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.e2e-in-process-open-respects-live-session",
+      "properties": {}
     }
   ],
   "in": [

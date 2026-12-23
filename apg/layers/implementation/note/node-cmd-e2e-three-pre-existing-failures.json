@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "node-cmd-e2e-three-pre-existing-failures",
-  "body": "`node_cmd_e2e` tests `acceptance_model_c_read_during_write_observes_a_complete_committed_state` (asserts `!during_path.exists()` after `layers::write_project`, which performs a durable barrier so the node file exists on return), `deleted_code_under_a_details_claim_reconciles_through_scan_and_edge_rm` and `edge_rm_removes_a_dangling_details_and_implemented_by_claim` (a `graph is stale … differing: authored digest` refusal between consecutive non-durable CLI writes — the first write's durable step racing the next invocation's freshness gate) fail independently of the canonicalisation retirement. Upgrade when a task owns their setup or the non-durable write freshness contract.",
+  "body": "`node_cmd_e2e`'s `edge_rm_removes_a_dangling_details_and_implemented_by_claim` fails with a `graph is stale … differing: authored digest` refusal between consecutive non-durable CLI writes (the first write's durable step racing the next invocation's freshness gate), and `acceptance_model_c_read_during_write_observes_a_complete_committed_state` asserts `!during_path.exists()` after `layers::write_project`, which performs a durable barrier so the node file exists on return; both fail independently of the canonicalisation retirement. A details-claim test passes when its CLI writes carry `--durable` and any in-process `db.lbug` open is preceded by a `RebuildGuard::acquire` after a session-backed probe such as `is_fresh`, so no live session holds the database at the open. Upgrade when a task owns these tests' setup or the non-durable write freshness contract changes.",
   "properties": {},
   "out": [
     {

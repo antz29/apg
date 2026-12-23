@@ -54,6 +54,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.read-only-verdicts-read-through-the-session",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.e2e-in-process-open-respects-live-session",
+      "properties": {}
     }
   ],
   "in": [

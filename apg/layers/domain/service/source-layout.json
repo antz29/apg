@@ -169,6 +169,11 @@
       "kind": "reads",
       "target": "domain.entity.test-tier",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.e2e-in-process-open-respects-live-session",
+      "properties": {}
     }
   ],
   "in": [

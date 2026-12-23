@@ -114,6 +114,11 @@
       "kind": "requires",
       "target": "requirements.requirement.plan-store-stamp-merge-coverage-collapses",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.e2e-in-process-open-respects-live-session",
+      "properties": {}
     }
   ],
   "in": []

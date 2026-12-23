@@ -1,0 +1,37 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "e2e-in-process-open-respects-live-session",
+  "body": "An end-to-end test that opens `db.lbug` in-process does so only with no live session holding the worktree database, reading through the session or closing it first.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.source-contributor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.source-layout",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-routing",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-rebuild-coordination",
+      "properties": {}
+    }
+  ]
+}

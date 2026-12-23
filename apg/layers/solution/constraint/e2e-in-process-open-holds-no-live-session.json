@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "e2e-in-process-open-holds-no-live-session",
+  "body": "An end-to-end test opens a worktree's `db.lbug` in-process only with no live session holding that database, reading through the session or closing it first.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

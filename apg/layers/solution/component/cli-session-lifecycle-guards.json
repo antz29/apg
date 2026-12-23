@@ -64,6 +64,11 @@
       "kind": "implemented-by",
       "target": "rust.main_e2e.e2e.spec_lock_holder_and_closing_session_complete_without_deadlock",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.node_cmd_e2e.e2e.deleted_code_under_a_details_claim_reconciles_through_scan_and_edge_rm",
+      "properties": {}
     }
   ],
   "in": [

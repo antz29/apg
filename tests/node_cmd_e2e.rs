@@ -6718,14 +6718,28 @@ mod e2e {
 
         // Author the claim through the CLI while the code target is still in
         // the scanned graph — no hand-written apg/layers node files.
-        let add_note = ["node", "add", "implementation", "note", "deadlock-note"];
+        let add_note = [
+            "node",
+            "add",
+            "implementation",
+            "note",
+            "deadlock-note",
+            "--durable",
+        ];
         let out = run(&add_note);
         assert!(
             out.status.success(),
             "apg {add_note:?} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let add_details = ["edge", "add", "details", NOTE_FQN, CLAIMED_CODE];
+        let add_details = [
+            "edge",
+            "add",
+            "details",
+            NOTE_FQN,
+            CLAIMED_CODE,
+            "--durable",
+        ];
         let out = run(&add_details);
         assert!(
             out.status.success(),
@@ -6762,24 +6776,29 @@ mod e2e {
             "the scan must leave the graph fresh so the write gate never deadlocks on `run apg scan before mutating`"
         );
 
-        let db = ArtifactDb::open(&wt_apg).unwrap();
-        let gone = db
-            .q("MATCH (s:Struct {fqn: 'go.fixture.mod.Store'}) RETURN count(*)")
-            .unwrap();
-        assert_eq!(
-            gone.lines().last().map(str::trim),
-            Some("0"),
-            "the claimed code must be gone from the scanned graph: {gone}"
-        );
-        let details_in_db = db
-            .q("MATCH (:Note {fqn: 'implementation.note.deadlock-note'})-[:Details]->(x) RETURN count(*)")
-            .unwrap();
-        assert_eq!(
-            details_in_db.lines().last().map(str::trim),
-            Some("0"),
-            "the scan must drop the dangling details claim from the graph: {details_in_db}"
-        );
-        drop(db);
+        {
+            // `is_fresh` above lazily started the live session; close it under
+            // session.lock before opening the worktree database in-process.
+            let _guard = apg::session::RebuildGuard::acquire(&wt_apg).unwrap();
+            let db = ArtifactDb::open(&wt_apg).unwrap();
+            let gone = db
+                .q("MATCH (s:Struct {fqn: 'go.fixture.mod.Store'}) RETURN count(*)")
+                .unwrap();
+            assert_eq!(
+                gone.lines().last().map(str::trim),
+                Some("0"),
+                "the claimed code must be gone from the scanned graph: {gone}"
+            );
+            let details_in_db = db
+                .q("MATCH (:Note {fqn: 'implementation.note.deadlock-note'})-[:Details]->(x) RETURN count(*)")
+                .unwrap();
+            assert_eq!(
+                details_in_db.lines().last().map(str::trim),
+                Some("0"),
+                "the scan must drop the dangling details claim from the graph: {details_in_db}"
+            );
+            drop(db);
+        }
 
         // The durable node file (the system of record) still carries the claim.
         let note = layers::read_node_file(&wt_apg, Layer::Implementation, "note", "deadlock-note")
@@ -6793,7 +6812,7 @@ mod e2e {
 
         // `apg edge rm` reconciles the claim without any stale-gate refusal.
         let commits = testutil::commit_count(&wt);
-        let rm_details = ["edge", "rm", "details", NOTE_FQN, CLAIMED_CODE];
+        let rm_details = ["edge", "rm", "details", NOTE_FQN, CLAIMED_CODE, "--durable"];
         let out = run(&rm_details);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(

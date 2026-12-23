@@ -214,6 +214,11 @@
       "kind": "requires",
       "target": "requirements.requirement.spec-merge-three-way-is-pure-decision-table",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.e2e-in-process-open-respects-live-session",
+      "properties": {}
     }
   ],
   "in": []
