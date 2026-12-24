@@ -12165,41 +12165,207 @@ mod e2e {
         assert!(!main_store.exists(), "delete leaves no plan on main");
 
         // The merge path leaves no plan on main either: a verify-passing plan
-        // lands its change-set and the store dies with its branch.
+        // lands its change-set and the store dies with its branch. Along the
+        // way it drives start → sync → save_store → CLI node mutation → merge
+        // through two spellings of one scratch worktree — the canonical path
+        // and a symlinked alias — so the transient arm must canonicalise the
+        // layout root and request path before deciding the union merge.
         seed_start_item(&repo, "landed");
         start_scan_locked(&repo.root).unwrap();
         let landed = project_start_at(&repo.apg_root(), "landed").unwrap();
         let landed_apg = landed.join(specs::LAYOUT);
+
+        // `apg project sync` on a current branch is a no-op that still wakes
+        // the worktree's live session under its canonical layout root.
+        let sync = testutil::ApgCommand::new(&["project", "sync", "landed"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            sync.status.success(),
+            "project sync (current): {}{}",
+            String::from_utf8_lossy(&sync.stdout),
+            String::from_utf8_lossy(&sync.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&sync.stdout)
+                .contains("is already current with the default branch"),
+            "a current-branch sync must report the no-op line: {}",
+            String::from_utf8_lossy(&sync.stdout)
+        );
+
         write_spec_node(&landed_apg, "landed", "go.fixture.mod.Store");
-        write_plan(
-            &landed_apg,
-            "landed",
-            &[
-                Record::PlanPhase {
-                    fqn: "landed/plan.phase-01".into(),
-                    number: 1,
-                    title: "P1".into(),
-                    deliverable: "the landed spec".into(),
-                    status: "pending".into(),
-                    completion: None,
-                },
-                Record::Task {
-                    fqn: "landed/plan.phase-01.task-1".into(),
-                    title: "touch go.fixture.mod.Store".into(),
-                    status: "pending".into(),
-                },
-                Record::StructModify {
-                    from: "landed/plan.phase-01.task-1".into(),
-                    to: "go.fixture.mod.Store".into(),
-                },
-                Record::Contains {
-                    from: "landed/plan.phase-01".into(),
-                    to: "landed/plan.phase-01.task-1".into(),
-                    properties: layers::NodeProperties::default(),
-                },
-            ],
-        )
-        .unwrap();
+
+        // Two spellings of the one scratch worktree: the canonical path and an
+        // alias symlink under the ignored `.worktrees/` directory. Registering
+        // the alias spelling as the project's worktree makes plan-store
+        // resolution hand `save_store` the alias layout root while the live
+        // session holds the canonical one.
+        let canonical_landed = landed.canonicalize().unwrap();
+        let alias_wt = repo.apg_root().join(".worktrees").join("alias-landed");
+        std::os::unix::fs::symlink(&landed, &alias_wt).unwrap();
+        assert_ne!(
+            alias_wt, canonical_landed,
+            "the alias must be a distinct spelling of the worktree"
+        );
+        assert_eq!(
+            alias_wt.canonicalize().unwrap(),
+            canonical_landed,
+            "the alias resolves to the same worktree"
+        );
+        {
+            let reg = registry::Registry::open(&registry_path_of(&repo)).unwrap();
+            let mut row = reg.get("landed").unwrap().expect("landed registry row");
+            row.worktree = alias_wt.clone();
+            reg.put(&row).unwrap();
+        }
+
+        let records = vec![
+            Record::PlanPhase {
+                fqn: "landed/plan.phase-01".into(),
+                number: 1,
+                title: "P1".into(),
+                deliverable: "the landed spec".into(),
+                status: "pending".into(),
+                completion: None,
+            },
+            Record::Task {
+                fqn: "landed/plan.phase-01.task-1".into(),
+                title: "touch go.fixture.mod.Store".into(),
+                status: "pending".into(),
+            },
+            Record::StructModify {
+                from: "landed/plan.phase-01.task-1".into(),
+                to: "go.fixture.mod.Store".into(),
+            },
+            Record::Contains {
+                from: "landed/plan.phase-01".into(),
+                to: "landed/plan.phase-01.task-1".into(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        write_plan(&landed_apg, "landed", &records).unwrap();
+
+        let worktree_query = |cypher: &str| -> String {
+            let out = testutil::ApgCommand::new(&["query", cypher])
+                .cwd(&landed)
+                .output();
+            assert!(
+                out.status.success(),
+                "query `{cypher}` in the worktree failed: {}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .last()
+                .map(|line| line.trim().to_string())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            worktree_query("MATCH (p:PlanPhase)-[:Contains]->(t:Task) RETURN count(*) AS n"),
+            "1",
+            "the second transient write must merge the union so the phase→task Contains edge survives"
+        );
+
+        // A durable node and a Feedback reviewing it: the CLI node mutation
+        // (`apg node rm`) deletes the node through the write arm and sweeps the
+        // Feedback through the session's transient arm.
+        let added = testutil::ApgCommand::new(&[
+            "node",
+            "add",
+            "global",
+            "constraint",
+            "doomed",
+            "--durable",
+        ])
+        .cwd(&landed)
+        .output();
+        assert!(
+            added.status.success(),
+            "node add doomed: {}{}",
+            String::from_utf8_lossy(&added.stdout),
+            String::from_utf8_lossy(&added.stderr)
+        );
+        let doomed_file =
+            layers::node_file_path(&landed_apg, layers::Layer::Global, "constraint", "doomed");
+        assert!(
+            doomed_file.exists(),
+            "the durable node file lands under the canonical layout root"
+        );
+
+        // Close the canonical-root session: the next transient write (through
+        // the alias-spelled layout root) lazily starts a session whose root is
+        // the alias spelling, while the CLI node mutation attaches through the
+        // canonical path.
+        {
+            let guard = apg::session::RebuildGuard::acquire(&landed_apg).unwrap();
+            drop(guard);
+        }
+        let mut feedback_records = records.clone();
+        feedback_records.push(Record::Feedback {
+            fqn: "landed/feedback-1".into(),
+            body: "review of the doomed node".into(),
+            status: "open".into(),
+            disposition: String::new(),
+        });
+        feedback_records.push(Record::Reviews {
+            from: "landed/feedback-1".into(),
+            to: "global.constraint.doomed".into(),
+        });
+        plan_cmd::store::save_store(&landed_apg, "landed", &feedback_records).unwrap();
+        assert!(
+            specs::plan_jsonl_path(&landed_apg, "landed").exists(),
+            "the feedback companion lands in the worktree store"
+        );
+
+        let before_rm = testutil::commit_count(&landed);
+        let removed = testutil::ApgCommand::new(&[
+            "node",
+            "rm",
+            "global",
+            "constraint",
+            "doomed",
+            "--durable",
+        ])
+        .cwd(&landed)
+        .output();
+        assert!(
+            removed.status.success(),
+            "node rm doomed: {}{}",
+            String::from_utf8_lossy(&removed.stdout),
+            String::from_utf8_lossy(&removed.stderr)
+        );
+        assert!(
+            !doomed_file.exists(),
+            "the CLI node mutation removes the node file"
+        );
+        assert_eq!(
+            testutil::commit_count(&landed),
+            before_rm + 1,
+            "the durable node mutation lands exactly one commit"
+        );
+        assert_eq!(
+            worktree_query(
+                "MATCH (n:Constraint {fqn: 'global.constraint.doomed'}) RETURN count(*) AS n"
+            ),
+            "0",
+            "the CLI node mutation removes the node's graph row"
+        );
+        assert_eq!(
+            worktree_query("MATCH (f:Feedback {fqn: 'landed/feedback-1'}) RETURN count(*) AS n"),
+            "0",
+            "the CLI node mutation's transient sweep removes the reviewed feedback through the canonicalised transient arm"
+        );
+        assert_eq!(
+            worktree_query("MATCH (p:PlanPhase)-[:Contains]->(t:Task) RETURN count(*) AS n"),
+            "1",
+            "the phase→task Contains edge survives the CLI node mutation's transient write"
+        );
+        assert!(
+            !specs::plan_jsonl_path(&landed_apg, "landed").exists(),
+            "the reviewed feedback's companion is removed"
+        );
+
         testutil::issue_plan_stamps(&landed_apg, "landed").unwrap();
         plan_cmd::plan_verify_at(&landed_apg, "landed").unwrap();
         project_merge_at(&repo.apg_root(), "landed", Some(&start_scan_locked)).unwrap();

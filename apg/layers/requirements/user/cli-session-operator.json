@@ -289,6 +289,16 @@
       "kind": "requires",
       "target": "requirements.requirement.cli-session-lock-probe-per-worktree",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-lifecycle-leaves-the-graph-fresh",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-start-seed-matches-the-tree-authored-sources",
+      "properties": {}
     }
   ],
   "in": []

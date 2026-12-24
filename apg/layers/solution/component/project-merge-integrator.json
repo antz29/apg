@@ -29,6 +29,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.project_cmd.cmd_project",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.splice-eligibility",
+      "properties": {}
     }
   ],
   "in": [

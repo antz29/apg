@@ -829,15 +829,19 @@ impl<I: SessionIo> SessionServer<I> {
                     Ok(guard) => guard,
                     Err(err) => return failure(format!("transient write failed: {err:#}")),
                 };
-                let path = Path::new(path);
+                // Normalise the layout root and the client path through the seam
+                // so a caller whose root is a symlinked or alias spelling of the
+                // session's still matches the transient tree.
+                let apg_root = handle.canonical_path(&self.apg_root);
+                let path = handle.canonical_path(Path::new(path));
                 let guard_refusal =
-                    match crate::artifacts::project::transient_funnel_guard(path, project) {
+                    match crate::artifacts::project::transient_funnel_guard(&path, project) {
                         crate::artifacts::project::TransientFunnelGuard::ProjectContext => {
-                            handle.membership_guard(&self.apg_root, None)
+                            handle.membership_guard(&apg_root, None)
                         }
                         crate::artifacts::project::TransientFunnelGuard::ProjectMembership(
                             name,
-                        ) => handle.membership_guard(&self.apg_root, Some(&name)),
+                        ) => handle.membership_guard(&apg_root, Some(&name)),
                     }
                     .err()
                     .map(|err| format!("{err:#}"));
@@ -845,7 +849,7 @@ impl<I: SessionIo> SessionServer<I> {
                 // and the snapshot, so only the guard can refuse here.
                 if let crate::artifacts::project::TransientFunnelGate::Refuse(message) =
                     crate::artifacts::project::transient_funnel_gate(
-                        &self.apg_root,
+                        &apg_root,
                         guard_refusal,
                         true,
                         None,
@@ -861,15 +865,15 @@ impl<I: SessionIo> SessionServer<I> {
                 }) {
                     return failure(format!("durable step failed: {err:#}"));
                 }
-                let has_db = handle.db_present(&self.apg_root);
+                let has_db = handle.db_present(&apg_root);
                 let snapshot_refusal = if has_db {
                     // One-capture handoff: the single `GitState` read is taken
                     // through the seam and passed into the freshness snapshot,
                     // which never re-reads the tree; its snapshot carries this
                     // same value. The database facts come from the held handle's
                     // probes, so no nested session request runs.
-                    let current = handle.git_state(&self.apg_root);
-                    let snapshot = handle.freshness_snapshot(&self.apg_root, current);
+                    let current = handle.git_state(&apg_root);
+                    let snapshot = handle.freshness_snapshot(&apg_root, current);
                     crate::git::refusal_message_from_snapshot(snapshot)
                 } else {
                     None
@@ -880,7 +884,7 @@ impl<I: SessionIo> SessionServer<I> {
                 if has_db
                     && let crate::artifacts::project::TransientFunnelGate::Refuse(message) =
                         crate::artifacts::project::transient_funnel_gate(
-                            &self.apg_root,
+                            &apg_root,
                             None,
                             has_db,
                             snapshot_refusal,
@@ -888,15 +892,15 @@ impl<I: SessionIo> SessionServer<I> {
                 {
                     return failure(message);
                 }
-                let delta = if has_db && path.starts_with(self.apg_root.join(crate::specs::TRANS)) {
-                    let before = match handle.assembled_records(&self.apg_root, project, None) {
+                let delta = if has_db && path.starts_with(apg_root.join(crate::specs::TRANS)) {
+                    let before = match handle.assembled_records(&apg_root, project, None) {
                         Ok(records) => records,
                         Err(err) => return failure(format!("transient write failed: {err:#}")),
                     };
                     let after = match handle.assembled_records(
-                        &self.apg_root,
+                        &apg_root,
                         project,
-                        Some((path, &records)),
+                        Some((path.as_path(), &records)),
                     ) {
                         Ok(records) => records,
                         Err(err) => return failure(format!("transient write failed: {err:#}")),
@@ -918,7 +922,7 @@ impl<I: SessionIo> SessionServer<I> {
                     crate::artifacts::project::TransientWriteAction::NoOp => {}
                     crate::artifacts::project::TransientWriteAction::Remove
                     | crate::artifacts::project::TransientWriteAction::AtomicWrite => {
-                        if let Err(err) = handle.write_jsonl_atomic(path, &records) {
+                        if let Err(err) = handle.write_jsonl_atomic(&path, &records) {
                             return failure(format!("transient write failed: {err:#}"));
                         }
                     }
@@ -928,7 +932,7 @@ impl<I: SessionIo> SessionServer<I> {
                         return failure(format!("transient write failed: {err:#}"));
                     }
                     if after.iter().any(|r| matches!(r, Record::PlanPhase { .. }))
-                        && let Err(err) = handle.reproject_plan_completion(&self.apg_root, &after)
+                        && let Err(err) = handle.reproject_plan_completion(&apg_root, &after)
                     {
                         return failure(format!("transient write failed: {err:#}"));
                     }

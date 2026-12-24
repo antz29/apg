@@ -1036,6 +1036,10 @@ mod int {
         has_db: bool,
         /// The git state `git_state` returns.
         git_state: GitState,
+        /// Optional raw→canonical root mapping applied by `canonical_path`: a
+        /// path equal to or under the raw root resolves to the same suffix
+        /// under the canonical root.
+        canonical_root: Option<(PathBuf, PathBuf)>,
         /// The freshness snapshot `freshness_snapshot` returns; `None` builds
         /// [`FreshnessSnapshot::Fresh`] from the captured `current` state.
         freshness: Option<FreshnessSnapshot>,
@@ -1083,6 +1087,7 @@ mod int {
                         clean: true,
                         content_key: Some("tree-key".to_string()),
                     },
+                    canonical_root: None,
                     freshness: None,
                     jsonl: RefCell::new(BTreeMap::new()),
                     reprojected: RefCell::new(Vec::new()),
@@ -1329,7 +1334,13 @@ mod int {
 
         fn canonical_path(&self, path: &Path) -> PathBuf {
             let _ = self.events.send(Event::CanonicalPath(path.to_path_buf()));
-            path.to_path_buf()
+            match &self.canonical_root {
+                Some((raw, canonical)) => match path.strip_prefix(raw) {
+                    Ok(suffix) => canonical.join(suffix),
+                    Err(_) => path.to_path_buf(),
+                },
+                None => path.to_path_buf(),
+            }
         }
     }
 
@@ -1890,6 +1901,8 @@ mod int {
             fake.recorded(),
             vec![
                 Event::SpecLockAcquired,
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from(path)),
                 Event::MembershipGuard(Some("proj".to_string())),
                 Event::CommitStarted("earlier".to_string()),
                 Event::CommitDone("earlier".to_string()),
@@ -1939,6 +1952,8 @@ mod int {
             fake.recorded(),
             vec![
                 Event::SpecLockAcquired,
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from(path)),
                 Event::MembershipGuard(None),
                 Event::DbPresent(false),
                 Event::WriteJsonlAtomic {
@@ -1983,6 +1998,8 @@ mod int {
             fake.recorded(),
             vec![
                 Event::SpecLockAcquired,
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from(path)),
                 Event::MembershipGuard(Some("proj".to_string())),
                 Event::DbPresent(true),
                 Event::GitState(current.clone()),
@@ -1991,6 +2008,89 @@ mod int {
         );
         let handle = server.handle.as_ref().expect("fake handle");
         assert!(handle.jsonl.borrow().is_empty());
+    }
+
+    #[test]
+    fn transient_arm_canonicalises_the_layout_root_and_request_path_before_merging_the_transient_union()
+     {
+        let (mut io, fake) = FakeIo::new(Vec::new(), &[]);
+        io.has_db = true;
+        io.canonical_root = Some((PathBuf::from("/repo-link"), PathBuf::from("/repo")));
+        let expected_git_state = io.git_state.clone();
+        let mut server = server_over(io);
+        // Both the session root and the second request path arrive in the raw
+        // spelling, so only canonicalising both before the transient-tree check
+        // and the substitute keeps the union merging.
+        server.apg_root = PathBuf::from("/repo-link");
+        let phase_fqn = "proj/plan.phase-1";
+        let task_fqn = "proj/plan.phase-1.task-1";
+        let phase_records = vec![
+            Record::PlanPhase {
+                fqn: phase_fqn.to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "d".to_string(),
+                status: "pending".to_string(),
+                completion: None,
+            },
+            Record::Contains {
+                from: phase_fqn.to_string(),
+                to: task_fqn.to_string(),
+                properties: Default::default(),
+            },
+        ];
+        let first_path = "/repo/.trans/plan/phase-1.jsonl";
+        assert_ok(&server.dispatch(&transient_request(first_path, "proj", &phase_records)));
+        let _ = fake.recorded();
+
+        let task_records = vec![Record::Task {
+            fqn: task_fqn.to_string(),
+            title: "T1".to_string(),
+            status: "planned".to_string(),
+        }];
+        let second_path = "/repo-link/.trans/plan/tasks-1.jsonl";
+        let canonical_second_path = "/repo/.trans/plan/tasks-1.jsonl";
+        let responses = server.dispatch(&transient_request(second_path, "proj", &task_records));
+
+        assert_ok(&responses);
+        assert_eq!(
+            fake.recorded(),
+            vec![
+                Event::SpecLockAcquired,
+                Event::CanonicalPath(PathBuf::from("/repo-link")),
+                Event::CanonicalPath(PathBuf::from(second_path)),
+                Event::MembershipGuard(Some("proj".to_string())),
+                Event::DbPresent(true),
+                Event::GitState(expected_git_state.clone()),
+                Event::FreshnessSnapshot(expected_git_state),
+                Event::AssembledRecords {
+                    project: "proj".to_string(),
+                    substitute: None,
+                },
+                Event::AssembledRecords {
+                    project: "proj".to_string(),
+                    substitute: Some(PathBuf::from(canonical_second_path)),
+                },
+                Event::WriteJsonlAtomic {
+                    path: PathBuf::from(canonical_second_path),
+                    records: 1,
+                },
+                projection(&[], &[]),
+                Event::ReprojectPlanCompletion { records: 3 },
+            ]
+        );
+        let handle = server.handle.as_ref().expect("fake handle");
+        let reprojected = handle.reprojected.borrow();
+        let (root, union) = reprojected.last().expect("reproject was called");
+        assert_eq!(root, &PathBuf::from("/repo"));
+        assert!(
+            union.contains(&Record::Contains {
+                from: phase_fqn.to_string(),
+                to: task_fqn.to_string(),
+                properties: Default::default(),
+            }),
+            "phase→task Contains edge must survive the second transient write: {union:?}"
+        );
     }
 
     #[test]

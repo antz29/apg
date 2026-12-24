@@ -1079,6 +1079,11 @@
       "kind": "requires",
       "target": "requirements.requirement.read-only-verdicts-read-through-the-session",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-lifecycle-leaves-the-graph-fresh",
+      "properties": {}
     }
   ],
   "in": []

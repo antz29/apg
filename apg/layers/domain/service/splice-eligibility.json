@@ -134,6 +134,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.stale-guidance-presumes-a-succeeding-scan",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-lifecycle-leaves-the-graph-fresh",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-start-seed-matches-the-tree-authored-sources",
+      "properties": {}
     }
   ],
   "in": [
@@ -170,6 +180,31 @@
     {
       "kind": "realises",
       "source": "solution.component.staleness-verdict",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.cli-session-project-lifecycle",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.cli-session-lifecycle-guards",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.project-merge-integrator",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.cli-session-durability",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.cli-session-delete-path-normalisation",
       "properties": {}
     }
   ]

@@ -34,6 +34,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.git.commit.commit_files",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.splice-eligibility",
+      "properties": {}
     }
   ],
   "in": [

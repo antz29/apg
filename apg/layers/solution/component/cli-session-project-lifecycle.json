@@ -29,6 +29,11 @@
       "kind": "implemented-by",
       "target": "src/project_cmd/delete.rs",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.splice-eligibility",
+      "properties": {}
     }
   ],
   "in": [

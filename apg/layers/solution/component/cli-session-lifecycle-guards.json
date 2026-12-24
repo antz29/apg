@@ -69,6 +69,11 @@
       "kind": "implemented-by",
       "target": "rust.node_cmd_e2e.e2e.deleted_code_under_a_details_claim_reconciles_through_scan_and_edge_rm",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.splice-eligibility",
+      "properties": {}
     }
   ],
   "in": [
