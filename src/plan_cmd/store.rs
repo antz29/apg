@@ -51,16 +51,19 @@ use crate::specs;
 /// The store's readers and writers resolve the worktree's `apg/.trans/plan/`
 /// directory and its plans-tier companion as paths and hand every file
 /// operation to a `StoreIo`, so the store has one real-filesystem
-/// implementation (whose write is the durable reingest path,
-/// [`artifacts::write_jsonl_and_reingest_with_durable`]) and one in-memory
-/// implementation that runs with no filesystem, git or database I/O. The
-/// trait is object-safe, so a caller may hold `&dyn StoreIo`.
+/// implementation ([`FsStoreIo`]) and one in-memory implementation that runs
+/// with no filesystem, git or database I/O. The trait is object-safe, so a
+/// caller may hold `&dyn StoreIo`.
 ///
 /// Paths are the absolute store paths the store's own code builds: a bucket
 /// file inside the store directory (`phase-<n>.jsonl`, `tasks-<n>.jsonl`,
 /// `planned.jsonl`, `progress.jsonl`) or the plans-tier companion. A bucket
-/// `write` takes the bucket's records and the caller's `durable` flag, exactly
-/// what the durable reingest funnel takes.
+/// `write` takes the bucket's records and the caller's `durable` flag; the real
+/// filesystem projects the write through the durable reingest funnel
+/// ([`artifacts::write_jsonl_and_reingest_with_durable`]) when the worktree has
+/// a branch `db.lbug`, and writes the bucket JSONL directly — atomic sibling
+/// temp + rename via [`specs::write_jsonl`], change-only, an empty set removing
+/// the file — when it does not.
 pub trait StoreIo {
     /// Reads `path` as text; `Ok(None)` when the file does not exist.
     fn read(&self, path: &Path) -> anyhow::Result<Option<String>>;
@@ -77,10 +80,14 @@ pub trait StoreIo {
 
     /// Writes `records` to `path` as the store's JSONL — one serialized record
     /// per line plus `\n`, the form [`jsonl_bytes`] renders — with an empty
-    /// slice removing the file and creating nothing. On the real filesystem
-    /// this is the durable reingest funnel
+    /// slice removing the file and creating nothing. On the real filesystem,
+    /// when the worktree has no branch `db.lbug`, the bucket JSONL is written
+    /// directly — change-only, atomically via a sibling temp and rename through
+    /// [`specs::write_jsonl`] — after waiting on the worktree startup lock (the
+    /// window a `--force` rebuild holds while `db.lbug` is discarded); when
+    /// `db.lbug` exists the write goes through the durable reingest funnel
     /// ([`artifacts::write_jsonl_and_reingest_with_durable`]), so the session
-    /// applies and projects the write; `durable` is that call's durable flag.
+    /// applies and projects it, and `durable` is that call's durable flag.
     fn write(&self, path: &Path, records: &[Record], durable: bool) -> anyhow::Result<()>;
 
     /// Renames `from` to `to`.
@@ -179,8 +186,12 @@ impl StoreIo for MemStoreIo {
 }
 
 /// Real-filesystem [`StoreIo`]: reads, lists, renames and removes on the
-/// worktree's store paths, and writes through the durable reingest funnel
-/// ([`artifacts::write_jsonl_and_reingest_with_durable`]) rooted at the
+/// worktree's store paths, and writes each bucket JSONL directly (atomic
+/// sibling temp + rename via [`specs::write_jsonl`], an empty set removing the
+/// file) when the worktree has no branch `db.lbug` — waiting on the worktree
+/// startup lock for a rebuild's transiently-discarded database window first —
+/// or, when `db.lbug` exists, projects the write through the durable reingest
+/// funnel ([`artifacts::write_jsonl_and_reingest_with_durable`]) rooted at the
 /// resolved worktree `apg` root for the named project.
 pub struct FsStoreIo {
     project_root: PathBuf,
@@ -201,6 +212,44 @@ impl StoreIo for FsStoreIo {
     }
 
     fn write(&self, path: &Path, records: &[Record], durable: bool) -> anyhow::Result<()> {
+        let db = self.project_root.join(specs::TRANS).join("db.lbug");
+        if !db.exists() {
+            // A rebuild holding session.lock may have discarded db.lbug
+            // transiently (scan --force): wait on the startup lock and re-check
+            // under it, unless taking it would invert the lock order or
+            // self-deadlock (mirrors session::request's missing-db handling).
+            let _lock = if crate::artifacts::db::spec_lock_held(&self.project_root)
+                || crate::session::rebuild_guard_held(&self.project_root)
+            {
+                None
+            } else {
+                let lock = crate::session::socket::StartupLock::acquire(&self.project_root)?;
+                if db.exists() {
+                    drop(lock);
+                    return artifacts::write_jsonl_and_reingest_with_durable(
+                        &self.project_root,
+                        path,
+                        &self.project,
+                        records,
+                        durable,
+                    );
+                }
+                Some(lock)
+            };
+            if records.is_empty() {
+                return specs::write_jsonl(path, records);
+            }
+            let want = jsonl_bytes(records)?;
+            if std::fs::read(path).is_ok_and(|on_disk| on_disk == want.as_bytes()) {
+                return Ok(());
+            }
+            let mut tmp = path.as_os_str().to_owned();
+            tmp.push(".tmp");
+            let tmp = PathBuf::from(tmp);
+            specs::write_jsonl(&tmp, records)?;
+            std::fs::rename(&tmp, path)?;
+            return Ok(());
+        }
         artifacts::write_jsonl_and_reingest_with_durable(
             &self.project_root,
             path,

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "missing-db-refusal-guard-is-unwitnessed",
+  "body": "`write_jsonl_and_reingest_with_durable` refuses a missing branch `apg/.trans/db.lbug` up front with a named refusal carrying the project and the database path (`run `apg scan` first`) before sending the session's `transient` request. The guard has no witnessing unit or int test; the DB-less plan-store scenarios reach `FsStoreIo.write`'s direct write instead and never call the funnel. Limit: a change to the refusal's condition or message goes uncaught by the fast suite. Upgrade by adding a pure unit test over the guard's decision when the funnel gains a direct DB-less caller that depends on the refusal contract.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.db.write_jsonl_and_reingest_with_durable",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

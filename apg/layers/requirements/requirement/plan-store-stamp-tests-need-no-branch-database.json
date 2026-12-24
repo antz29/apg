@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "plan-store-stamp-tests-need-no-branch-database",
-  "body": "Plan-store, stamp-gate and stamp-content tests run with no branch database and no git repository, so no end-to-end plan-store or stamp test fails for a database fixture.",
+  "body": "Plan-store, stamp-gate and stamp-content unit and int tests run with no branch database and no git repository, and no end-to-end plan-store or stamp test fails for a missing branch database.",
   "properties": {
     "feature": "test-layout"
   },

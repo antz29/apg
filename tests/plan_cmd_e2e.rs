@@ -40,9 +40,11 @@ fn fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
 
 /// A project context for plan tests that never open the branch DB: a real
 /// git repo whose worktree `foo` on branch `foo` hosts the per-worktree plan
-/// store, but with NO code DB — so every plan write takes the JSONL-only path
-/// (`write_jsonl_and_reingest` skips both the projection and the stale gate
-/// when `db.lbug` is absent). Returns `(wt_apg_root, repo, wt_root)`.
+/// store, but with NO code DB — so every plan-store save writes each bucket
+/// JSONL directly through `FsStoreIo.write` (`write_jsonl_and_reingest` is
+/// never called), while `write_jsonl_and_reingest_with_durable` refuses the
+/// missing branch `db.lbug` naming the project and database path with
+/// `run apg scan first`. Returns `(wt_apg_root, repo, wt_root)`.
 fn plan_store_fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
     let repo = Repo::new(&format!("plan-{name}"));
     let wt = repo.start_project("foo");
@@ -1172,11 +1174,17 @@ mod e2e {
                 ..Node::default()
             },
         );
+        // A real layout root (sibling of `apg` under the worktree) so
+        // `seed_authored_identity` derives it from `<apg_root>/.trans/db.lbug`,
+        // and close the worktree's earlier live session (spawned by the
+        // real-DB seed above) so the absent leg's session query serves the
+        // synthetic DB instead of attaching to the real one.
+        let _guard = apg::session::RebuildGuard::acquire(&apg_root).unwrap();
         let absent_root = wt.join("absent");
-        let absent_ldir = absent_root.join("load");
+        let absent_ldir = absent_root.join(specs::TRANS).join("load");
         std::fs::create_dir_all(&absent_ldir).unwrap();
         load::build_load_files(&absent, &absent_ldir).unwrap();
-        let absent_db = absent_root.join("db.lbug");
+        let absent_db = absent_root.join(specs::TRANS).join("db.lbug");
         let db = testutil::schema_db_at(&absent_db);
         let conn = Connection::new(&db).unwrap();
         load::copy_from(&conn, &absent_ldir).unwrap();
@@ -2500,6 +2508,54 @@ mod e2e {
                 Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"
             )),
             "the phase record must carry the zero-padded FQN: {records:?}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2e (real plan store/git/process/lock): a DB-less plan-store save waits
+    /// on the worktree startup lock — the window a `--force` rebuild holds
+    /// while `db.lbug` is discarded — instead of writing directly past it.
+    /// While this process holds `session.lock`, the spawned phase add stays
+    /// queued and writes nothing; releasing the lock lets it land and write
+    /// `phase-1.jsonl`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/git/process/lock); run via cargo test-e2e"]
+    fn db_less_plan_save_waits_on_the_startup_lock_before_writing_directly() {
+        let (apg_root, repo, wt) = plan_store_fixture("db-less-startup-lock");
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let store_dir = specs::plan_store_dir(&apg_root);
+
+        let lock = apg::session::socket::StartupLock::acquire(&apg_root).unwrap();
+        let mut child =
+            testutil::ApgCommand::new(&["plan", "phase", "add", "foo", "1", "--title", "P1"])
+                .cwd(&wt)
+                .spawn();
+        let started = Instant::now();
+        loop {
+            match child.try_wait().unwrap() {
+                Some(status) => panic!(
+                    "the DB-less plan save completed while session.lock was held ({status}) — \
+                     it must wait on the startup lock"
+                ),
+                None if started.elapsed() >= Duration::from_millis(500) => break,
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        assert!(
+            !store_dir.join("phase-1.jsonl").exists(),
+            "a save queued on the startup lock must write nothing yet"
+        );
+        drop(lock);
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "the phase add must land once session.lock is free: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            store_dir.join("phase-1.jsonl").exists(),
+            "the unblocked phase add must write phase-1.jsonl"
         );
 
         testutil::remove(&repo);
@@ -5255,13 +5311,17 @@ mod e2e {
         run(&wt, &["scan", "."]);
 
         // The scanned markdown file is real code at its repo-relative identity.
-        let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
-        assert_eq!(
-            db.code_label(PLANNED),
-            Some("File"),
-            "the landed helper must be scanned as a File at `{PLANNED}`"
-        );
-        drop(db);
+        // Close the live session the scan left holding db.lbug before the
+        // direct open, as `reproject_layers` does.
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&apg_root).unwrap();
+            let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
+            assert_eq!(
+                db.code_label(PLANNED),
+                Some("File"),
+                "the landed helper must be scanned as a File at `{PLANNED}`"
+            );
+        }
 
         testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
         assert!(

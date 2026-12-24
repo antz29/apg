@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "synthetic-root-session-outlives-absent-leg-test",
+  "body": "The absent-completion leg of `seed_and_tree_authored_identity_agree_on_each_phases_derived_completion` lazily starts a live session for the synthetic absent apg root (`wt/absent`) — `RebuildGuard::acquire` closes the real-root session, not the synthetic one — and that session stays alive after the test, closing only on idle timeout. Upgrade only if a long-lived synthetic session is ever expected to be cleaned up before repo teardown; no cross-test socket collision arises because the socket prefix hashes the per-repo `main_root`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.plan_cmd_e2e.e2e.seed_and_tree_authored_identity_agree_on_each_phases_derived_completion",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

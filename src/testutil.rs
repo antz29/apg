@@ -239,11 +239,12 @@ pub fn write_scan_meta(apg_root: &Path, sha: Option<&str>, clean: bool, at: &str
 ///
 /// One row write on the database's own `Scan` row, which is the single
 /// recorded-state source [`crate::git::is_fresh`] reads: no export row is
-/// written, preserved or re-anchored. The row is refreshed only when a
-/// `db.lbug` already exists (and opens); an absent database is a legitimate
-/// fixture state and this never creates one. `at` is kept for fixture
-/// call-site compatibility — the refreshed row preserves the database's
-/// existing `scanned_at`.
+/// written, preserved or re-anchored. A present `db.lbug` closes the worktree's
+/// live session through [`crate::session::RebuildGuard::acquire`], then opens
+/// the database and refreshes the row; a present database that fails to open
+/// is a loud failure. An absent database is a legitimate fixture state and
+/// this never creates one. `at` is kept for fixture call-site compatibility —
+/// the refreshed row preserves the database's existing `scanned_at`.
 pub fn write_scan_meta_keyed(
     apg_root: &Path,
     sha: Option<&str>,
@@ -253,12 +254,16 @@ pub fn write_scan_meta_keyed(
 ) {
     // The DB's OWN `Scan` row — the recorded scan `is_fresh` reads. An absent
     // database has nothing to record into, which is a legitimate fixture state.
-    if apg_root.join(specs::TRANS).join("db.lbug").exists()
-        && let Ok(db) = crate::artifacts::ArtifactDb::open(apg_root)
-    {
-        db.refresh_scan_row(sha, sha.map(|_| clean), content_key)
-            .unwrap();
+    if !apg_root.join(specs::TRANS).join("db.lbug").exists() {
+        return;
     }
+    // Close the worktree's live session before opening the database directly.
+    let _guard = crate::session::RebuildGuard::acquire(apg_root)
+        .expect("take the rebuild session guard for the fixture database");
+    let db =
+        crate::artifacts::ArtifactDb::open(apg_root).expect("open the present fixture database");
+    db.refresh_scan_row(sha, sha.map(|_| clean), content_key)
+        .unwrap();
 }
 
 /// The fixture database's `APG_DB_MAX_SIZE` (see [`fixture_db_config`]).

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "plan-store",
-  "body": "The worktree plan store in `apg/.trans/plan/`: split phase, task, planned and progress files, project resolution, completion latch, and an injectable `StoreIo` seam with real-filesystem and in-memory implementations and injected stamp reads.",
+  "body": "The worktree plan store in `apg/.trans/plan/`: split phase, task, planned and progress files, completion latch, and an injectable `StoreIo` seam whose real save writes bucket JSONL files without a branch database and projects when one exists.",
   "properties": {},
   "out": [
     {
@@ -63,6 +63,16 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.plan_cmd.store.save_store_with_durable",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.plan_cmd.store.FsStoreIo.write",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.artifacts.db.write_jsonl_and_reingest_with_durable",
       "properties": {}
     }
   ],

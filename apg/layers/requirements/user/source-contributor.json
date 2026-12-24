@@ -134,6 +134,11 @@
       "kind": "requires",
       "target": "requirements.requirement.layer-write-coverage-collapses",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-save-without-a-branch-database",
+      "properties": {}
     }
   ],
   "in": []

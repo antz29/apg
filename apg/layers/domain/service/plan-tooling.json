@@ -189,6 +189,11 @@
       "kind": "writes",
       "target": "domain.entity.plan-progress",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-store-save-without-a-branch-database",
+      "properties": {}
     }
   ],
   "in": [

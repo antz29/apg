@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "store-io",
-  "body": "The plan store's injectable I/O seam: read, write, list, rename and remove operations served by a real-filesystem implementation and an in-memory implementation, with no filesystem, git or database I/O.",
+  "body": "The plan store's injectable I/O seam — read, write, list, rename and remove — served by a real-filesystem implementation whose write projects into the branch database when one exists and an in-memory implementation that performs no I/O.",
   "properties": {
     "kind": "entity"
   },

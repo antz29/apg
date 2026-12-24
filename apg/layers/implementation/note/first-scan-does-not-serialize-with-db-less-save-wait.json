@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "first-scan-does-not-serialize-with-db-less-save-wait",
+  "body": "The DB-less branch of `FsStoreIo.write` waits on `StartupLock` to serialize with an in-flight rebuild, but a first non-force `apg scan` on a worktree with no `db.lbug` takes only `specs.lock` — `with_session_before_spec_lock` skips the session ensure when the database is absent — so it still does not serialize with this lock wait. Upgrade by having the first scan take `session.lock` too if a concurrent first-scan plus plan-save needs the same barrier.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.store.FsStoreIo.write",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

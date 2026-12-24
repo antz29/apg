@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "testutil-scan-meta-helpers-direct-open",
-  "body": "The shared `testutil::write_scan_meta` / `write_scan_meta_keyed` helpers in `src/testutil.rs` remain direct `ArtifactDb::open` writes outside a `RebuildGuard`, so other test files that call them after a session-routed read may silently skip the Scan-row write (git_e2e's tests guard the call locally via `with_session_closed` in tests/git_e2e.rs); upgrade by re-pinning `src/testutil.rs` under a task that owns it.",
+  "body": "`testutil::write_scan_meta_keyed` takes `RebuildGuard::acquire` over the apg root when `db.lbug` exists — closing the worktree's live session — before it opens `ArtifactDb` and refreshes the `Scan` row, and fails loudly when a present database cannot open; a genuinely absent database stays a no-op. `testutil::write_scan_meta` supplies the live git content key and delegates to the keyed helper, so both helpers run under the same guard and loud-failure contract whenever `db.lbug` exists. Upgrade by re-pinning `src/testutil.rs` under a task that owns it if the guard or the refresh path needs extending.",
   "properties": {},
   "out": [
     {

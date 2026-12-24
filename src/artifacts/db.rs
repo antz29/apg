@@ -201,6 +201,11 @@ pub fn write_jsonl_and_reingest(
 /// Like [`write_jsonl_and_reingest`], but sets `Request.durable = durable` on
 /// the session's `transient` request: when `durable` is true the reply waits
 /// behind every earlier pending write's durable step.
+///
+/// Refuses a missing branch `db.lbug` up front with a named refusal carrying
+/// the project and database path (run `apg scan` first), so every caller
+/// requires the worktree database. A DB-less plan-store write is handled by
+/// `FsStoreIo.write` before this funnel and never reaches here.
 pub fn write_jsonl_and_reingest_with_durable(
     apg_root: &Path,
     path: &Path,
@@ -208,6 +213,13 @@ pub fn write_jsonl_and_reingest_with_durable(
     records: &[Record],
     durable: bool,
 ) -> anyhow::Result<()> {
+    let db_path = apg_root.join(specs::TRANS).join("db.lbug");
+    if !db_path.exists() {
+        anyhow::bail!(
+            "refused: project `{project}` has no branch database `{}` — run `apg scan` first",
+            db_path.display()
+        );
+    }
     let request = session::protocol::Request {
         operation: "transient".to_string(),
         args: serde_json::json!({

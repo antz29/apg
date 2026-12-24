@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "write-scan-meta-keyed-refuses-held-specs-lock",
+  "body": "`testutil::write_scan_meta_keyed` takes `RebuildGuard::acquire` before opening `ArtifactDb` and refreshing the `Scan` row, so a caller that already holds the worktree `specs.lock` is refused by the guard instead of silently skipping the refresh; no caller in the default suite trips it. Upgrade only if a caller must refresh the row while already holding `specs.lock` — it would need a lock-aware refresh path rather than the guard.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.testutil.write_scan_meta_keyed",
+      "properties": {}
+    }
+  ],
+  "in": []
+}
