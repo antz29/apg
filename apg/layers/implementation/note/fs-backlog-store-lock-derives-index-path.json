@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fs-backlog-store-lock-derives-index-path",
+  "body": "FsBacklogStore::lock derives the queue lock's index path from the item directory's parents (apg/backlog → apg → checkout), because the store holds only the item directory. A store constructed on a directory that is not under <root>/apg/backlog would lock the wrong checkout. Upgrade by threading the index path into FsBacklogStore when any other construction is introduced.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.store.FsBacklogStore.lock",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

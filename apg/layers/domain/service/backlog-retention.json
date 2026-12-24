@@ -89,6 +89,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-retention-refreshes-the-index-once",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-rendering-and-retention-selection-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-decision-tests-need-no-branch-database",
+      "properties": {}
     }
   ],
   "in": [

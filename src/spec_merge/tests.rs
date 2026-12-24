@@ -29,6 +29,21 @@ fn item_with_body(body: &str) -> BacklogItem {
     }
 }
 
+/// The synthesized empty merge base the driver hands `merge_backlog_item` for
+/// an add/add conflict (`read_backlog_base`'s empty-`%O` arm).
+fn add_add_base() -> BacklogItem {
+    BacklogItem {
+        id: "demo".to_string(),
+        state: BacklogState::Later,
+        rank: 0,
+        body: String::new(),
+        reason: None,
+        depends_on: Vec::new(),
+        kind: None,
+        ..Default::default()
+    }
+}
+
 /// A `requirements.requirement.demo` node file with the given body, for the
 /// resolve decision-table tests.
 fn resolve_stage(body: &str) -> NodeFile {
@@ -334,6 +349,199 @@ mod unit {
         let (merged, conflicts) = merge_backlog_fields(&base, &ours, &theirs);
         assert_eq!(conflicts, vec!["depends-on".to_string()]);
         assert_eq!(merged.depends_on, ours.depends_on);
+    }
+
+    #[test]
+    fn merge_backlog_fields_merges_reason() {
+        let base = item_base();
+
+        // One-sided `reason` changes win on either side with no conflict.
+        let mut ours = base.clone();
+        ours.reason = None;
+        let (merged, conflicts) = merge_backlog_fields(&base, &ours, &base);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(merged.reason, None);
+
+        let mut theirs = base.clone();
+        theirs.reason = Some(BacklogReason::Dropped);
+        let (merged, conflicts) = merge_backlog_fields(&base, &base, &theirs);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(merged.reason, Some(BacklogReason::Dropped));
+
+        // Identical change on both sides agrees.
+        let mut ours = base.clone();
+        ours.reason = Some(BacklogReason::Dropped);
+        let theirs = ours.clone();
+        let (merged, conflicts) = merge_backlog_fields(&base, &ours, &theirs);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(merged.reason, Some(BacklogReason::Dropped));
+
+        // Two different changes conflict on `reason` and keep `ours`.
+        let mut ours = base.clone();
+        ours.reason = Some(BacklogReason::Dropped);
+        let mut theirs = base.clone();
+        theirs.reason = None;
+        let (merged, conflicts) = merge_backlog_fields(&base, &ours, &theirs);
+        assert_eq!(conflicts, vec!["reason".to_string()]);
+        assert_eq!(merged.reason, Some(BacklogReason::Dropped));
+    }
+
+    #[test]
+    fn merge_backlog_fields_merges_state_rank_and_kind() {
+        let base = item_base();
+
+        // `state`: one-sided ours change and identical change.
+        let mut ours = base.clone();
+        ours.state = BacklogState::Done;
+        let (merged, conflicts) = merge_backlog_fields(&base, &ours, &base);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(merged.state, BacklogState::Done);
+
+        let theirs = ours.clone();
+        let (merged, conflicts) = merge_backlog_fields(&base, &ours, &theirs);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(merged.state, BacklogState::Done);
+
+        // `rank`: one-sided theirs change and identical change.
+        let mut theirs = base.clone();
+        theirs.rank = 11;
+        let (merged, conflicts) = merge_backlog_fields(&base, &base, &theirs);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(merged.rank, 11);
+
+        let ours = theirs.clone();
+        let (merged, conflicts) = merge_backlog_fields(&base, &ours, &theirs);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(merged.rank, 11);
+
+        // `kind`: one-sided changes on either side win; two different changes
+        // conflict and keep `ours`.
+        let mut ours = base.clone();
+        ours.kind = Some("chore".to_string());
+        let (merged, conflicts) = merge_backlog_fields(&base, &ours, &base);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(merged.kind, Some("chore".to_string()));
+
+        let mut theirs = base.clone();
+        theirs.kind = Some("defect".to_string());
+        let (merged, conflicts) = merge_backlog_fields(&base, &base, &theirs);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(merged.kind, Some("defect".to_string()));
+
+        let (merged, conflicts) = merge_backlog_fields(&base, &ours, &theirs);
+        assert_eq!(conflicts, vec!["kind".to_string()]);
+        assert_eq!(merged.kind, Some("chore".to_string()));
+    }
+
+    #[test]
+    fn merge_backlog_item_add_add_base_conflicts_differing_fields_and_takes_one_sided_changes() {
+        let base = add_add_base();
+
+        // A field only one side changed wins with no conflict.
+        let mut ours = base.clone();
+        ours.state = BacklogState::Now;
+        ours.rank = 5;
+        ours.body = "ours prose".to_string();
+        let mut theirs = base.clone();
+        theirs.kind = Some("chore".to_string());
+        theirs.reason = Some(BacklogReason::Dropped);
+        let (merged, conflicts) = merge_backlog_item(&base, &ours, &theirs);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+        assert_eq!(merged.state, BacklogState::Now);
+        assert_eq!(merged.rank, 5);
+        assert_eq!(merged.body, "ours prose");
+        assert_eq!(merged.kind, Some("chore".to_string()));
+        assert_eq!(merged.reason, Some(BacklogReason::Dropped));
+        assert!(merged.depends_on.is_empty());
+
+        // Two different changes to a field conflict on the field name and keep
+        // `ours`.
+        let mut ours = base.clone();
+        ours.state = BacklogState::Now;
+        let mut theirs = base.clone();
+        theirs.state = BacklogState::Next;
+        let (merged, conflicts) = merge_backlog_item(&base, &ours, &theirs);
+        assert_eq!(conflicts, vec!["state".to_string()]);
+        assert_eq!(merged.state, BacklogState::Now);
+    }
+
+    #[test]
+    fn merge_body_lines_combines_disjoint_and_deduplicates_identical_edits() {
+        let base = "a\nb\nc";
+
+        // Disjoint line edits combine.
+        assert_eq!(
+            merge_body_lines(base, "A\nb\nc", "a\nb\nC"),
+            Ok("A\nb\nC".to_string())
+        );
+
+        // An identical edit on both sides is applied once.
+        assert_eq!(
+            merge_body_lines(base, "A\nb\nc", "A\nb\nc"),
+            Ok("A\nb\nc".to_string())
+        );
+
+        // Overlapping edits to the same base line conflict.
+        assert_eq!(merge_body_lines(base, "A\nb\nc", "B\nb\nc"), Err(()));
+    }
+
+    #[test]
+    fn merge_body_lines_honours_insertion_boundaries() {
+        // Insertions at opposite ends combine with each other.
+        assert_eq!(
+            merge_body_lines("a\nb\nc", "X\na\nb\nc", "a\nb\nc\nY"),
+            Ok("X\na\nb\nc\nY".to_string())
+        );
+
+        // An insertion at the start or end boundary of a replaced line
+        // combines with the replacement.
+        assert_eq!(
+            merge_body_lines("a\nb\nc", "a\nB\nc", "a\nX\nb\nc"),
+            Ok("a\nX\nB\nc".to_string())
+        );
+        assert_eq!(
+            merge_body_lines("a\nb\nc", "a\nB\nc", "a\nb\nX\nc"),
+            Ok("a\nB\nX\nc".to_string())
+        );
+
+        // Identical insertions at the same point de-duplicate; different ones
+        // conflict, as does an insertion strictly inside a replaced span.
+        assert_eq!(
+            merge_body_lines("a\nb", "X\na\nb", "X\na\nb"),
+            Ok("X\na\nb".to_string())
+        );
+        assert_eq!(merge_body_lines("a\nb", "X\na\nb", "Y\na\nb"), Err(()));
+        assert_eq!(
+            merge_body_lines("a\nb\nc\nd", "a\nB\nC\nd", "a\nb\nX\nc\nd"),
+            Err(())
+        );
+    }
+
+    #[test]
+    fn apg_root_from_backlog_file_paths() {
+        // An active or archived backlog item path yields its `apg/` layout root.
+        assert_eq!(
+            apg_root_from_backlog_file(Path::new("apg/backlog/demo.md")),
+            Some(PathBuf::from("apg"))
+        );
+        assert_eq!(
+            apg_root_from_backlog_file(Path::new("apg/backlog/archive/demo.md")),
+            Some(PathBuf::from("apg"))
+        );
+
+        // Non-backlog, nested-under-archive and non-layout paths are refused.
+        assert_eq!(
+            apg_root_from_backlog_file(Path::new("apg/layers/requirements/requirement/demo.json")),
+            None
+        );
+        assert_eq!(
+            apg_root_from_backlog_file(Path::new("apg/backlog/archive/sub/demo.md")),
+            None
+        );
+        assert_eq!(
+            apg_root_from_backlog_file(Path::new("other/backlog/demo.md")),
+            None
+        );
     }
 }
 

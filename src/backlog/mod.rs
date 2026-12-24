@@ -16,7 +16,7 @@
 //! [`BacklogItem::render`] is the inverse writer, and [`load_dir`] reads a whole
 //! `apg/backlog/` directory into items.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -352,20 +352,10 @@ impl BacklogItem {
 /// Parses a `depends-on` front-matter value into the ids it names: a
 /// comma-separated list whose entries are trimmed and kept in file order,
 /// repeats included. An empty entry (a blank value or a doubled, leading or
-/// trailing comma) is refused, naming the item path and the value.
+/// trailing comma) is refused, naming the item path and the value. Delegates
+/// to the in-memory command core's decision over the item identity.
 pub fn parse_depends_on(path: &Path, value: &str) -> Result<Vec<String>> {
-    let mut ids = Vec::new();
-    for token in value.split(',') {
-        let id = token.trim();
-        if id.is_empty() {
-            bail!(
-                "the backlog item `{}` has an empty `depends-on` id in `{value}`",
-                path.display()
-            );
-        }
-        ids.push(id.to_string());
-    }
-    Ok(ids)
+    command::parse_depends_on(&path.display().to_string(), value)
 }
 
 /// Returns the ids from `item.depends_on` whose named item is not in state
@@ -396,10 +386,7 @@ pub fn unfinished_depends_on(item: &BacklogItem, all: &[BacklogItem]) -> Vec<Str
 /// in-memory: this is the reverse of [`BacklogItem::depends_on`], what `rm`
 /// consults to refuse deleting an item another item waits on.
 pub fn dependents_of(id: &str, all: &[BacklogItem]) -> Vec<String> {
-    all.iter()
-        .filter(|item| item.depends_on.iter().any(|dep| dep == id))
-        .map(|item| item.id.clone())
-        .collect()
+    command::dependents_of(id, all)
 }
 
 /// The ids of the `doing` items whose item file carries no explicit `substate:`
@@ -434,48 +421,7 @@ pub fn dependency_cycle(
     depends_on: &[String],
     all: &[BacklogItem],
 ) -> Option<Vec<String>> {
-    if depends_on.iter().any(|dep| dep == id) {
-        return Some(vec![id.to_string(), id.to_string()]);
-    }
-
-    // Walk from the proposed ids back to `id`, remembering each node's first
-    // discoverer so the closing path can be rebuilt.
-    let mut parent: HashMap<&str, &str> = HashMap::new();
-    let mut queue: VecDeque<&str> = VecDeque::new();
-    for dep in depends_on {
-        parent.insert(dep, id);
-        queue.push_back(dep);
-    }
-    while let Some(cur) = queue.pop_front() {
-        let next_ids = all
-            .iter()
-            .find(|item| item.id == cur)
-            .map(|item| item.depends_on.as_slice())
-            .unwrap_or(&[]);
-        for next in next_ids {
-            if next == id {
-                // Rebuild `id → … → cur` through the discoverers, then close.
-                let mut chain = vec![cur];
-                let mut node = cur;
-                while let Some(&prev) = parent.get(node)
-                    && prev != id
-                {
-                    chain.push(prev);
-                    node = prev;
-                }
-                chain.reverse();
-                let mut path = vec![id.to_string()];
-                path.extend(chain.into_iter().map(str::to_string));
-                path.push(id.to_string());
-                return Some(path);
-            }
-            if !parent.contains_key(next.as_str()) {
-                parent.insert(next, cur);
-                queue.push_back(next);
-            }
-        }
-    }
-    None
+    command::dependency_cycle(id, depends_on, all)
 }
 
 /// Refuses giving item `id` the dependency list `depends_on` when it names
@@ -486,16 +432,7 @@ pub fn dependency_cycle(
 /// is not refused here: a dangling dependency is [`lint`]'s business, never a
 /// write refusal. Purely in-memory.
 pub fn validate_depends_on(id: &str, depends_on: &[String], all: &[BacklogItem]) -> Result<()> {
-    let Some(path) = dependency_cycle(id, depends_on, all) else {
-        return Ok(());
-    };
-    if path.len() == 2 {
-        bail!("the backlog item `{id}` cannot depend on itself");
-    }
-    bail!(
-        "the backlog item `{id}` would form a dependency cycle: {}",
-        path.join(" -> ")
-    );
+    command::validate_depends_on(id, depends_on, all)
 }
 
 /// The regular `*.md` files directly inside the backlog directory `dir`. A
@@ -563,6 +500,390 @@ pub fn ordered(items: &[BacklogItem]) -> Vec<&BacklogItem> {
             .then_with(|| a.id.cmp(&b.id))
     });
     ordered
+}
+
+/// Escapes a body for one-line row rendering: backslashes, newlines and tabs.
+pub fn escape(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+}
+
+/// The completion-reason cell for a `done` item: `merged` or `dropped`, empty
+/// for a legacy reason-less `done` item.
+pub fn done_reason_label(reason: Option<BacklogReason>) -> &'static str {
+    reason.map_or("", BacklogReason::as_str)
+}
+
+/// The sub-state label for a `doing` item: `active` for `doing.active`;
+/// `blocked by <ids>` naming each unfinished dependency in the item's own
+/// `depends_on` order; `blocked (resolved, awaiting the slot)` for a
+/// dependency-blocked item whose dependencies are all `done`;
+/// `blocked (<reason>)` for an explicit reason; and `blocked` for a
+/// `doing.blocked` item carrying no blocked record.
+pub fn doing_substate_label(item: &BacklogItem, all: &[BacklogItem]) -> String {
+    if item.effective_doing_status() != DoingStatus::Blocked {
+        return DoingStatus::Active.as_str().to_string();
+    }
+    match &item.blocked_reason {
+        Some(BlockedReason::Explicit(text)) => format!("blocked ({text})"),
+        Some(BlockedReason::Dependency) => {
+            let unfinished = unfinished_depends_on(item, all);
+            if unfinished.is_empty() {
+                "blocked (resolved, awaiting the slot)".to_string()
+            } else {
+                format!("blocked by {}", unfinished.join(", "))
+            }
+        }
+        None => "blocked".to_string(),
+    }
+}
+
+/// The whole-directory `.gitignore` entry for the backlog queue in **local**
+/// mode (items are gitignored); durable mode removes it so items are tracked.
+const BACKLOG_GITIGNORE_ENTRY: &str = "apg/backlog/";
+
+/// The pure layout plan for `scaffold_backlog_layout`, over in-memory inputs
+/// (no filesystem, git index or JSON read): the committed `durable` mode,
+/// whether the config already carries an explicit `durable` key, the current
+/// `.gitignore` text, the repo-relative backlog directory `backlog_rel` (for
+/// example `apg/backlog`), whether that directory exists, the tracked backlog
+/// paths currently in the index (`tracked_before`), and whether a tracked path
+/// exists on disk (`file_exists`).
+///
+/// Returns `(durable, config_changed, gitignore, stage_backlog,
+/// untrack_backlog, stranded_archive, changed)`:
+///
+/// - `durable` — the committed mode passed in (`false` = local).
+/// - `config_changed` — the config lacks the explicit `durable` key, so the
+///   caller inserts it.
+/// - `gitignore` — the new `.gitignore` text when the backlog entry must change
+///   (local adds the entry if missing; durable removes only the matching lines),
+///   `None` when `.gitignore` already matches the mode.
+/// - `stage_backlog` — durable mode with an existing backlog directory: stage
+///   the whole directory.
+/// - `untrack_backlog` — local mode: drop every tracked backlog path from the
+///   index (files stay on disk).
+/// - `stranded_archive` — a durable-to-local switch's tracked
+///   `<backlog_rel>/archive/**` paths that still exist on disk, sorted and
+///   deduped, each warned about once.
+/// - `changed` — the plan changes the config, `.gitignore`, or (in local mode)
+///   drops a non-empty tracked set; the caller additionally compares the index
+///   before and after durable staging, whose path set only the index write
+///   reveals.
+pub fn mode_switch_plan(
+    durable: bool,
+    config_has_durable: bool,
+    gitignore: &str,
+    backlog_rel: &str,
+    backlog_dir_exists: bool,
+    tracked_before: &[String],
+    file_exists: impl Fn(&str) -> bool,
+) -> (bool, bool, Option<String>, bool, bool, Vec<String>, bool) {
+    let config_changed = !config_has_durable;
+
+    let is_backlog_line = |line: &str| {
+        line.trim().trim_end_matches('/') == BACKLOG_GITIGNORE_ENTRY.trim_end_matches('/')
+    };
+    let has_entry = gitignore.lines().any(is_backlog_line);
+    let gitignore_new = if durable {
+        if has_entry {
+            let kept: Vec<&str> = gitignore
+                .lines()
+                .filter(|line| !is_backlog_line(line))
+                .collect();
+            let mut out = kept.join("\n");
+            if gitignore.ends_with('\n') && !out.is_empty() {
+                out.push('\n');
+            }
+            Some(out)
+        } else {
+            None
+        }
+    } else if !has_entry {
+        let mut out = gitignore.to_string();
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(BACKLOG_GITIGNORE_ENTRY);
+        out.push('\n');
+        Some(out)
+    } else {
+        None
+    };
+
+    let stage_backlog = durable && backlog_dir_exists;
+    let untrack_backlog = !durable;
+
+    let archive_prefix = format!("{backlog_rel}/archive/");
+    let stranded_archive = if durable {
+        Vec::new()
+    } else {
+        let mut stranded: Vec<String> = tracked_before
+            .iter()
+            .filter(|p| p.starts_with(&archive_prefix) && file_exists(p))
+            .cloned()
+            .collect();
+        stranded.sort();
+        stranded.dedup();
+        stranded
+    };
+
+    let changed =
+        config_changed || gitignore_new.is_some() || (!durable && !tracked_before.is_empty());
+
+    (
+        durable,
+        config_changed,
+        gitignore_new,
+        stage_backlog,
+        untrack_backlog,
+        stranded_archive,
+        changed,
+    )
+}
+
+/// The pure prune selection over in-memory `items` (no filesystem, git, index
+/// or registry access): resolved `done` ids to retire and the dependent
+/// `depends-on` rewrites that follow. `explicit` names the selected ids in the
+/// caller's order (deduped, each an existing `done` item, else refused with the
+/// item path under `dir`); `keep_done` keeps the first `n` `done` items in
+/// queue order and selects the rest; `reason` selects `done` items carrying
+/// that completion reason. Each remaining item naming a selected id yields one
+/// rewrite `(item, removed)` in queue order, `removed` in the item's own
+/// `depends-on` order, deduped; a selected item is removed outright, so its
+/// own dependency line is never rewritten.
+#[allow(clippy::type_complexity)]
+pub fn select_prune(
+    items: &[BacklogItem],
+    dir: &Path,
+    explicit: &[String],
+    keep_done: Option<usize>,
+    reason: Option<BacklogReason>,
+) -> Result<(Vec<String>, Vec<(BacklogItem, Vec<String>)>)> {
+    let done_in_order: Vec<&BacklogItem> = ordered(items)
+        .into_iter()
+        .filter(|item| item.state == BacklogState::Done)
+        .collect();
+    let mut selected: Vec<String> = Vec::new();
+    if !explicit.is_empty() {
+        for id in explicit {
+            crate::backlog::command::validate_id(id)?;
+            if selected.iter().any(|seen| seen == id) {
+                continue;
+            }
+            let Some(item) = items.iter().find(|item| item.id == *id) else {
+                bail!(
+                    "backlog item `{id}` not found at {}",
+                    dir.join(format!("{id}.md")).display()
+                );
+            };
+            if item.state != BacklogState::Done {
+                bail!(
+                    "refused: backlog item `{id}` is `{}`, not `done` — only a `done` item can be pruned",
+                    item.state.as_str()
+                );
+            }
+            selected.push(id.clone());
+        }
+    } else if let Some(keep) = keep_done {
+        selected = done_in_order
+            .iter()
+            .skip(keep)
+            .map(|item| item.id.clone())
+            .collect();
+    } else if let Some(reason) = reason {
+        selected = done_in_order
+            .iter()
+            .filter(|item| item.reason == Some(reason))
+            .map(|item| item.id.clone())
+            .collect();
+    }
+    let mut rewrites: Vec<(BacklogItem, Vec<String>)> = Vec::new();
+    for item in ordered(items) {
+        if selected.contains(&item.id) {
+            continue;
+        }
+        let mut removed: Vec<String> = Vec::new();
+        for dep in &item.depends_on {
+            if selected.contains(dep) && !removed.contains(dep) {
+                removed.push(dep.clone());
+            }
+        }
+        if !removed.is_empty() {
+            rewrites.push((item.clone(), removed));
+        }
+    }
+    Ok((selected, rewrites))
+}
+
+/// The pure archive selection over in-memory `items` (no filesystem, git,
+/// index or registry access): the ids to archive from the explicit `args`, in
+/// the caller's order, deduped. Each id must be a valid id, name an existing
+/// item (else refused with the item path under `dir`), be `done` (else refused
+/// naming its state), and have no existing archive file (`archive_exists` on
+/// `dir/archive/<id>.md`, else refused naming the archive path). The caller
+/// performs every filesystem step — the existence probe's real check, the
+/// directory creation, the renames and index updates.
+pub fn select_archive(
+    items: &[BacklogItem],
+    dir: &Path,
+    args: &[String],
+    archive_exists: impl Fn(&Path) -> bool,
+) -> Result<Vec<String>> {
+    let archive_dir = dir.join("archive");
+    let mut ids: Vec<String> = Vec::new();
+    for arg in args {
+        let id = arg.as_str();
+        crate::backlog::command::validate_id(id)?;
+        if ids.iter().any(|seen| seen == id) {
+            continue;
+        }
+        let Some(item) = items.iter().find(|item| item.id == id) else {
+            bail!(
+                "backlog item `{id}` not found at {}",
+                dir.join(format!("{id}.md")).display()
+            );
+        };
+        if item.state != BacklogState::Done {
+            bail!(
+                "refused: backlog item `{id}` is `{}`, not `done` — only a `done` item can be archived",
+                item.state.as_str()
+            );
+        }
+        let archive_path = archive_dir.join(format!("{id}.md"));
+        if archive_exists(&archive_path) {
+            bail!(
+                "refused: the archive file `{}` already exists",
+                archive_path.display()
+            );
+        }
+        ids.push(id.to_string());
+    }
+    Ok(ids)
+}
+
+/// The `apg backlog list` view rendered over the in-memory item list `items`,
+/// in queue order ([`ordered`]): the seven-column header `id`, `kind`, `state`,
+/// `blocked`, `reason`, `body`, `depends-on`, then one tab-separated row per
+/// item. Purely in-memory: the caller loads `items` and prints the returned
+/// text.
+///
+/// `kind` is the item's type stem (empty on a legacy item with no kind), and
+/// `depends-on` is the item's full `depends_on` id list joined with `", "`
+/// (one cell, empty when it has none). A `doing` item renders its sub-state
+/// label in `blocked` and leaves `reason` empty. An unstarted
+/// (`later`/`next`/`now`) item renders no `blocked` marker, even with
+/// unfinished dependencies. A `done` item renders compactly by default: its
+/// completion reason (`merged`/`dropped`, empty for a reason-less legacy item)
+/// in `reason`, an empty body cell, and no `blocked by <ids>` text. `full`
+/// renders the full item instead — the body's newlines escaped and `reason`
+/// reading `blocked by <ids>` naming each unfinished dependency in the item's
+/// own `depends_on` order.
+pub fn render_list(items: &[BacklogItem], full: bool) -> String {
+    let mut out = String::from("id\tkind\tstate\tblocked\treason\tbody\tdepends-on\n");
+    for item in ordered(items) {
+        let (blocked, reason, body) = match item.state {
+            BacklogState::Doing => (
+                doing_substate_label(item, items),
+                String::new(),
+                escape(&item.body),
+            ),
+            BacklogState::Done => {
+                let unfinished = unfinished_depends_on(item, items);
+                let blocked = if unfinished.is_empty() { "" } else { "blocked" };
+                if !full {
+                    (
+                        blocked.to_string(),
+                        done_reason_label(item.reason).to_string(),
+                        String::new(),
+                    )
+                } else {
+                    let reason = if unfinished.is_empty() {
+                        String::new()
+                    } else {
+                        format!("blocked by {}", unfinished.join(", "))
+                    };
+                    (blocked.to_string(), reason, escape(&item.body))
+                }
+            }
+            BacklogState::Later | BacklogState::Next | BacklogState::Now => {
+                (String::new(), String::new(), escape(&item.body))
+            }
+        };
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            item.id,
+            item.kind.as_deref().unwrap_or(""),
+            item.state.as_str(),
+            blocked,
+            reason,
+            body,
+            item.depends_on.join(", ")
+        ));
+    }
+    out
+}
+
+/// The `apg backlog board` view rendered over the in-memory item list `items`:
+/// the five state buckets (`later`, `next`, `now`, `doing`, `done`) each on
+/// their own header line, every header present even when its bucket is empty,
+/// and each bucket's items in queue order ([`ordered`]) as
+/// `  <id>\t[<kind>]\t<body>` rows. Purely in-memory: the caller loads `items`
+/// and prints the returned text.
+///
+/// `kind` is the item's type stem (empty brackets on a legacy item with no
+/// kind). A `done` item renders compactly by default: its completion reason
+/// ([`done_reason_label`]) in place of the body; `full` renders the body
+/// instead, escaped with [`escape`]. A `doing` row appends one trailing
+/// [`doing_substate_label`] cell. A `done` row keeps its trailing
+/// `blocked by <ids>` cell naming each unfinished dependency in the item's own
+/// `depends_on` order. An unstarted (`later`/`next`/`now`) row renders no
+/// `blocked` marker, even with unfinished dependencies.
+pub fn render_board(items: &[BacklogItem], full: bool) -> String {
+    let ordered_items = ordered(items);
+    let mut out = String::new();
+    for state in [
+        BacklogState::Later,
+        BacklogState::Next,
+        BacklogState::Now,
+        BacklogState::Doing,
+        BacklogState::Done,
+    ] {
+        out.push_str(state.as_str());
+        out.push('\n');
+        for item in ordered_items
+            .iter()
+            .copied()
+            .filter(|item| item.state == state)
+        {
+            let suffix = match item.state {
+                BacklogState::Doing => format!("\t{}", doing_substate_label(item, items)),
+                BacklogState::Done => {
+                    let unfinished = unfinished_depends_on(item, items);
+                    if unfinished.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\tblocked by {}", unfinished.join(", "))
+                    }
+                }
+                BacklogState::Later | BacklogState::Next | BacklogState::Now => String::new(),
+            };
+            let cell = if item.state == BacklogState::Done && !full {
+                done_reason_label(item.reason).to_string()
+            } else {
+                escape(&item.body)
+            };
+            out.push_str(&format!(
+                "  {}\t[{}]\t{}{}\n",
+                item.id,
+                item.kind.as_deref().unwrap_or(""),
+                cell,
+                suffix
+            ));
+        }
+    }
+    out
 }
 
 /// The spacing between neighbouring ranks when an item is appended past a
@@ -1047,9 +1368,10 @@ fn contention_error(path: &Path, waited: Duration, budget: Duration) -> anyhow::
 }
 
 /// The held external open gate: an exclusive advisory lock on `backlog.lock`,
-/// released when the owned file is dropped (or explicitly unlocked).
+/// released when the owned file is dropped (or explicitly unlocked). A lock
+/// holding no file is an in-memory store's no-op gate.
 pub struct BacklogLock {
-    file: std::fs::File,
+    file: Option<std::fs::File>,
 }
 
 impl BacklogLock {
@@ -1078,7 +1400,7 @@ impl BacklogLock {
         let started = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(BacklogLock { file }),
+                Ok(()) => return Ok(BacklogLock { file: Some(file) }),
                 Err(std::fs::TryLockError::WouldBlock) => {
                     let waited = started.elapsed();
                     if waited >= budget {
@@ -1098,7 +1420,9 @@ impl BacklogLock {
 
 impl Drop for BacklogLock {
     fn drop(&mut self) {
-        let _ = self.file.unlock();
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
+        }
     }
 }
 
@@ -1213,17 +1537,8 @@ impl BacklogIndex {
         }
     }
 
-    /// Opens (or creates) the backlog index at `path`, taking the external open
-    /// gate first so a competing opener is waited out. The gate creates the
-    /// index's parent directory; an existing store is opened in place and a
-    /// missing one is created empty.
-    pub fn open(path: &Path) -> Result<BacklogIndex> {
-        let gate = Arc::new(BacklogLock::acquire(path)?);
-        BacklogIndex::open_gated(path, gate)
-    }
-
     /// Opens (or creates) the store at `path` under an already-held `gate`.
-    fn open_gated(path: &Path, gate: Arc<BacklogLock>) -> Result<BacklogIndex> {
+    pub(crate) fn open_gated(path: &Path, gate: Arc<BacklogLock>) -> Result<BacklogIndex> {
         let db = if path.exists() {
             Database::open(path)
         } else {
@@ -1333,9 +1648,22 @@ impl BacklogIndex {
     /// is rebuilt from its file's [`BacklogItem`], every row whose key is no
     /// longer present (an item deleted since the last rebuild) is removed, so
     /// the index mirrors the files exactly. The open gate is held for the
-    /// index's whole lifetime, so the write lands under it.
+    /// index's whole lifetime, so the write lands under it. Loads the items
+    /// with [`load_dir`] and delegates to [`rebuild_items`](Self::rebuild_items).
     pub fn rebuild(&self, dir: &Path) -> Result<()> {
         let items = load_dir(dir)?;
+        self.rebuild_items(dir, &items)
+    }
+
+    /// Replaces every index row from `items` in one write transaction and
+    /// records the content key of the `*.md` item files in `dir` in the
+    /// metadata table. The key is still read from the files, so a non-canonical
+    /// hand edit keeps the index stale under [`open_fresh`];
+    /// the rows themselves come from the caller's already-loaded items. Every
+    /// row whose key is no longer present is removed, so the index mirrors the
+    /// files exactly. The open gate is held for the index's whole lifetime, so
+    /// the write lands under it.
+    pub fn rebuild_items(&self, dir: &Path, items: &[BacklogItem]) -> Result<()> {
         let key = newest_item_mtime(dir)?;
         let txn = self
             .db
@@ -1351,7 +1679,7 @@ impl BacklogIndex {
             for key in keys {
                 table.remove(key.as_str())?;
             }
-            for item in &items {
+            for item in items {
                 table.insert(item.id.as_str(), item.render().as_bytes())?;
             }
         }
@@ -1393,6 +1721,28 @@ pub fn open_fresh(path: &Path, dir: &Path) -> Result<BacklogIndex> {
     }
 }
 
+/// Opens (or creates) the backlog index at `path` under an already-held `gate`,
+/// discarding and recreating a damaged store rather than refusing, so a corrupt
+/// `apg/.trans/backlog.db` never blocks a queue edit. The discard and retry
+/// reuse `gate` (never re-acquiring it), so a competing opener is never raced.
+/// A transient store conflict is surfaced rather than treated as damage.
+pub(crate) fn open_healing_gated(path: &Path, gate: Arc<BacklogLock>) -> Result<BacklogIndex> {
+    match BacklogIndex::open_gated(path, Arc::clone(&gate)) {
+        Ok(index) => Ok(index),
+        Err(err)
+            if err
+                .downcast_ref::<DatabaseError>()
+                .is_some_and(open_is_transient) =>
+        {
+            Err(err)
+        }
+        Err(_) => {
+            discard_index(path)?;
+            BacklogIndex::open_gated(path, gate)
+        }
+    }
+}
+
 /// Opens (or creates) the index under the already-held `gate` and refreshes it
 /// from the item files: rebuild only when the recorded content key is absent or
 /// differs from the files' current key. A fresh index has no key, so the first
@@ -1406,7 +1756,11 @@ fn open_and_refresh(path: &Path, dir: &Path, gate: Arc<BacklogLock>) -> Result<B
     Ok(index)
 }
 
+pub mod command;
+pub mod store;
 pub mod types;
+
+pub use store::BacklogStore;
 
 #[cfg(test)]
 mod tests;

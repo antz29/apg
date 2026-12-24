@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "backlog-command-seam-is-injectable",
+  "body": "The backlog command layer runs over an injectable `BacklogStore` seam with real and in-memory implementations for reads, writes, deletes, listing, index staging and the queue lock, leaving the end-to-end tier its real-I/O arms.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

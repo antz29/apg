@@ -491,6 +491,11 @@
       "kind": "contains",
       "target": "solution.component.artifact-write-decisions",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-command-core",
+      "properties": {}
     }
   ],
   "in": [

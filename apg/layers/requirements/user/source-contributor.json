@@ -144,6 +144,21 @@
       "kind": "requires",
       "target": "requirements.requirement.project-cmd-e2e-in-process-opens-hold-the-rebuild-guard",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-retier-coverage-collapses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-e2e-binary-holds-bound",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-decision-tests-need-no-branch-database",
+      "properties": {}
     }
   ],
   "in": []

@@ -1,0 +1,42 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-verb-decisions-are-pure",
+  "body": "Backlog verb dispatch, dependency refusals, lint findings, done-terminal refusals and the mode-switch layout plan run as pure unit and int decision tables over the `BacklogStore` seam, with the end-to-end tier keeping only real-I/O arms.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-command-core",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-queue",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-durability",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-doing-slot",
+      "properties": {}
+    }
+  ]
+}

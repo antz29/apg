@@ -44,6 +44,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-mode-switch-strands-archives-once",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-verb-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-merge-driver-helpers-are-testable",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-decision-tests-need-no-branch-database",
+      "properties": {}
     }
   ],
   "in": [

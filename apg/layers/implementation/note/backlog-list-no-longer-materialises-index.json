@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-list-no-longer-materialises-index",
+  "body": "backlog list no longer creates or refreshes apg/.trans/backlog.db; the derived index is materialised only by the mutating verbs, sync and rebuild. Upgrade if a read must guarantee the derived index exists.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog_cmd.backlog_list",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

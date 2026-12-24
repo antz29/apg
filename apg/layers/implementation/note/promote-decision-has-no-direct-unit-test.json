@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "promote-decision-has-no-direct-unit-test",
+  "body": "`rust.apg.backlog.command.promote_decision` refuses a `doing → done` crossing when the item records no `reason` and accepts it when a recorded reason is present (matching `domain.constraint.backlog-done-records-its-reason`), and the int table `rust.apg.backlog.tests.int.promote_decision_transition_and_refusal_table` pins its transition and refusal decisions; upgrade if the promote rule gains a new state or the reason contract changes (that table must change with it).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.command.promote_decision",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

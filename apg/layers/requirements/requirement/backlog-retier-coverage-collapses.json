@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-retier-coverage-collapses",
+  "body": "Duplicate backlog verb, lint, rendering, prune, archive and project-lifecycle coverage collapses to one test per decision at its tier, and the project-lifecycle coverage lives in one end-to-end binary only.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.source-contributor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.source-layout",
+      "properties": {}
+    }
+  ]
+}

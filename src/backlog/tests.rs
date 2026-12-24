@@ -38,6 +38,53 @@ fn defined_kinds() -> HashSet<String> {
     ["feature".to_string()].into_iter().collect()
 }
 
+/// Builds a `Vec<String>` from string literals for the pure decision-table
+/// arguments (item ids, tracked paths, CLI args).
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_string()).collect()
+}
+
+/// One `mode_switch_plan` local-mode decision-table row: `(gitignore,
+/// config_has_durable, backlog_dir_exists, tracked_before, expected_gitignore,
+/// expected_changed)`.
+type ModeSwitchLocalCase<'a> = (&'a str, bool, bool, &'a [&'a str], Option<&'a str>, bool);
+
+/// One `dependency_cycle` decision-table row: `(id, depends_on, all, expected)`.
+type DependencyCycleCase<'a> = (&'a str, Vec<String>, Vec<BacklogItem>, Option<Vec<String>>);
+
+/// One `doing_substate_label` decision-table row: `(substate, blocked_reason,
+/// depends_on, expected_label)`.
+type DoingSubstateCase<'a> = (
+    Option<DoingStatus>,
+    Option<BlockedReason>,
+    &'a [&'a str],
+    &'a str,
+);
+
+/// Builds a `BacklogItem` like [`item`] but carrying the given `depends_on`
+/// ids in file order.
+fn depending(id: &str, state: BacklogState, rank: i64, depends_on: &[&str]) -> BacklogItem {
+    BacklogItem {
+        depends_on: strings(depends_on),
+        ..item(id, state, rank)
+    }
+}
+
+/// Builds a `doing` `BacklogItem` with the given sub-state and blocked record,
+/// otherwise the shared `item` fixture (kind `feature`).
+fn doing_with(
+    id: &str,
+    rank: i64,
+    substate: Option<DoingStatus>,
+    blocked_reason: Option<BlockedReason>,
+) -> BacklogItem {
+    BacklogItem {
+        substate,
+        blocked_reason,
+        ..item(id, BacklogState::Doing, rank)
+    }
+}
+
 /// Single-unit behaviour: the item parser alone, the renderer alone, and the
 /// state/reason wire words. Pure in-memory.
 mod unit {
@@ -119,84 +166,6 @@ mod unit {
     }
 
     #[test]
-    fn ignores_a_legacy_bucket_line() {
-        // A pre-existing item file may still carry a `bucket:` line; it is
-        // tolerated and ignored — an item carries no bucket.
-        for value in ["next", "someday"] {
-            let content = format!("---\nstate: doing\nrank: 3\nbucket: {value}\n---\nbody\n");
-            let item = BacklogItem::parse(Path::new("claimed.md"), &content).unwrap();
-            assert_eq!(item.state, BacklogState::Doing);
-            assert_eq!(item.rank, 3);
-            assert_eq!(item.body, "body");
-        }
-    }
-
-    #[test]
-    fn render_emits_no_bucket_line() {
-        let item = BacklogItem {
-            id: "claimed".into(),
-            state: BacklogState::Doing,
-            rank: 4,
-            body: "Claimed".into(),
-            reason: None,
-            depends_on: Vec::new(),
-            ..Default::default()
-        };
-        let rendered = item.render();
-        assert_eq!(rendered, "---\nstate: doing\nrank: 4\n---\nClaimed\n");
-        assert!(!rendered.contains("bucket:"));
-    }
-
-    #[test]
-    fn derives_the_id_from_the_file_name_not_the_body() {
-        // The body carries text that looks like an id; only the file name wins.
-        let content = "---\nstate: now\nrank: 3\n---\nid: some-other-id\n";
-        let item = BacklogItem::parse(Path::new("real-id.md"), content).unwrap();
-        assert_eq!(item.id, "real-id");
-    }
-
-    #[test]
-    fn derives_the_id_from_the_last_path_segment() {
-        let content = "---\nstate: later\nrank: 0\n---\nbody\n";
-        let item = BacklogItem::parse(Path::new("apg/backlog/nested-id.md"), content).unwrap();
-        assert_eq!(item.id, "nested-id");
-    }
-
-    #[test]
-    fn render_emits_the_canonical_markdown() {
-        // `id` is carried by the file name, so it never appears in the body.
-        let item = BacklogItem {
-            id: "ignored-for-render".into(),
-            state: BacklogState::Now,
-            rank: 5,
-            body: "Ship it".into(),
-            reason: None,
-            depends_on: Vec::new(),
-            kind: None,
-            ..Default::default()
-        };
-        assert_eq!(item.render(), "---\nstate: now\nrank: 5\n---\nShip it\n");
-    }
-
-    #[test]
-    fn render_includes_reason_when_set() {
-        let item = BacklogItem {
-            id: "ignored-for-render".into(),
-            state: BacklogState::Done,
-            rank: 9,
-            body: "Finished".into(),
-            reason: Some(BacklogReason::Dropped),
-            depends_on: Vec::new(),
-            kind: None,
-            ..Default::default()
-        };
-        assert_eq!(
-            item.render(),
-            "---\nstate: done\nrank: 9\nreason: dropped\n---\nFinished\n"
-        );
-    }
-
-    #[test]
     fn rejects_missing_state() {
         let content = "---\nrank: 1\n---\nbody\n";
         assert!(BacklogItem::parse(Path::new("item.md"), content).is_err());
@@ -246,31 +215,6 @@ mod unit {
     }
 
     #[test]
-    fn sparse_rank_between_appends_and_prepends_at_bucket_ends() {
-        // Only `prev`: above the largest rank by one step.
-        let above = sparse_rank_between(Some(100), None);
-        assert_eq!(above, 100 + 1024);
-        assert!(above > 100);
-        // Only `next`: below the smallest rank by one step.
-        let below = sparse_rank_between(None, Some(100));
-        assert_eq!(below, 100 - 1024);
-        assert!(below < 100);
-    }
-
-    #[test]
-    fn sparse_rank_between_seeds_an_empty_bucket() {
-        assert_eq!(sparse_rank_between(None, None), 1024);
-    }
-
-    #[test]
-    fn sparse_rank_between_returns_prev_when_no_gap_remains() {
-        // Equal and adjacent neighbours leave no integer between them, so the
-        // documented exhaustion behaviour returns `prev` unchanged.
-        assert_eq!(sparse_rank_between(Some(7), Some(7)), 7);
-        assert_eq!(sparse_rank_between(Some(5), Some(6)), 5);
-    }
-
-    #[test]
     fn promote_advances_one_state_and_is_idempotent_at_done() {
         let mut promoted = item("promote-me", BacklogState::Later, 5);
         for expected in [
@@ -288,48 +232,6 @@ mod unit {
         }
         // Already done: idempotent, no further advance.
         assert_eq!(promote(&promoted).state, BacklogState::Done);
-    }
-
-    #[test]
-    fn complete_lands_any_state_in_done() {
-        for state in [
-            BacklogState::Later,
-            BacklogState::Next,
-            BacklogState::Now,
-            BacklogState::Doing,
-            BacklogState::Done,
-        ] {
-            let original = item("complete-me", state, 7);
-            let done = complete(&original, Some(BacklogReason::Merged));
-            assert_eq!(done.state, BacklogState::Done, "from {state:?}");
-            assert_eq!(done.reason, Some(BacklogReason::Merged));
-            // The item keeps its rank, id and body; only state and reason change.
-            assert_eq!(done.rank, 7);
-            assert_eq!(done.id, "complete-me");
-            assert_eq!(done.body, "body of complete-me");
-        }
-    }
-
-    #[test]
-    fn complete_records_and_replaces_the_reason() {
-        // No reason supplied: the completion stays unrecorded.
-        let bare = complete(&item("bare", BacklogState::Now, 1), None);
-        assert_eq!(bare.state, BacklogState::Done);
-        assert_eq!(bare.reason, None);
-        // A supplied reason is recorded, replacing any previously recorded one.
-        let already_done = BacklogItem {
-            id: "already".into(),
-            state: BacklogState::Done,
-            rank: 3,
-            body: "done".into(),
-            reason: Some(BacklogReason::Merged),
-            depends_on: Vec::new(),
-            kind: None,
-            ..Default::default()
-        };
-        let dropped = complete(&already_done, Some(BacklogReason::Dropped));
-        assert_eq!(dropped.state, BacklogState::Done);
-        assert_eq!(dropped.reason, Some(BacklogReason::Dropped));
     }
 
     #[test]
@@ -359,32 +261,6 @@ mod unit {
     }
 
     #[test]
-    fn flags_duplicate_rank_within_a_state_but_not_across_states() {
-        // Two `next` items share rank 10, so both are flagged; a `later` item
-        // carrying the same rank is a different bucket and is never a finding.
-        let items = vec![
-            item("a", BacklogState::Next, 10),
-            item("b", BacklogState::Next, 10),
-            item("c", BacklogState::Later, 10),
-        ];
-        assert_eq!(
-            lint(&items, &HashSet::new(), &defined_kinds()),
-            vec![
-                LintFinding::DuplicateRank {
-                    item_id: "a".into(),
-                    state: BacklogState::Next,
-                    rank: 10,
-                },
-                LintFinding::DuplicateRank {
-                    item_id: "b".into(),
-                    state: BacklogState::Next,
-                    rank: 10,
-                },
-            ]
-        );
-    }
-
-    #[test]
     fn flags_doing_without_a_live_project() {
         // A `doing` item whose id is not a live project is flagged; the one
         // whose id names a live project is not.
@@ -401,60 +277,6 @@ mod unit {
                 item_id: "gone".into(),
             }]
         );
-    }
-
-    #[test]
-    fn flags_done_without_a_recorded_reason() {
-        // Only the `done` item with no reason is flagged; one recording a
-        // reason is consistent.
-        let mut unreasoned = item("unreasoned", BacklogState::Done, 1);
-        unreasoned.reason = None;
-        let mut reasoned = item("reasoned", BacklogState::Done, 2);
-        reasoned.reason = Some(BacklogReason::Merged);
-
-        assert_eq!(
-            lint(&[unreasoned, reasoned], &HashSet::new(), &defined_kinds()),
-            vec![LintFinding::DoneWithoutReason {
-                item_id: "unreasoned".into(),
-            }]
-        );
-    }
-
-    #[test]
-    fn flags_a_reason_on_a_non_done_item() {
-        // Only the non-done item recording a reason is flagged; a done item
-        // recording the same reason is consistent.
-        let mut reopened = item("reopened", BacklogState::Next, 1);
-        reopened.reason = Some(BacklogReason::Merged);
-        let mut finished = item("finished", BacklogState::Done, 2);
-        finished.reason = Some(BacklogReason::Merged);
-
-        assert_eq!(
-            lint(&[reopened, finished], &HashSet::new(), &defined_kinds()),
-            vec![LintFinding::NotDoneWithReason {
-                item_id: "reopened".into(),
-            }]
-        );
-    }
-
-    #[test]
-    fn a_consistent_queue_produces_no_findings() {
-        // Equal ranks live in different states, the doing item's id names a
-        // live project, and the done item records its reason: nothing to report.
-        let doing = item("backlog-board", BacklogState::Doing, 10);
-        let mut done = item("finished", BacklogState::Done, 20);
-        done.reason = Some(BacklogReason::Merged);
-        let items = vec![
-            item("later-1", BacklogState::Later, 10),
-            item("later-2", BacklogState::Later, 20),
-            item("next-1", BacklogState::Next, 10),
-            item("now-1", BacklogState::Now, 10),
-            doing,
-            done,
-        ];
-
-        let live_projects: HashSet<String> = ["backlog-board".to_string()].into_iter().collect();
-        assert!(lint(&items, &live_projects, &defined_kinds()).is_empty());
     }
 
     #[test]
@@ -490,53 +312,6 @@ mod unit {
                 },
                 LintFinding::DoneWithoutReason {
                     item_id: "z-done".into(),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn flags_an_absent_or_undefined_kind() {
-        // A legacy item with no `kind:` line and an item naming a stem outside
-        // the defined set are each reported; an item carrying a defined kind is
-        // not. All three are `later` with distinct ranks, so the kind check is
-        // the only finding.
-        let defined = item("defined", BacklogState::Later, 1);
-        let absent = BacklogItem {
-            id: "absent".into(),
-            state: BacklogState::Later,
-            rank: 2,
-            body: "body of absent".into(),
-            reason: None,
-            depends_on: Vec::new(),
-            kind: None,
-            ..Default::default()
-        };
-        let undefined = BacklogItem {
-            id: "undefined".into(),
-            state: BacklogState::Later,
-            rank: 3,
-            body: "body of undefined".into(),
-            reason: None,
-            depends_on: Vec::new(),
-            kind: Some("unlisted".into()),
-            ..Default::default()
-        };
-
-        assert_eq!(
-            lint(
-                &[defined, absent, undefined],
-                &HashSet::new(),
-                &defined_kinds()
-            ),
-            vec![
-                LintFinding::UnknownKind {
-                    item_id: "absent".into(),
-                    kind: None,
-                },
-                LintFinding::UnknownKind {
-                    item_id: "undefined".into(),
-                    kind: Some("unlisted".into()),
                 },
             ]
         );
@@ -700,86 +475,6 @@ mod unit {
     }
 
     #[test]
-    fn flags_a_depends_on_self_edge_cycle_and_dangling_id() {
-        // One item set carrying every `depends-on` finding kind beside a clean
-        // item that contributes nothing. Distinct states and ranks keep the
-        // older checks quiet, so these findings are the dependency ones alone.
-        let mut self_edge = item("a-self", BacklogState::Now, 1);
-        self_edge.depends_on = vec!["a-self".into()];
-
-        let mut a_cycle = item("a-cycle", BacklogState::Now, 2);
-        a_cycle.depends_on = vec!["b-cycle".into()];
-        let mut b_cycle = item("b-cycle", BacklogState::Now, 3);
-        b_cycle.depends_on = vec!["a-cycle".into()];
-
-        let mut one_dangling = item("a-dangling", BacklogState::Now, 4);
-        one_dangling.depends_on = vec!["ghost-one".into()];
-        let mut two_dangling = item("b-dangling", BacklogState::Now, 5);
-        two_dangling.depends_on = vec!["ghost-two".into(), "ghost-three".into()];
-
-        let clean = item("clean", BacklogState::Now, 6);
-
-        let items = vec![
-            self_edge,
-            a_cycle,
-            b_cycle,
-            one_dangling,
-            two_dangling,
-            clean,
-        ];
-
-        let findings = lint(&items, &HashSet::new(), &defined_kinds());
-
-        // A self-edge is the precise finding only: the one-element cycle
-        // `dependency_cycle` also sees never rides along beside it.
-        assert_eq!(
-            findings
-                .iter()
-                .filter(|finding| finding.item_id() == "a-self")
-                .collect::<Vec<_>>(),
-            [&LintFinding::DependsOnSelfEdge {
-                item_id: "a-self".into(),
-            }]
-        );
-
-        // The two-item ring reports the walked path on both items, its own id
-        // first and last, and the whole list comes back ordered by kind then
-        // item id: self-edge (3), then the cycle (4), then the dangling ids
-        // (5) — the two for `b-dangling` kept in its own `depends-on` order.
-        assert_eq!(
-            findings,
-            vec![
-                LintFinding::DependsOnSelfEdge {
-                    item_id: "a-self".into(),
-                },
-                LintFinding::DependsOnCycle {
-                    item_id: "a-cycle".into(),
-                    path: vec!["a-cycle".into(), "b-cycle".into(), "a-cycle".into()],
-                },
-                LintFinding::DependsOnCycle {
-                    item_id: "b-cycle".into(),
-                    path: vec!["b-cycle".into(), "a-cycle".into(), "b-cycle".into()],
-                },
-                LintFinding::DependsOnDangling {
-                    item_id: "a-dangling".into(),
-                    missing: "ghost-one".into(),
-                },
-                LintFinding::DependsOnDangling {
-                    item_id: "b-dangling".into(),
-                    missing: "ghost-two".into(),
-                },
-                LintFinding::DependsOnDangling {
-                    item_id: "b-dangling".into(),
-                    missing: "ghost-three".into(),
-                },
-            ]
-        );
-
-        // The clean item contributes nothing.
-        assert!(findings.iter().all(|finding| finding.item_id() != "clean"));
-    }
-
-    #[test]
     fn done_satisfies_dependency_whatever_its_reason() {
         // One target per shape: `merged`/`dropped` are done and satisfied,
         // `open` is not done, `ghost` names no item.
@@ -913,186 +608,1899 @@ mod unit {
     }
 
     #[test]
-    fn flags_multiple_active_and_unrecorded_blocked_doing() {
-        // Two explicit `doing.active` items: each gets a `MultipleActiveDoing`
-        // finding, and neither is legacy because both record a sub-state.
-        let active_a = BacklogItem::parse(
-            Path::new("active-a.md"),
-            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: active\n---\nbody of active-a\n",
-        )
-        .unwrap();
-        let active_b = BacklogItem::parse(
-            Path::new("active-b.md"),
-            "---\nstate: doing\nrank: 2\nkind: feature\nsubstate: active\n---\nbody of active-b\n",
-        )
-        .unwrap();
-        let live_projects: HashSet<String> = ["active-a".to_string(), "active-b".to_string()]
-            .into_iter()
-            .collect();
+    fn escape_decision_table() {
+        for (raw, expected) in [
+            ("plain", "plain"),
+            ("", ""),
+            ("a\\b", "a\\\\b"),
+            ("a\nb", "a\\nb"),
+            ("a\tb", "a\\tb"),
+            ("a\\\n\tb", "a\\\\\\n\\tb"),
+        ] {
+            assert_eq!(escape(raw).as_str(), expected, "raw {raw:?}");
+        }
+    }
+
+    #[test]
+    fn done_reason_label_decision_table() {
+        for (reason, expected) in [
+            (None, ""),
+            (Some(BacklogReason::Merged), "merged"),
+            (Some(BacklogReason::Dropped), "dropped"),
+        ] {
+            assert_eq!(done_reason_label(reason), expected, "reason {reason:?}");
+        }
+    }
+
+    #[test]
+    fn mode_switch_plan_local_decision_table() {
+        let cases: [ModeSwitchLocalCase; 9] = [
+            ("", false, true, &[], Some("apg/backlog/\n"), true),
+            (
+                "target\n",
+                false,
+                false,
+                &[],
+                Some("target\napg/backlog/\n"),
+                true,
+            ),
+            (
+                "target",
+                true,
+                false,
+                &[],
+                Some("target\napg/backlog/\n"),
+                true,
+            ),
+            ("target\napg/backlog/\n", true, false, &[], None, false),
+            ("  apg/backlog  \n", true, true, &[], None, false),
+            ("apg/backlog", true, true, &[], None, false),
+            (
+                "apg/backlog/archive/\n",
+                true,
+                false,
+                &[],
+                Some("apg/backlog/archive/\napg/backlog/\n"),
+                true,
+            ),
+            (
+                "apg/backlog/\n",
+                true,
+                false,
+                &["apg/backlog/a.md"],
+                None,
+                true,
+            ),
+            ("apg/backlog/\n", false, true, &[], None, true),
+        ];
+        for (
+            gitignore,
+            config_has_durable,
+            backlog_dir_exists,
+            tracked,
+            expected_gitignore,
+            expected_changed,
+        ) in cases
+        {
+            let tracked = strings(tracked);
+            let plan = mode_switch_plan(
+                false,
+                config_has_durable,
+                gitignore,
+                "apg/backlog",
+                backlog_dir_exists,
+                &tracked,
+                |_: &str| false,
+            );
+            assert!(!plan.0, "durable for {gitignore:?}");
+            assert_eq!(
+                plan.1, !config_has_durable,
+                "config_changed for {gitignore:?}"
+            );
+            assert_eq!(
+                plan.2.as_deref(),
+                expected_gitignore,
+                "gitignore for {gitignore:?}"
+            );
+            assert!(!plan.3, "stage_backlog for {gitignore:?}");
+            assert!(plan.4, "untrack_backlog for {gitignore:?}");
+            assert!(plan.5.is_empty(), "stranded for {gitignore:?}");
+            assert_eq!(plan.6, expected_changed, "changed for {gitignore:?}");
+        }
+    }
+
+    #[test]
+    fn mode_switch_plan_durable_decision_table() {
+        let cases: [(&str, bool, bool, Option<&str>, bool); 8] = [
+            ("target\napg/backlog/\n", true, true, Some("target\n"), true),
+            ("apg/backlog/\nother\n", true, true, Some("other\n"), true),
+            ("apg/backlog/\n", true, true, Some(""), true),
+            (
+                "  apg/backlog  \ntarget\n",
+                true,
+                false,
+                Some("target\n"),
+                true,
+            ),
+            ("target\n", true, true, None, false),
+            ("", true, true, None, false),
+            ("target\n", false, true, None, true),
+            (
+                "target\napg/backlog\ntarget2\napg/backlog/\n",
+                true,
+                true,
+                Some("target\ntarget2\n"),
+                true,
+            ),
+        ];
+        let tracked = strings(&["apg/backlog/archive/x.md"]);
+        for (
+            gitignore,
+            config_has_durable,
+            backlog_dir_exists,
+            expected_gitignore,
+            expected_changed,
+        ) in cases
+        {
+            let plan = mode_switch_plan(
+                true,
+                config_has_durable,
+                gitignore,
+                "apg/backlog",
+                backlog_dir_exists,
+                &tracked,
+                |_: &str| true,
+            );
+            assert!(plan.0, "durable for {gitignore:?}");
+            assert_eq!(
+                plan.1, !config_has_durable,
+                "config_changed for {gitignore:?}"
+            );
+            assert_eq!(
+                plan.2.as_deref(),
+                expected_gitignore,
+                "gitignore for {gitignore:?}"
+            );
+            assert_eq!(
+                plan.3, backlog_dir_exists,
+                "stage_backlog for {gitignore:?}"
+            );
+            assert!(!plan.4, "untrack_backlog for {gitignore:?}");
+            assert!(plan.5.is_empty(), "stranded for {gitignore:?}");
+            assert_eq!(plan.6, expected_changed, "changed for {gitignore:?}");
+        }
+    }
+
+    #[test]
+    fn mode_switch_plan_local_stranded_archive_is_sorted_deduped_and_filtered() {
+        let tracked = strings(&[
+            "apg/backlog/a.md",
+            "apg/backlog/archive/z.md",
+            "apg/backlog/archive/a.md",
+            "apg/backlog/archive/a.md",
+            "apg/backlog/archive/gone.md",
+            "apg/backlog/archivex/keep.md",
+        ]);
+        let plan = mode_switch_plan(
+            false,
+            true,
+            "apg/backlog/\n",
+            "apg/backlog",
+            true,
+            &tracked,
+            |path: &str| path != "apg/backlog/archive/gone.md",
+        );
         assert_eq!(
-            lint(&[active_a, active_b], &live_projects, &defined_kinds()),
-            vec![
-                LintFinding::MultipleActiveDoing {
-                    item_id: "active-a".into(),
-                },
-                LintFinding::MultipleActiveDoing {
-                    item_id: "active-b".into(),
-                },
-            ]
+            plan.5,
+            strings(&["apg/backlog/archive/a.md", "apg/backlog/archive/z.md"])
         );
 
-        // The same pair with no `substate:` line reads as active and is also
-        // legacy: each gets a `LegacyDoingWithoutSubstate` beside its
-        // `MultipleActiveDoing` finding.
-        let legacy_a = BacklogItem::parse(
-            Path::new("legacy-a.md"),
-            "---\nstate: doing\nrank: 1\nkind: feature\n---\nbody of legacy-a\n",
-        )
-        .unwrap();
-        let legacy_b = BacklogItem::parse(
-            Path::new("legacy-b.md"),
-            "---\nstate: doing\nrank: 2\nkind: feature\n---\nbody of legacy-b\n",
-        )
-        .unwrap();
-        let live_projects: HashSet<String> = ["legacy-a".to_string(), "legacy-b".to_string()]
-            .into_iter()
-            .collect();
+        let tracked = strings(&["custom/queue/archive/b.md", "apg/backlog/archive/a.md"]);
+        let plan = mode_switch_plan(
+            false,
+            true,
+            "custom/queue/\nignore-apg-backlog\n",
+            "custom/queue",
+            false,
+            &tracked,
+            |_: &str| true,
+        );
+        assert_eq!(plan.5, strings(&["custom/queue/archive/b.md"]));
         assert_eq!(
-            lint(&[legacy_a, legacy_b], &live_projects, &defined_kinds()),
-            vec![
-                LintFinding::MultipleActiveDoing {
-                    item_id: "legacy-a".into(),
-                },
-                LintFinding::MultipleActiveDoing {
-                    item_id: "legacy-b".into(),
-                },
-                LintFinding::LegacyDoingWithoutSubstate {
-                    item_id: "legacy-a".into(),
-                },
-                LintFinding::LegacyDoingWithoutSubstate {
-                    item_id: "legacy-b".into(),
-                },
-            ]
+            plan.2,
+            Some("custom/queue/\nignore-apg-backlog\napg/backlog/\n".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_derives_the_id_from_each_file_name_shape_table() {
+        let content = "---\nstate: now\nrank: 1\n---\nbody\n";
+        for (path, expected_id) in [
+            ("item.md", "item"),
+            ("apg/backlog/item.md", "item"),
+            ("apg/backlog/nested-id.md", "nested-id"),
+            ("dir/a/b/multi.dot.id.md", "multi.dot.id"),
+            ("item", "item"),
+        ] {
+            let parsed = BacklogItem::parse(Path::new(path), content).unwrap();
+            assert_eq!(parsed.id, expected_id, "path `{path}`");
+        }
+
+        // A body that looks like an id never wins over the file name.
+        let content = "---\nstate: now\nrank: 3\n---\nid: some-other-id\n";
+        let parsed = BacklogItem::parse(Path::new("real-id.md"), content).unwrap();
+        assert_eq!(parsed.id, "real-id");
+    }
+
+    #[test]
+    fn parse_ignores_a_legacy_bucket_line_across_every_state_table() {
+        for (state_word, expected) in [
+            ("later", BacklogState::Later),
+            ("next", BacklogState::Next),
+            ("now", BacklogState::Now),
+            ("doing", BacklogState::Doing),
+            ("done", BacklogState::Done),
+        ] {
+            for bucket in ["later", "next", "now", "doing", "done", "someday", ""] {
+                let content = format!(
+                    "---\nstate: {state_word}\nrank: 12\nbucket: {bucket}\n---\nbody {state_word}\n"
+                );
+                let parsed = BacklogItem::parse(Path::new("legacy.md"), &content).unwrap();
+                assert_eq!(
+                    parsed.state, expected,
+                    "state `{state_word}` bucket `{bucket}`"
+                );
+                assert_eq!(parsed.rank, 12);
+                assert_eq!(parsed.body, format!("body {state_word}"));
+                assert_eq!(parsed.reason, None);
+                assert_eq!(parsed.kind, None);
+            }
+        }
+    }
+
+    #[test]
+    fn render_emits_optional_fields_in_canonical_order_table() {
+        let mut full = BacklogItem {
+            id: "full".into(),
+            state: BacklogState::Doing,
+            rank: 7,
+            body: "Body".into(),
+            reason: Some(BacklogReason::Dropped),
+            depends_on: vec!["dep-2".into(), "dep-1".into()],
+            kind: Some("feature".into()),
+            substate: Some(DoingStatus::Blocked),
+            blocked_reason: Some(BlockedReason::Explicit("waiting".into())),
+        };
+        assert_eq!(
+            full.render(),
+            "---\nstate: doing\nrank: 7\nkind: feature\nsubstate: blocked\nblocked: reason waiting\nreason: dropped\ndepends-on: dep-2, dep-1\n---\nBody\n"
         );
 
-        // A single `doing.active` item yields no finding.
-        let solo = BacklogItem::parse(
-            Path::new("solo.md"),
-            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: active\n---\nbody of solo\n",
-        )
-        .unwrap();
-        let live_projects: HashSet<String> = ["solo".to_string()].into_iter().collect();
-        assert!(lint(&[solo], &live_projects, &defined_kinds()).is_empty());
+        full.blocked_reason = Some(BlockedReason::Dependency);
+        assert!(full.render().contains("blocked: dependency\n"));
 
-        // A `doing.blocked` item with neither a recorded reason nor a
-        // dependency-blocked marker is flagged.
-        let unrecorded = BacklogItem::parse(
-            Path::new("unrecorded.md"),
-            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: blocked\n---\nbody of unrecorded\n",
-        )
-        .unwrap();
-        let live_projects: HashSet<String> = ["unrecorded".to_string()].into_iter().collect();
+        // Minimal canonical render: `id` is carried by the file name, so it
+        // never appears in the body.
         assert_eq!(
-            lint(&[unrecorded], &live_projects, &defined_kinds()),
-            vec![LintFinding::BlockedWithoutReason {
-                item_id: "unrecorded".into(),
+            BacklogItem {
+                id: "ignored-for-render".into(),
+                state: BacklogState::Now,
+                rank: 5,
+                body: "Ship it".into(),
+                reason: None,
+                depends_on: Vec::new(),
+                kind: None,
+                ..Default::default()
+            }
+            .render(),
+            "---\nstate: now\nrank: 5\n---\nShip it\n"
+        );
+
+        // A reason alone renders in canonical order after the required fields.
+        assert_eq!(
+            BacklogItem {
+                id: "ignored-for-render".into(),
+                state: BacklogState::Done,
+                rank: 9,
+                body: "Finished".into(),
+                reason: Some(BacklogReason::Dropped),
+                depends_on: Vec::new(),
+                kind: None,
+                ..Default::default()
+            }
+            .render(),
+            "---\nstate: done\nrank: 9\nreason: dropped\n---\nFinished\n"
+        );
+    }
+
+    #[test]
+    fn render_never_emits_a_legacy_bucket_line_table() {
+        for state in [
+            BacklogState::Later,
+            BacklogState::Next,
+            BacklogState::Now,
+            BacklogState::Doing,
+            BacklogState::Done,
+        ] {
+            for kind in [None, Some("feature")] {
+                let case = BacklogItem {
+                    id: "bucketless".into(),
+                    state,
+                    rank: 3,
+                    body: "body".into(),
+                    reason: Some(BacklogReason::Merged),
+                    depends_on: vec!["dep".into()],
+                    kind: kind.map(str::to_string),
+                    ..Default::default()
+                };
+                let rendered = case.render();
+                assert!(
+                    !rendered.contains("bucket:"),
+                    "state {state:?} kind {kind:?}: {rendered}"
+                );
+                assert!(
+                    rendered.contains(&format!("state: {}\n", state.as_str())),
+                    "state {state:?} kind {kind:?}: {rendered}"
+                );
+            }
+        }
+
+        let claimed = BacklogItem {
+            id: "claimed".into(),
+            state: BacklogState::Doing,
+            rank: 4,
+            body: "Claimed".into(),
+            reason: None,
+            depends_on: Vec::new(),
+            ..Default::default()
+        };
+        let rendered = claimed.render();
+        assert_eq!(rendered, "---\nstate: doing\nrank: 4\n---\nClaimed\n");
+        assert!(!rendered.contains("bucket:"));
+    }
+
+    #[test]
+    fn ordered_decision_table() {
+        let ranks = |rows: &[(&str, i64)]| -> Vec<BacklogItem> {
+            rows.iter()
+                .map(|(id, rank)| item(id, BacklogState::Now, *rank))
+                .collect()
+        };
+        let cases: [(Vec<BacklogItem>, Vec<&str>); 6] = [
+            (Vec::new(), Vec::new()),
+            (vec![item("only", BacklogState::Now, 5)], vec!["only"]),
+            // State ordinal decides before rank: a lower state outranks any rank.
+            (
+                vec![
+                    item("done-low", BacklogState::Done, -100),
+                    item("doing-low", BacklogState::Doing, -50),
+                    item("now-low", BacklogState::Now, -1),
+                    item("next-low", BacklogState::Next, 0),
+                    item("later-high", BacklogState::Later, i64::MAX),
+                ],
+                vec!["later-high", "next-low", "now-low", "doing-low", "done-low"],
+            ),
+            // Rank then id ascend within a state.
+            (
+                ranks(&[("five", 5), ("neg", -1), ("zero", 0)]),
+                vec!["neg", "zero", "five"],
+            ),
+            (
+                ranks(&[("tie-b", 2), ("tie-a", 2), ("first", 1)]),
+                vec!["first", "tie-a", "tie-b"],
+            ),
+            // Deliberately shuffled across all five states, with equal-rank
+            // items in `now` to exercise the id tiebreak.
+            (
+                vec![
+                    item("done-8", BacklogState::Done, 8),
+                    item("later-5", BacklogState::Later, 5),
+                    item("next-3", BacklogState::Next, 3),
+                    item("now-10", BacklogState::Now, 10),
+                    item("doing-0", BacklogState::Doing, 0),
+                    item("later-1", BacklogState::Later, 1),
+                    item("now-2", BacklogState::Now, 2),
+                    item("tie-b", BacklogState::Now, 5),
+                    item("tie-a", BacklogState::Now, 5),
+                ],
+                vec![
+                    "later-1", "later-5", "next-3", "now-2", "tie-a", "tie-b", "now-10", "doing-0",
+                    "done-8",
+                ],
+            ),
+        ];
+        for (items, expected) in cases {
+            let ids: Vec<&str> = ordered(&items)
+                .into_iter()
+                .map(|item| item.id.as_str())
+                .collect();
+            assert_eq!(ids, expected, "items {items:?}");
+        }
+    }
+
+    #[test]
+    fn sparse_rank_between_midpoint_table() {
+        // An empty bucket seeds the first rank.
+        assert_eq!(sparse_rank_between(None, None), 1024);
+        for (prev, next, expected) in [
+            (10, 16, 13),
+            (10, 15, 12),
+            (10, 14, 12),
+            (10, 12, 11),
+            (-20, -10, -15),
+            (-15, -10, -12),
+            (-2, 0, -1),
+            (0, 2, 1),
+        ] {
+            assert_eq!(
+                sparse_rank_between(Some(prev), Some(next)),
+                expected,
+                "prev {prev} next {next}"
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_rank_between_bucket_end_step_table() {
+        for (prev, next, expected) in [
+            (Some(0), None, 1024),
+            (Some(-1024), None, 0),
+            (None, Some(0), -1024),
+            (None, Some(1024), 0),
+            (Some(100), None, 100 + 1024),
+            (None, Some(100), 100 - 1024),
+        ] {
+            assert_eq!(
+                sparse_rank_between(prev, next),
+                expected,
+                "prev {prev:?} next {next:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_rank_between_extreme_ranks_saturates_table() {
+        for (prev, next, expected) in [
+            (Some(i64::MAX), None, i64::MAX),
+            (None, Some(i64::MIN), i64::MIN),
+            (Some(i64::MIN), Some(i64::MAX), 0),
+            (Some(i64::MIN), Some(0), i64::MIN / 2),
+            (Some(0), Some(i64::MAX), i64::MAX / 2),
+            (Some(i64::MIN), Some(i64::MAX - 1), -1),
+            (Some(i64::MIN), Some(i64::MIN + 1), i64::MIN),
+        ] {
+            assert_eq!(
+                sparse_rank_between(prev, next),
+                expected,
+                "prev {prev:?} next {next:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_rank_between_non_increasing_neighbours_returns_prev_table() {
+        for (prev, next, expected) in [
+            (Some(10), Some(9), 10),
+            (Some(10), Some(5), 10),
+            (Some(0), Some(-5), 0),
+            // Equal and adjacent neighbours leave no integer between them, so
+            // the documented exhaustion behaviour returns `prev` unchanged.
+            (Some(7), Some(7), 7),
+            (Some(5), Some(6), 5),
+        ] {
+            assert_eq!(
+                sparse_rank_between(prev, next),
+                expected,
+                "prev {prev:?} next {next:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn verb_for_decision_table() {
+        for (word, expected) in [
+            ("add", command::BacklogVerb::Add),
+            ("move", command::BacklogVerb::Move),
+            ("rm", command::BacklogVerb::Rm),
+            ("update", command::BacklogVerb::Update),
+            ("list", command::BacklogVerb::List),
+            ("board", command::BacklogVerb::Board),
+            ("promote", command::BacklogVerb::Promote),
+            ("complete", command::BacklogVerb::Complete),
+            ("block", command::BacklogVerb::Block),
+            ("unblock", command::BacklogVerb::Unblock),
+            ("archive", command::BacklogVerb::Archive),
+            ("prune", command::BacklogVerb::Prune),
+            ("sync", command::BacklogVerb::Sync),
+            ("rebuild", command::BacklogVerb::Rebuild),
+            ("lint", command::BacklogVerb::Lint),
+        ] {
+            assert_eq!(command::verb_for(word).unwrap(), expected, "word `{word}`");
+        }
+    }
+
+    #[test]
+    fn verb_for_refuses_an_unknown_word_table() {
+        for word in ["", "ADD", "delete", "start", "done", " add"] {
+            let err = command::verb_for(word).expect_err("an unknown verb must refuse");
+            assert_eq!(
+                err.to_string(),
+                format!("unknown apg backlog subcommand: {word}"),
+                "word `{word}`"
+            );
+        }
+    }
+
+    #[test]
+    fn doing_requires_claim_decision_table() {
+        for (state, reason, allowed) in [
+            (BacklogState::Later, None, true),
+            (BacklogState::Next, None, true),
+            (BacklogState::Now, None, true),
+            (BacklogState::Now, Some(BacklogReason::Merged), true),
+            (BacklogState::Doing, None, false),
+            (BacklogState::Doing, Some(BacklogReason::Merged), false),
+            (BacklogState::Done, None, false),
+            (BacklogState::Done, Some(BacklogReason::Merged), true),
+            (BacklogState::Done, Some(BacklogReason::Dropped), true),
+        ] {
+            let outcome = command::doing_requires_claim("item-a", state, reason);
+            assert_eq!(
+                outcome.is_none(),
+                allowed,
+                "state {state:?} reason {reason:?}"
+            );
+            if let Some(err) = outcome {
+                let msg = err.to_string();
+                match state {
+                    BacklogState::Doing => {
+                        assert!(msg.contains("claim-only destination"), "{msg}")
+                    }
+                    BacklogState::Done => {
+                        assert!(msg.contains("`done` requires a recorded reason"), "{msg}")
+                    }
+                    _ => panic!("unexpected refusal for {state:?}: {msg}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn move_item_decision_table() {
+        let mut source = item("mover", BacklogState::Later, 5);
+        source.depends_on = vec!["dep".into()];
+        for (dest, prev, next, expected_rank) in [
+            (BacklogState::Next, None, None, 1024),
+            (BacklogState::Now, Some(10), Some(20), 15),
+            (BacklogState::Now, Some(100), Some(200), 150),
+            (BacklogState::Now, Some(10), None, 1034),
+            (BacklogState::Now, None, Some(20), -1004),
+            (BacklogState::Later, Some(7), Some(7), 7),
+            // Moving out of `now` to the top of `later` (no `prev` neighbour).
+            (BacklogState::Later, None, Some(10), 10 - 1024),
+            (BacklogState::Doing, Some(0), None, 1024),
+            (BacklogState::Done, Some(i64::MAX), None, i64::MAX),
+        ] {
+            let moved = move_item(&source, dest, prev, next);
+            assert_eq!(moved.state, dest, "dest {dest:?}");
+            assert_eq!(
+                moved.rank, expected_rank,
+                "dest {dest:?} prev {prev:?} next {next:?}"
+            );
+            assert_eq!(moved.id, source.id);
+            assert_eq!(moved.body, source.body);
+            assert_eq!(moved.kind, source.kind);
+            assert_eq!(moved.reason, source.reason);
+            assert_eq!(moved.depends_on, source.depends_on);
+            // The source item is untouched.
+            assert_eq!(source.state, BacklogState::Later);
+            assert_eq!(source.rank, 5);
+        }
+    }
+
+    #[test]
+    fn complete_clears_doing_substate_and_blocked_record_table() {
+        for (substate, blocked) in [
+            (Some(DoingStatus::Active), None),
+            (Some(DoingStatus::Blocked), Some(BlockedReason::Dependency)),
+            (
+                Some(DoingStatus::Blocked),
+                Some(BlockedReason::Explicit("waiting on review".into())),
+            ),
+            (None, None),
+        ] {
+            let doing = BacklogItem {
+                id: "doing-item".into(),
+                state: BacklogState::Doing,
+                rank: 9,
+                body: "doing".into(),
+                substate,
+                blocked_reason: blocked,
+                ..Default::default()
+            };
+            let done = complete(&doing, Some(BacklogReason::Dropped));
+            assert_eq!(done.state, BacklogState::Done);
+            assert_eq!(done.substate, None, "substate {substate:?}");
+            assert_eq!(done.blocked_reason, None, "substate {substate:?}");
+            assert_eq!(done.rank, 9);
+            assert_eq!(done.id, "doing-item");
+            assert_eq!(done.reason, Some(BacklogReason::Dropped));
+        }
+
+        // Every source state lands in done with the supplied Merged reason,
+        // keeping rank, id and body; only state and reason change.
+        for state in [
+            BacklogState::Later,
+            BacklogState::Next,
+            BacklogState::Now,
+            BacklogState::Doing,
+            BacklogState::Done,
+        ] {
+            let original = item("complete-me", state, 7);
+            let done = complete(&original, Some(BacklogReason::Merged));
+            assert_eq!(done.state, BacklogState::Done, "from {state:?}");
+            assert_eq!(done.reason, Some(BacklogReason::Merged));
+            assert_eq!(done.rank, 7);
+            assert_eq!(done.id, "complete-me");
+            assert_eq!(done.body, "body of complete-me");
+        }
+
+        // No reason supplied: the completion stays unrecorded.
+        let bare = complete(&item("bare", BacklogState::Now, 1), None);
+        assert_eq!(bare.state, BacklogState::Done);
+        assert_eq!(bare.reason, None);
+
+        // A supplied reason replaces any previously recorded one.
+        let already_done = BacklogItem {
+            id: "already".into(),
+            state: BacklogState::Done,
+            rank: 3,
+            body: "done".into(),
+            reason: Some(BacklogReason::Merged),
+            depends_on: Vec::new(),
+            kind: None,
+            ..Default::default()
+        };
+        let dropped = complete(&already_done, Some(BacklogReason::Dropped));
+        assert_eq!(dropped.state, BacklogState::Done);
+        assert_eq!(dropped.reason, Some(BacklogReason::Dropped));
+    }
+
+    #[test]
+    fn dependency_cycle_self_edge_decision_table() {
+        let cases: [DependencyCycleCase; 1] = [(
+            "a",
+            strings(&["b"]),
+            vec![item("a", BacklogState::Now, 1)],
+            None,
+        )];
+        for (id, depends_on, all, expected) in cases {
+            assert_eq!(
+                dependency_cycle(id, &depends_on, &all),
+                expected,
+                "id `{id}` depends_on {depends_on:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dependency_cycle_two_item_decision_table() {
+        let cases: [DependencyCycleCase; 3] = [
+            // The same proposal for a stays acyclic because b names nothing back.
+            (
+                "a",
+                strings(&["b"]),
+                vec![
+                    depending("a", BacklogState::Now, 1, &["b"]),
+                    item("b", BacklogState::Now, 2),
+                ],
+                None,
+            ),
+            // Clearing the list never closes a ring.
+            (
+                "a",
+                strings(&[]),
+                vec![
+                    depending("a", BacklogState::Now, 1, &["b"]),
+                    item("b", BacklogState::Now, 2),
+                ],
+                None,
+            ),
+            // A brand-new item pointing at a leaf is acyclic.
+            (
+                "c",
+                strings(&["b"]),
+                vec![
+                    depending("a", BacklogState::Now, 1, &["b"]),
+                    item("b", BacklogState::Now, 2),
+                ],
+                None,
+            ),
+        ];
+        for (id, depends_on, all, expected) in cases {
+            assert_eq!(
+                dependency_cycle(id, &depends_on, &all),
+                expected,
+                "id `{id}` depends_on {depends_on:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dependency_cycle_longer_ring_decision_table() {
+        // a -> b -> c (c depends on nothing yet).
+        let chain3 = || {
+            vec![
+                depending("a", BacklogState::Now, 1, &["b"]),
+                depending("b", BacklogState::Now, 2, &["c"]),
+                item("c", BacklogState::Now, 3),
+            ]
+        };
+        // a -> b -> c -> d.
+        let chain4 = || {
+            vec![
+                depending("a", BacklogState::Now, 1, &["b"]),
+                depending("b", BacklogState::Now, 2, &["c"]),
+                depending("c", BacklogState::Now, 3, &["d"]),
+                item("d", BacklogState::Now, 4),
+            ]
+        };
+        let cases: [DependencyCycleCase; 4] = [
+            (
+                "c",
+                strings(&["b"]),
+                chain3(),
+                Some(strings(&["c", "b", "c"])),
+            ),
+            (
+                "d",
+                strings(&["a"]),
+                chain4(),
+                Some(strings(&["d", "a", "b", "c", "d"])),
+            ),
+            (
+                "d",
+                strings(&["b"]),
+                chain4(),
+                Some(strings(&["d", "b", "c", "d"])),
+            ),
+            ("c", strings(&["d"]), chain4(), None),
+        ];
+        for (id, depends_on, all, expected) in cases {
+            assert_eq!(
+                dependency_cycle(id, &depends_on, &all),
+                expected,
+                "id `{id}` depends_on {depends_on:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dependency_cycle_acyclic_and_unrelated_cycle_decision_table() {
+        // b <-> c is an existing unrelated cycle; a is not on it.
+        let unrelated = || {
+            vec![
+                item("a", BacklogState::Now, 1),
+                depending("b", BacklogState::Now, 2, &["c"]),
+                depending("c", BacklogState::Now, 3, &["b"]),
+            ]
+        };
+        // b has a self-edge; a points into it.
+        let self_loop = || {
+            vec![
+                item("a", BacklogState::Now, 1),
+                depending("b", BacklogState::Now, 2, &["b"]),
+            ]
+        };
+        let cases: [DependencyCycleCase; 6] = [
+            ("a", strings(&[]), Vec::new(), None),
+            ("a", strings(&["ghost"]), Vec::new(), None),
+            ("a", strings(&["b"]), unrelated(), None),
+            ("a", strings(&["b"]), self_loop(), None),
+            (
+                "a",
+                strings(&["b", "b"]),
+                vec![item("b", BacklogState::Now, 1)],
+                None,
+            ),
+            // A queue without the proposed id still walks the rest of the queue;
+            // nothing reaches back to the unknown id.
+            (
+                "ghost",
+                strings(&["b"]),
+                vec![
+                    depending("b", BacklogState::Now, 1, &["a"]),
+                    item("a", BacklogState::Now, 2),
+                ],
+                None,
+            ),
+        ];
+        for (id, depends_on, all, expected) in cases {
+            assert_eq!(
+                dependency_cycle(id, &depends_on, &all),
+                expected,
+                "id `{id}` depends_on {depends_on:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dependency_cycle_proposal_replaces_existing_list_decision_table() {
+        // a and b already form a two-item ring in `all`.
+        let ring = || {
+            vec![
+                depending("a", BacklogState::Now, 1, &["b"]),
+                depending("b", BacklogState::Now, 2, &["a"]),
+            ]
+        };
+        // Acyclic seed: a depends on nothing, b depends on a, c depends on nothing.
+        let seed = || {
+            vec![
+                item("a", BacklogState::Now, 1),
+                depending("b", BacklogState::Now, 2, &["a"]),
+                item("c", BacklogState::Now, 3),
+            ]
+        };
+        let cases: [DependencyCycleCase; 6] = [
+            // Replacing a's list breaks the existing ring for a.
+            ("a", strings(&["c"]), ring(), None),
+            ("a", strings(&[]), ring(), None),
+            // Replacing b's list with a keeps the ring because a still names b.
+            (
+                "b",
+                strings(&["a"]),
+                ring(),
+                Some(strings(&["b", "a", "b"])),
+            ),
+            // Replacing b's list with a clean id breaks the ring from b too.
+            ("b", strings(&["c"]), ring(), None),
+            // Making a depend on b closes a ring because b's list still names a.
+            (
+                "a",
+                strings(&["b"]),
+                seed(),
+                Some(strings(&["a", "b", "a"])),
+            ),
+            // Replacing a's list with c stays acyclic.
+            ("a", strings(&["c"]), seed(), None),
+        ];
+        for (id, depends_on, all, expected) in cases {
+            assert_eq!(
+                dependency_cycle(id, &depends_on, &all),
+                expected,
+                "id `{id}` depends_on {depends_on:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dependency_cycle_breadth_first_and_file_order_decision_table() {
+        let cases: [DependencyCycleCase; 5] = [
+            // Two closing paths: a -> c -> x -> a (long) and a -> b -> a (short).
+            // Breadth-first picks the shorter path even though `c` is listed first.
+            (
+                "a",
+                strings(&["c", "b"]),
+                vec![
+                    depending("b", BacklogState::Now, 1, &["a"]),
+                    depending("c", BacklogState::Now, 2, &["x"]),
+                    depending("x", BacklogState::Now, 3, &["a"]),
+                ],
+                Some(strings(&["a", "b", "a"])),
+            ),
+            // Two same-length direct paths: the first proposal id wins.
+            (
+                "a",
+                strings(&["b", "c"]),
+                vec![
+                    depending("b", BacklogState::Now, 1, &["a"]),
+                    depending("c", BacklogState::Now, 2, &["a"]),
+                ],
+                Some(strings(&["a", "b", "a"])),
+            ),
+            // Same-length deeper paths: b's first listed dependency wins.
+            (
+                "a",
+                strings(&["b"]),
+                vec![
+                    depending("b", BacklogState::Now, 1, &["c", "d"]),
+                    depending("c", BacklogState::Now, 2, &["a"]),
+                    depending("d", BacklogState::Now, 3, &["a"]),
+                ],
+                Some(strings(&["a", "b", "c", "a"])),
+            ),
+            // The same tie with the file order reversed chooses d.
+            (
+                "a",
+                strings(&["b"]),
+                vec![
+                    depending("b", BacklogState::Now, 1, &["d", "c"]),
+                    depending("c", BacklogState::Now, 2, &["a"]),
+                    depending("d", BacklogState::Now, 3, &["a"]),
+                ],
+                Some(strings(&["a", "b", "d", "a"])),
+            ),
+            // Two branches tie at depth two: the earlier first-level branch wins.
+            (
+                "a",
+                strings(&["b", "c"]),
+                vec![
+                    depending("b", BacklogState::Now, 1, &["x"]),
+                    depending("c", BacklogState::Now, 2, &["y"]),
+                    depending("x", BacklogState::Now, 3, &["a"]),
+                    depending("y", BacklogState::Now, 4, &["a"]),
+                ],
+                Some(strings(&["a", "b", "x", "a"])),
+            ),
+        ];
+        for (id, depends_on, all, expected) in cases {
+            assert_eq!(
+                dependency_cycle(id, &depends_on, &all),
+                expected,
+                "id `{id}` depends_on {depends_on:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dependency_cycle_dangling_id_decision_table() {
+        let cases: [DependencyCycleCase; 4] = [
+            // A dangling proposal id is ignored by the walk.
+            (
+                "a",
+                strings(&["ghost"]),
+                vec![item("b", BacklogState::Now, 1)],
+                None,
+            ),
+            // A dangling id inside a queue item's list is ignored.
+            (
+                "a",
+                strings(&["b"]),
+                vec![depending("b", BacklogState::Now, 1, &["ghost"])],
+                None,
+            ),
+            // A dangling id can still be the closing target another item names.
+            (
+                "ghost",
+                strings(&["b"]),
+                vec![
+                    depending("b", BacklogState::Now, 1, &["a"]),
+                    depending("a", BacklogState::Now, 2, &["ghost"]),
+                ],
+                Some(strings(&["ghost", "b", "a", "ghost"])),
+            ),
+            // An item naming the proposed id is unreachable from the proposal.
+            (
+                "a",
+                strings(&["b"]),
+                vec![
+                    item("b", BacklogState::Now, 1),
+                    depending("c", BacklogState::Now, 2, &["a"]),
+                ],
+                None,
+            ),
+        ];
+        for (id, depends_on, all, expected) in cases {
+            assert_eq!(
+                dependency_cycle(id, &depends_on, &all),
+                expected,
+                "id `{id}` depends_on {depends_on:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dependents_of_decision_table() {
+        let cases: [(&str, Vec<BacklogItem>, &[&str]); 8] = [
+            ("target", Vec::new(), &[]),
+            ("target", vec![item("solo", BacklogState::Now, 1)], &[]),
+            (
+                "target",
+                vec![depending("dep", BacklogState::Now, 1, &["target"])],
+                &["dep"],
+            ),
+            ("target", vec![item("target", BacklogState::Now, 1)], &[]),
+            // The target naming itself makes it its own dependent.
+            (
+                "target",
+                vec![depending("target", BacklogState::Now, 1, &["target"])],
+                &["target"],
+            ),
+            // A repeated target id in one item is listed once.
+            (
+                "target",
+                vec![depending(
+                    "dep",
+                    BacklogState::Now,
+                    1,
+                    &["target", "target"],
+                )],
+                &["dep"],
+            ),
+            // A dependency on another id does not make an item a dependent.
+            (
+                "target",
+                vec![depending("dep", BacklogState::Now, 1, &["other"])],
+                &[],
+            ),
+            // State and reason play no part: a done item can still be a dependent.
+            (
+                "target",
+                vec![depending("finished", BacklogState::Done, 1, &["target"])],
+                &["finished"],
+            ),
+        ];
+        for (id, all, expected) in cases {
+            assert_eq!(
+                dependents_of(id, &all),
+                strings(expected),
+                "id `{id}` over {all:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dependents_of_queue_order_decision_table() {
+        // Queue order is [first, second, third, fourth].
+        let all = || {
+            vec![
+                depending("first", BacklogState::Now, 1, &["target"]),
+                item("second", BacklogState::Now, 2),
+                depending("third", BacklogState::Next, 3, &["other", "target"]),
+                depending("fourth", BacklogState::Next, 4, &["other"]),
+            ]
+        };
+        let cases: [(&str, &[&str]); 3] = [
+            ("target", &["first", "third"]),
+            ("other", &["third", "fourth"]),
+            ("ghost", &[]),
+        ];
+        for (id, expected) in cases {
+            assert_eq!(dependents_of(id, &all()), strings(expected), "id `{id}`");
+        }
+    }
+
+    #[test]
+    fn lint_duplicate_rank_decision_table() {
+        let cases: [(Vec<BacklogItem>, Vec<LintFinding>); 6] = [
+            // A three-way collision flags all three, item id sorted.
+            (
+                vec![
+                    item("c", BacklogState::Now, 7),
+                    item("a", BacklogState::Now, 7),
+                    item("b", BacklogState::Now, 7),
+                ],
+                vec![
+                    LintFinding::DuplicateRank {
+                        item_id: "a".into(),
+                        state: BacklogState::Now,
+                        rank: 7,
+                    },
+                    LintFinding::DuplicateRank {
+                        item_id: "b".into(),
+                        state: BacklogState::Now,
+                        rank: 7,
+                    },
+                    LintFinding::DuplicateRank {
+                        item_id: "c".into(),
+                        state: BacklogState::Now,
+                        rank: 7,
+                    },
+                ],
+            ),
+            // Collisions in two states are reported independently, ordered by item id.
+            (
+                vec![
+                    item("n-b", BacklogState::Next, 5),
+                    item("l-b", BacklogState::Later, 5),
+                    item("n-a", BacklogState::Next, 5),
+                    item("l-a", BacklogState::Later, 5),
+                ],
+                vec![
+                    LintFinding::DuplicateRank {
+                        item_id: "l-a".into(),
+                        state: BacklogState::Later,
+                        rank: 5,
+                    },
+                    LintFinding::DuplicateRank {
+                        item_id: "l-b".into(),
+                        state: BacklogState::Later,
+                        rank: 5,
+                    },
+                    LintFinding::DuplicateRank {
+                        item_id: "n-a".into(),
+                        state: BacklogState::Next,
+                        rank: 5,
+                    },
+                    LintFinding::DuplicateRank {
+                        item_id: "n-b".into(),
+                        state: BacklogState::Next,
+                        rank: 5,
+                    },
+                ],
+            ),
+            // Same state, distinct ranks: no finding.
+            (
+                vec![
+                    item("a", BacklogState::Now, 1),
+                    item("b", BacklogState::Now, 2),
+                ],
+                vec![],
+            ),
+            // A pair colliding beside a distinct-rank peer: only the pair is flagged.
+            (
+                vec![
+                    item("a", BacklogState::Now, 4),
+                    item("b", BacklogState::Now, 4),
+                    item("c", BacklogState::Now, 9),
+                ],
+                vec![
+                    LintFinding::DuplicateRank {
+                        item_id: "a".into(),
+                        state: BacklogState::Now,
+                        rank: 4,
+                    },
+                    LintFinding::DuplicateRank {
+                        item_id: "b".into(),
+                        state: BacklogState::Now,
+                        rank: 4,
+                    },
+                ],
+            ),
+            // One item per state at the same rank: no finding.
+            (
+                vec![
+                    item("later", BacklogState::Later, 1),
+                    item("next", BacklogState::Next, 1),
+                    item("now", BacklogState::Now, 1),
+                    item("doing", BacklogState::Doing, 1),
+                    BacklogItem {
+                        reason: Some(BacklogReason::Merged),
+                        ..item("done", BacklogState::Done, 1)
+                    },
+                ],
+                vec![],
+            ),
+            // A same-rank peer in another state is a different bucket and is
+            // never a finding.
+            (
+                vec![
+                    item("a", BacklogState::Next, 10),
+                    item("b", BacklogState::Next, 10),
+                    item("c", BacklogState::Later, 10),
+                ],
+                vec![
+                    LintFinding::DuplicateRank {
+                        item_id: "a".into(),
+                        state: BacklogState::Next,
+                        rank: 10,
+                    },
+                    LintFinding::DuplicateRank {
+                        item_id: "b".into(),
+                        state: BacklogState::Next,
+                        rank: 10,
+                    },
+                ],
+            ),
+        ];
+        for (items, expected) in cases {
+            let live: HashSet<String> = items.iter().map(|fixture| fixture.id.clone()).collect();
+            assert_eq!(
+                lint(&items, &live, &defined_kinds()),
+                expected,
+                "items {items:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lint_done_and_reason_state_decision_table() {
+        let cases: [(BacklogState, Option<BacklogReason>, Option<LintFinding>); 9] = [
+            (BacklogState::Later, None, None),
+            (
+                BacklogState::Later,
+                Some(BacklogReason::Merged),
+                Some(LintFinding::NotDoneWithReason {
+                    item_id: "x".into(),
+                }),
+            ),
+            (
+                BacklogState::Next,
+                Some(BacklogReason::Dropped),
+                Some(LintFinding::NotDoneWithReason {
+                    item_id: "x".into(),
+                }),
+            ),
+            (
+                BacklogState::Now,
+                Some(BacklogReason::Merged),
+                Some(LintFinding::NotDoneWithReason {
+                    item_id: "x".into(),
+                }),
+            ),
+            (
+                BacklogState::Doing,
+                Some(BacklogReason::Merged),
+                Some(LintFinding::NotDoneWithReason {
+                    item_id: "x".into(),
+                }),
+            ),
+            (BacklogState::Doing, None, None),
+            (
+                BacklogState::Done,
+                None,
+                Some(LintFinding::DoneWithoutReason {
+                    item_id: "x".into(),
+                }),
+            ),
+            (BacklogState::Done, Some(BacklogReason::Merged), None),
+            (BacklogState::Done, Some(BacklogReason::Dropped), None),
+        ];
+        let live: HashSet<String> = ["x".to_string()].into_iter().collect();
+        for (state, reason, expected) in cases {
+            let mut fixture = item("x", state, 1);
+            fixture.reason = reason;
+            let findings = lint(&[fixture], &live, &defined_kinds());
+            assert_eq!(
+                findings,
+                expected.into_iter().collect::<Vec<_>>(),
+                "state {state:?} reason {reason:?}"
+            );
+        }
+
+        // Only the `done` item with no reason is flagged beside a reasoned peer.
+        let mut unreasoned = item("unreasoned", BacklogState::Done, 1);
+        unreasoned.reason = None;
+        let mut reasoned = item("reasoned", BacklogState::Done, 2);
+        reasoned.reason = Some(BacklogReason::Merged);
+        assert_eq!(
+            lint(&[unreasoned, reasoned], &HashSet::new(), &defined_kinds()),
+            vec![LintFinding::DoneWithoutReason {
+                item_id: "unreasoned".into(),
             }]
         );
 
-        // A recorded explicit reason makes the blocked item valid.
-        let reasoned = BacklogItem::parse(
-            Path::new("reasoned.md"),
-            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: blocked\nblocked: reason reprioritised\n---\nbody of reasoned\n",
-        )
-        .unwrap();
-        let live_projects: HashSet<String> = ["reasoned".to_string()].into_iter().collect();
-        assert!(lint(&[reasoned], &live_projects, &defined_kinds()).is_empty());
+        // Only the non-done item recording a reason is flagged beside a done
+        // item recording the same reason.
+        let mut reopened = item("reopened", BacklogState::Next, 1);
+        reopened.reason = Some(BacklogReason::Merged);
+        let mut finished = item("finished", BacklogState::Done, 2);
+        finished.reason = Some(BacklogReason::Merged);
+        assert_eq!(
+            lint(&[reopened, finished], &HashSet::new(), &defined_kinds()),
+            vec![LintFinding::NotDoneWithReason {
+                item_id: "reopened".into(),
+            }]
+        );
+    }
 
-        // A dependency-blocked marker makes the blocked item valid with an
-        // unfinished dependency and with every dependency done.
-        let next_dep = BacklogItem::parse(
-            Path::new("next-dep.md"),
-            "---\nstate: next\nrank: 1\nkind: feature\n---\nbody of next-dep\n",
-        )
-        .unwrap();
-        let waiting = BacklogItem::parse(
-            Path::new("waiting.md"),
-            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: blocked\nblocked: dependency\ndepends-on: next-dep\n---\nbody of waiting\n",
-        )
-        .unwrap();
-        let live_projects: HashSet<String> = ["waiting".to_string()].into_iter().collect();
-        assert!(lint(&[waiting, next_dep], &live_projects, &defined_kinds()).is_empty());
+    #[test]
+    fn lint_kind_decision_table() {
+        let cases: [(Option<&str>, &[&str], Option<LintFinding>); 7] = [
+            (
+                None,
+                &["feature"],
+                Some(LintFinding::UnknownKind {
+                    item_id: "x".into(),
+                    kind: None,
+                }),
+            ),
+            (Some("feature"), &["feature"], None),
+            (
+                Some("unlisted"),
+                &["feature"],
+                Some(LintFinding::UnknownKind {
+                    item_id: "x".into(),
+                    kind: Some("unlisted".into()),
+                }),
+            ),
+            (
+                Some("feature"),
+                &[],
+                Some(LintFinding::UnknownKind {
+                    item_id: "x".into(),
+                    kind: Some("feature".into()),
+                }),
+            ),
+            (Some("spike"), &["feature", "spike"], None),
+            (
+                None,
+                &[],
+                Some(LintFinding::UnknownKind {
+                    item_id: "x".into(),
+                    kind: None,
+                }),
+            ),
+            (
+                Some("feature"),
+                &["defect", "chore"],
+                Some(LintFinding::UnknownKind {
+                    item_id: "x".into(),
+                    kind: Some("feature".into()),
+                }),
+            ),
+        ];
+        for (kind, defined, expected) in cases {
+            let mut fixture = item("x", BacklogState::Later, 1);
+            fixture.kind = kind.map(str::to_string);
+            let defined: HashSet<String> = defined.iter().map(|k| (*k).to_string()).collect();
+            let findings = lint(&[fixture], &HashSet::new(), &defined);
+            assert_eq!(
+                findings,
+                expected.into_iter().collect::<Vec<_>>(),
+                "kind {kind:?} defined {defined:?}"
+            );
+        }
 
-        let finished = BacklogItem::parse(
-            Path::new("finished.md"),
-            "---\nstate: done\nrank: 1\nkind: feature\nreason: merged\n---\nbody of finished\n",
-        )
-        .unwrap();
-        let resolved = BacklogItem::parse(
-            Path::new("resolved.md"),
-            "---\nstate: doing\nrank: 2\nkind: feature\nsubstate: blocked\nblocked: dependency\ndepends-on: finished\n---\nbody of resolved\n",
-        )
-        .unwrap();
-        let live_projects: HashSet<String> = ["resolved".to_string()].into_iter().collect();
-        assert!(lint(&[resolved, finished], &live_projects, &defined_kinds()).is_empty());
-
-        // Existing lint findings still appear beside the new ones: two `now`
-        // items sharing a rank report `DuplicateRank` (kind rank 0) ahead of
-        // the two `MultipleActiveDoing` findings (kind rank 8).
-        let active_a = BacklogItem::parse(
-            Path::new("active-a.md"),
-            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: active\n---\nbody of active-a\n",
-        )
-        .unwrap();
-        let active_b = BacklogItem::parse(
-            Path::new("active-b.md"),
-            "---\nstate: doing\nrank: 2\nkind: feature\nsubstate: active\n---\nbody of active-b\n",
-        )
-        .unwrap();
-        let now_a = BacklogItem::parse(
-            Path::new("now-a.md"),
-            "---\nstate: now\nrank: 7\nkind: feature\n---\nbody of now-a\n",
-        )
-        .unwrap();
-        let now_b = BacklogItem::parse(
-            Path::new("now-b.md"),
-            "---\nstate: now\nrank: 7\nkind: feature\n---\nbody of now-b\n",
-        )
-        .unwrap();
-        let live_projects: HashSet<String> = ["active-a".to_string(), "active-b".to_string()]
-            .into_iter()
-            .collect();
+        // A defined-kind item is clean beside the absent and undefined ones.
+        let defined = item("defined", BacklogState::Later, 1);
+        let absent = BacklogItem {
+            kind: None,
+            ..item("absent", BacklogState::Later, 2)
+        };
+        let undefined = BacklogItem {
+            kind: Some("unlisted".into()),
+            ..item("undefined", BacklogState::Later, 3)
+        };
         assert_eq!(
             lint(
-                &[active_a, active_b, now_a, now_b],
-                &live_projects,
+                &[defined, absent, undefined],
+                &HashSet::new(),
                 &defined_kinds()
             ),
             vec![
-                LintFinding::DuplicateRank {
-                    item_id: "now-a".into(),
-                    state: BacklogState::Now,
-                    rank: 7,
+                LintFinding::UnknownKind {
+                    item_id: "absent".into(),
+                    kind: None,
                 },
-                LintFinding::DuplicateRank {
-                    item_id: "now-b".into(),
-                    state: BacklogState::Now,
-                    rank: 7,
-                },
-                LintFinding::MultipleActiveDoing {
-                    item_id: "active-a".into(),
-                },
-                LintFinding::MultipleActiveDoing {
-                    item_id: "active-b".into(),
+                LintFinding::UnknownKind {
+                    item_id: "undefined".into(),
+                    kind: Some("unlisted".into()),
                 },
             ]
         );
+    }
+
+    #[test]
+    fn lint_doing_rule_decision_table() {
+        let cases: [(Vec<BacklogItem>, Vec<LintFinding>); 14] = [
+            // A single explicit active doing item is clean.
+            (
+                vec![doing_with("a", 1, Some(DoingStatus::Active), None)],
+                vec![],
+            ),
+            // One active plus one blocked with a recorded reason is clean.
+            (
+                vec![
+                    doing_with("a", 1, Some(DoingStatus::Active), None),
+                    doing_with(
+                        "b",
+                        2,
+                        Some(DoingStatus::Blocked),
+                        Some(BlockedReason::Explicit("waiting".into())),
+                    ),
+                ],
+                vec![],
+            ),
+            // The dependency-blocked marker also records the reason.
+            (
+                vec![
+                    doing_with("a", 1, Some(DoingStatus::Active), None),
+                    doing_with(
+                        "b",
+                        2,
+                        Some(DoingStatus::Blocked),
+                        Some(BlockedReason::Dependency),
+                    ),
+                ],
+                vec![],
+            ),
+            (
+                vec![doing_with(
+                    "a",
+                    1,
+                    Some(DoingStatus::Blocked),
+                    Some(BlockedReason::Dependency),
+                )],
+                vec![],
+            ),
+            // A blocked item with no recorded reason is flagged.
+            (
+                vec![doing_with("a", 1, Some(DoingStatus::Blocked), None)],
+                vec![LintFinding::BlockedWithoutReason {
+                    item_id: "a".into(),
+                }],
+            ),
+            // Only the unreasoned blocked item is flagged beside a reasoned peer.
+            (
+                vec![
+                    doing_with("a", 1, Some(DoingStatus::Blocked), None),
+                    doing_with(
+                        "b",
+                        2,
+                        Some(DoingStatus::Blocked),
+                        Some(BlockedReason::Dependency),
+                    ),
+                ],
+                vec![LintFinding::BlockedWithoutReason {
+                    item_id: "a".into(),
+                }],
+            ),
+            (
+                vec![
+                    doing_with("a", 1, Some(DoingStatus::Blocked), None),
+                    doing_with("b", 2, Some(DoingStatus::Blocked), None),
+                ],
+                vec![
+                    LintFinding::BlockedWithoutReason {
+                        item_id: "a".into(),
+                    },
+                    LintFinding::BlockedWithoutReason {
+                        item_id: "b".into(),
+                    },
+                ],
+            ),
+            // An explicit active plus a legacy item both read as active: two
+            // MultipleActiveDoing findings, but only one legacy item (no threshold).
+            (
+                vec![
+                    doing_with("a", 1, Some(DoingStatus::Active), None),
+                    doing_with("b", 2, None, None),
+                ],
+                vec![
+                    LintFinding::MultipleActiveDoing {
+                        item_id: "a".into(),
+                    },
+                    LintFinding::MultipleActiveDoing {
+                        item_id: "b".into(),
+                    },
+                ],
+            ),
+            // One active plus an unreasoned blocked item: the blocked item is
+            // flagged, and the single active item does not trigger multiple-active.
+            (
+                vec![
+                    doing_with("a", 1, Some(DoingStatus::Active), None),
+                    doing_with("b", 2, Some(DoingStatus::Blocked), None),
+                ],
+                vec![LintFinding::BlockedWithoutReason {
+                    item_id: "b".into(),
+                }],
+            ),
+            // Two explicit `doing.active` items each get a MultipleActiveDoing
+            // finding, and neither is legacy because both record a sub-state.
+            (
+                vec![
+                    doing_with("active-a", 1, Some(DoingStatus::Active), None),
+                    doing_with("active-b", 2, Some(DoingStatus::Active), None),
+                ],
+                vec![
+                    LintFinding::MultipleActiveDoing {
+                        item_id: "active-a".into(),
+                    },
+                    LintFinding::MultipleActiveDoing {
+                        item_id: "active-b".into(),
+                    },
+                ],
+            ),
+            // A recorded explicit reason makes the blocked item valid.
+            (
+                vec![doing_with(
+                    "reasoned",
+                    1,
+                    Some(DoingStatus::Blocked),
+                    Some(BlockedReason::Explicit("reprioritised".into())),
+                )],
+                vec![],
+            ),
+            // A dependency-blocked marker makes the blocked item valid with an
+            // unfinished dependency…
+            (
+                vec![
+                    BacklogItem {
+                        substate: Some(DoingStatus::Blocked),
+                        blocked_reason: Some(BlockedReason::Dependency),
+                        depends_on: strings(&["next-dep"]),
+                        ..item("waiting", BacklogState::Doing, 1)
+                    },
+                    item("next-dep", BacklogState::Next, 1),
+                ],
+                vec![],
+            ),
+            // …and with every dependency done.
+            (
+                vec![
+                    BacklogItem {
+                        substate: Some(DoingStatus::Blocked),
+                        blocked_reason: Some(BlockedReason::Dependency),
+                        depends_on: strings(&["finished"]),
+                        ..item("resolved", BacklogState::Doing, 2)
+                    },
+                    BacklogItem {
+                        reason: Some(BacklogReason::Merged),
+                        ..item("finished", BacklogState::Done, 1)
+                    },
+                ],
+                vec![],
+            ),
+            // Existing lint findings still appear beside the doing rules: two
+            // `now` items sharing a rank report DuplicateRank ahead of the two
+            // MultipleActiveDoing findings.
+            (
+                vec![
+                    doing_with("active-a", 1, Some(DoingStatus::Active), None),
+                    doing_with("active-b", 2, Some(DoingStatus::Active), None),
+                    item("now-a", BacklogState::Now, 7),
+                    item("now-b", BacklogState::Now, 7),
+                ],
+                vec![
+                    LintFinding::DuplicateRank {
+                        item_id: "now-a".into(),
+                        state: BacklogState::Now,
+                        rank: 7,
+                    },
+                    LintFinding::DuplicateRank {
+                        item_id: "now-b".into(),
+                        state: BacklogState::Now,
+                        rank: 7,
+                    },
+                    LintFinding::MultipleActiveDoing {
+                        item_id: "active-a".into(),
+                    },
+                    LintFinding::MultipleActiveDoing {
+                        item_id: "active-b".into(),
+                    },
+                ],
+            ),
+        ];
+        for (items, expected) in cases {
+            let live: HashSet<String> = items.iter().map(|fixture| fixture.id.clone()).collect();
+            assert_eq!(
+                lint(&items, &live, &defined_kinds()),
+                expected,
+                "items {items:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lint_depends_on_cycle_ring_decision_table() {
+        let ring3 = || {
+            vec![
+                depending("a", BacklogState::Now, 1, &["b"]),
+                depending("b", BacklogState::Now, 2, &["c"]),
+                depending("c", BacklogState::Now, 3, &["a"]),
+            ]
+        };
+        let ring4 = || {
+            vec![
+                depending("a", BacklogState::Now, 1, &["b"]),
+                depending("b", BacklogState::Now, 2, &["c"]),
+                depending("c", BacklogState::Now, 3, &["d"]),
+                depending("d", BacklogState::Now, 4, &["a"]),
+            ]
+        };
+        let ring3_findings = vec![
+            LintFinding::DependsOnCycle {
+                item_id: "a".into(),
+                path: strings(&["a", "b", "c", "a"]),
+            },
+            LintFinding::DependsOnCycle {
+                item_id: "b".into(),
+                path: strings(&["b", "c", "a", "b"]),
+            },
+            LintFinding::DependsOnCycle {
+                item_id: "c".into(),
+                path: strings(&["c", "a", "b", "c"]),
+            },
+        ];
+        let ring4_findings = vec![
+            LintFinding::DependsOnCycle {
+                item_id: "a".into(),
+                path: strings(&["a", "b", "c", "d", "a"]),
+            },
+            LintFinding::DependsOnCycle {
+                item_id: "b".into(),
+                path: strings(&["b", "c", "d", "a", "b"]),
+            },
+            LintFinding::DependsOnCycle {
+                item_id: "c".into(),
+                path: strings(&["c", "d", "a", "b", "c"]),
+            },
+            LintFinding::DependsOnCycle {
+                item_id: "d".into(),
+                path: strings(&["d", "a", "b", "c", "d"]),
+            },
+        ];
+        let two_rings_findings = vec![
+            LintFinding::DependsOnCycle {
+                item_id: "a".into(),
+                path: strings(&["a", "b", "a"]),
+            },
+            LintFinding::DependsOnCycle {
+                item_id: "b".into(),
+                path: strings(&["b", "a", "b"]),
+            },
+            LintFinding::DependsOnCycle {
+                item_id: "c".into(),
+                path: strings(&["c", "d", "c"]),
+            },
+            LintFinding::DependsOnCycle {
+                item_id: "d".into(),
+                path: strings(&["d", "c", "d"]),
+            },
+        ];
+        let cases: [(Vec<BacklogItem>, Vec<LintFinding>); 5] = [
+            (ring3(), ring3_findings),
+            (ring4(), ring4_findings),
+            // A chain that does not close reports no cycle finding.
+            (
+                vec![
+                    depending("a", BacklogState::Now, 1, &["b"]),
+                    depending("b", BacklogState::Now, 2, &["c"]),
+                    item("c", BacklogState::Now, 3),
+                ],
+                vec![],
+            ),
+            // Two disjoint two-item rings each report their own rotated paths.
+            (
+                vec![
+                    depending("a", BacklogState::Now, 1, &["b"]),
+                    depending("b", BacklogState::Now, 2, &["a"]),
+                    depending("c", BacklogState::Now, 3, &["d"]),
+                    depending("d", BacklogState::Now, 4, &["c"]),
+                ],
+                two_rings_findings,
+            ),
+            // A two-item ring reports the walked path on both items, its own id
+            // first and last.
+            (
+                vec![
+                    depending("a-cycle", BacklogState::Now, 2, &["b-cycle"]),
+                    depending("b-cycle", BacklogState::Now, 3, &["a-cycle"]),
+                ],
+                vec![
+                    LintFinding::DependsOnCycle {
+                        item_id: "a-cycle".into(),
+                        path: strings(&["a-cycle", "b-cycle", "a-cycle"]),
+                    },
+                    LintFinding::DependsOnCycle {
+                        item_id: "b-cycle".into(),
+                        path: strings(&["b-cycle", "a-cycle", "b-cycle"]),
+                    },
+                ],
+            ),
+        ];
+        for (items, expected) in cases {
+            assert_eq!(
+                lint(&items, &HashSet::new(), &defined_kinds()),
+                expected,
+                "items {items:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lint_self_edge_and_dangling_combination_table() {
+        let cases: [(Vec<BacklogItem>, Vec<LintFinding>); 9] = [
+            // A self-edge suppresses the cycle finding for the same item.
+            (
+                vec![
+                    depending("a", BacklogState::Now, 1, &["a", "b"]),
+                    item("b", BacklogState::Now, 2),
+                ],
+                vec![LintFinding::DependsOnSelfEdge {
+                    item_id: "a".into(),
+                }],
+            ),
+            // A self-edge and a dangling id on the same item both report, in
+            // finding-kind order (self-edge before dangling).
+            (
+                vec![depending("a", BacklogState::Now, 1, &["a", "ghost"])],
+                vec![
+                    LintFinding::DependsOnSelfEdge {
+                        item_id: "a".into(),
+                    },
+                    LintFinding::DependsOnDangling {
+                        item_id: "a".into(),
+                        missing: "ghost".into(),
+                    },
+                ],
+            ),
+            // A repeated existing dependency is not a finding.
+            (
+                vec![
+                    depending("a", BacklogState::Now, 1, &["b", "b"]),
+                    item("b", BacklogState::Now, 2),
+                ],
+                vec![],
+            ),
+            // A repeated missing id reports once per occurrence.
+            (
+                vec![depending("a", BacklogState::Now, 1, &["ghost", "ghost"])],
+                vec![
+                    LintFinding::DependsOnDangling {
+                        item_id: "a".into(),
+                        missing: "ghost".into(),
+                    },
+                    LintFinding::DependsOnDangling {
+                        item_id: "a".into(),
+                        missing: "ghost".into(),
+                    },
+                ],
+            ),
+            // Two items naming the same missing id sort by item id.
+            (
+                vec![
+                    depending("b", BacklogState::Now, 1, &["ghost"]),
+                    depending("a", BacklogState::Now, 2, &["ghost"]),
+                ],
+                vec![
+                    LintFinding::DependsOnDangling {
+                        item_id: "a".into(),
+                        missing: "ghost".into(),
+                    },
+                    LintFinding::DependsOnDangling {
+                        item_id: "b".into(),
+                        missing: "ghost".into(),
+                    },
+                ],
+            ),
+            // A dangling id on a transitive dependency is reported on its owner.
+            (
+                vec![
+                    depending("a", BacklogState::Now, 1, &["b"]),
+                    depending("b", BacklogState::Now, 2, &["ghost"]),
+                ],
+                vec![LintFinding::DependsOnDangling {
+                    item_id: "b".into(),
+                    missing: "ghost".into(),
+                }],
+            ),
+            // A self-edge on b does not suppress a's separate cycle finding.
+            (
+                vec![
+                    depending("a", BacklogState::Now, 1, &["b"]),
+                    depending("b", BacklogState::Now, 2, &["a", "b"]),
+                ],
+                vec![
+                    LintFinding::DependsOnSelfEdge {
+                        item_id: "b".into(),
+                    },
+                    LintFinding::DependsOnCycle {
+                        item_id: "a".into(),
+                        path: strings(&["a", "b", "a"]),
+                    },
+                ],
+            ),
+            // Cycles and a dangling id report in finding-kind order, then item id.
+            (
+                vec![
+                    depending("a", BacklogState::Now, 1, &["b", "ghost"]),
+                    depending("b", BacklogState::Now, 2, &["a"]),
+                ],
+                vec![
+                    LintFinding::DependsOnCycle {
+                        item_id: "a".into(),
+                        path: strings(&["a", "b", "a"]),
+                    },
+                    LintFinding::DependsOnCycle {
+                        item_id: "b".into(),
+                        path: strings(&["b", "a", "b"]),
+                    },
+                    LintFinding::DependsOnDangling {
+                        item_id: "a".into(),
+                        missing: "ghost".into(),
+                    },
+                ],
+            ),
+            // One item set carrying every dependency finding kind beside a clean
+            // item that contributes nothing, ordered by kind then item id: the
+            // self-edge, then the two-item ring on both items, then the dangling
+            // ids — the two for `b-dangling` kept in its own `depends-on` order.
+            (
+                vec![
+                    depending("a-self", BacklogState::Now, 1, &["a-self"]),
+                    depending("a-cycle", BacklogState::Now, 2, &["b-cycle"]),
+                    depending("b-cycle", BacklogState::Now, 3, &["a-cycle"]),
+                    depending("a-dangling", BacklogState::Now, 4, &["ghost-one"]),
+                    depending(
+                        "b-dangling",
+                        BacklogState::Now,
+                        5,
+                        &["ghost-two", "ghost-three"],
+                    ),
+                    item("clean", BacklogState::Now, 6),
+                ],
+                vec![
+                    LintFinding::DependsOnSelfEdge {
+                        item_id: "a-self".into(),
+                    },
+                    LintFinding::DependsOnCycle {
+                        item_id: "a-cycle".into(),
+                        path: strings(&["a-cycle", "b-cycle", "a-cycle"]),
+                    },
+                    LintFinding::DependsOnCycle {
+                        item_id: "b-cycle".into(),
+                        path: strings(&["b-cycle", "a-cycle", "b-cycle"]),
+                    },
+                    LintFinding::DependsOnDangling {
+                        item_id: "a-dangling".into(),
+                        missing: "ghost-one".into(),
+                    },
+                    LintFinding::DependsOnDangling {
+                        item_id: "b-dangling".into(),
+                        missing: "ghost-two".into(),
+                    },
+                    LintFinding::DependsOnDangling {
+                        item_id: "b-dangling".into(),
+                        missing: "ghost-three".into(),
+                    },
+                ],
+            ),
+        ];
+        for (items, expected) in cases {
+            assert_eq!(
+                lint(&items, &HashSet::new(), &defined_kinds()),
+                expected,
+                "items {items:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lint_clean_single_item_per_state_decision_table() {
+        let cases: [(BacklogItem, HashSet<String>, Vec<LintFinding>); 5] = [
+            (item("one", BacklogState::Later, 1), HashSet::new(), vec![]),
+            (item("one", BacklogState::Next, 1), HashSet::new(), vec![]),
+            (item("one", BacklogState::Now, 1), HashSet::new(), vec![]),
+            (
+                doing_with("one", 1, None, None),
+                ["one".to_string()].into_iter().collect(),
+                vec![],
+            ),
+            (
+                BacklogItem {
+                    reason: Some(BacklogReason::Merged),
+                    ..item("one", BacklogState::Done, 1)
+                },
+                HashSet::new(),
+                vec![],
+            ),
+        ];
+        for (fixture, live, expected) in cases {
+            assert_eq!(
+                lint(std::slice::from_ref(&fixture), &live, &defined_kinds()),
+                expected,
+                "item {fixture:?}"
+            );
+        }
+
+        // A mixed consistent queue: equal ranks live in different states, the
+        // doing item's id names a live project, and the done item records its
+        // reason, so nothing is reported.
+        let mut done = item("finished", BacklogState::Done, 20);
+        done.reason = Some(BacklogReason::Merged);
+        let items = vec![
+            item("later-1", BacklogState::Later, 10),
+            item("later-2", BacklogState::Later, 20),
+            item("next-1", BacklogState::Next, 10),
+            item("now-1", BacklogState::Now, 10),
+            item("backlog-board", BacklogState::Doing, 10),
+            done,
+        ];
+        let live: HashSet<String> = ["backlog-board".to_string()].into_iter().collect();
+        assert!(lint(&items, &live, &defined_kinds()).is_empty());
     }
 }
 
 /// Two-or-more-unit wiring: the renderer feeding the parser, asserted as an
 /// exact round-trip back to the same item model.
 mod int {
+    use super::command::{
+        add_decision, complete_decision, move_decision, promote_decision, rm_decision,
+        update_decision,
+    };
     use super::*;
 
     #[test]
@@ -1103,56 +2511,6 @@ mod int {
             rank: 0,
             body: "A minimal item".into(),
             reason: None,
-            depends_on: Vec::new(),
-            kind: None,
-            ..Default::default()
-        });
-    }
-
-    #[test]
-    fn round_trips_an_item_with_a_kind() {
-        assert_round_trip(BacklogItem {
-            id: "round-trip".into(),
-            state: BacklogState::Next,
-            rank: 9,
-            body: "A spike to investigate".into(),
-            reason: None,
-            depends_on: Vec::new(),
-            kind: Some("spike".to_string()),
-            ..Default::default()
-        });
-    }
-
-    #[test]
-    fn round_trips_an_item_with_a_reason() {
-        assert_round_trip(BacklogItem {
-            id: "round-trip".into(),
-            state: BacklogState::Done,
-            rank: 100,
-            body: "Completed".into(),
-            reason: Some(BacklogReason::Merged),
-            depends_on: Vec::new(),
-            kind: None,
-            ..Default::default()
-        });
-    }
-
-    #[test]
-    fn legacy_bucket_line_does_not_round_trip() {
-        let content = "---\nstate: doing\nrank: 42\nbucket: next\n---\nClaimed by a project\n";
-        let item = BacklogItem::parse(Path::new("round-trip.md"), content).unwrap();
-        assert!(!item.render().contains("bucket:"));
-        assert_round_trip(item);
-    }
-
-    #[test]
-    fn round_trips_an_item_with_a_dropped_reason() {
-        assert_round_trip(BacklogItem {
-            id: "round-trip".into(),
-            state: BacklogState::Done,
-            rank: 7,
-            body: "Dropped after a project link".into(),
-            reason: Some(BacklogReason::Dropped),
             depends_on: Vec::new(),
             kind: None,
             ..Default::default()
@@ -1193,73 +2551,6 @@ mod int {
                 ..Default::default()
             });
         }
-    }
-
-    #[test]
-    fn ordered_walks_states_then_rank_then_id() {
-        // Deliberately shuffled across all five states, with equal-rank items
-        // in `now` to exercise the id tiebreak.
-        let items = vec![
-            item("done-8", BacklogState::Done, 8),
-            item("later-5", BacklogState::Later, 5),
-            item("next-3", BacklogState::Next, 3),
-            item("now-10", BacklogState::Now, 10),
-            item("doing-0", BacklogState::Doing, 0),
-            item("later-1", BacklogState::Later, 1),
-            item("now-2", BacklogState::Now, 2),
-            item("tie-b", BacklogState::Now, 5),
-            item("tie-a", BacklogState::Now, 5),
-        ];
-
-        let ids: Vec<&str> = ordered(&items)
-            .into_iter()
-            .map(|item| item.id.as_str())
-            .collect();
-
-        assert_eq!(
-            ids,
-            vec![
-                "later-1", "later-5", // later, rank ascending
-                "next-3",  // next
-                "now-2", "tie-a", "tie-b", "now-10",  // now, rank then id
-                "doing-0", // doing
-                "done-8",  // done
-            ]
-        );
-    }
-
-    #[test]
-    fn move_item_rebuckets_only_the_moved_item() {
-        // Move into `now` when it already holds neighbours at ranks 100 and
-        // 200: the moved item slots between them, carrying its identity over.
-        let source = BacklogItem {
-            id: "move-me".into(),
-            state: BacklogState::Later,
-            rank: 1,
-            body: "Move me".into(),
-            reason: None,
-            depends_on: Vec::new(),
-            kind: None,
-            ..Default::default()
-        };
-        let moved = move_item(&source, BacklogState::Now, Some(100), Some(200));
-        assert_eq!(moved.state, BacklogState::Now);
-        assert_eq!(moved.rank, 150);
-        assert_eq!(moved.id, source.id);
-        assert_eq!(moved.body, source.body);
-        assert_eq!(moved.reason, source.reason);
-        // The source is untouched, so no other item is renumbered.
-        assert_eq!(source.state, BacklogState::Later);
-        assert_eq!(source.rank, 1);
-
-        // Move back out of `now` to the top of `later` (no `prev` neighbour).
-        let leaving_now = item("leaving-now", BacklogState::Now, 200);
-        let moved_out = move_item(&leaving_now, BacklogState::Later, None, Some(10));
-        assert_eq!(moved_out.state, BacklogState::Later);
-        assert_eq!(moved_out.rank, 10 - 1024);
-        assert_eq!(moved_out.id, "leaving-now");
-        assert_eq!(leaving_now.state, BacklogState::Now);
-        assert_eq!(leaving_now.rank, 200);
     }
 
     #[test]
@@ -1359,5 +2650,1154 @@ mod int {
         let parsed = BacklogItem::parse(Path::new("round-trip.md"), &legacy.render()).unwrap();
         assert_eq!(parsed.substate, None);
         assert_eq!(parsed, legacy);
+    }
+
+    #[test]
+    fn doing_substate_label_decision_table() {
+        let all = vec![
+            item("done", BacklogState::Done, 1),
+            item("open", BacklogState::Now, 1),
+        ];
+        let cases: [DoingSubstateCase; 10] = [
+            (None, None, &[], "active"),
+            (Some(DoingStatus::Active), None, &[], "active"),
+            (
+                Some(DoingStatus::Active),
+                Some(BlockedReason::Explicit("ignored".into())),
+                &[],
+                "active",
+            ),
+            (Some(DoingStatus::Blocked), None, &[], "blocked"),
+            (
+                Some(DoingStatus::Blocked),
+                Some(BlockedReason::Explicit("reprioritised".into())),
+                &[],
+                "blocked (reprioritised)",
+            ),
+            (
+                Some(DoingStatus::Blocked),
+                Some(BlockedReason::Dependency),
+                &["open", "done"],
+                "blocked by open",
+            ),
+            (
+                Some(DoingStatus::Blocked),
+                Some(BlockedReason::Dependency),
+                &["open", "open"],
+                "blocked by open, open",
+            ),
+            (
+                Some(DoingStatus::Blocked),
+                Some(BlockedReason::Dependency),
+                &["done"],
+                "blocked (resolved, awaiting the slot)",
+            ),
+            (
+                Some(DoingStatus::Blocked),
+                Some(BlockedReason::Dependency),
+                &[],
+                "blocked (resolved, awaiting the slot)",
+            ),
+            (
+                Some(DoingStatus::Blocked),
+                Some(BlockedReason::Dependency),
+                &["ghost", "open"],
+                "blocked by ghost, open",
+            ),
+        ];
+        for (substate, blocked_reason, depends_on, expected) in cases {
+            let work = BacklogItem {
+                substate,
+                blocked_reason,
+                depends_on: strings(depends_on),
+                ..item("work", BacklogState::Doing, 1)
+            };
+            assert_eq!(
+                doing_substate_label(&work, &all),
+                expected,
+                "depends_on {depends_on:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_list_compact_decision_table() {
+        let queue = vec![
+            BacklogItem {
+                body: "later body".into(),
+                depends_on: strings(&["w"]),
+                ..item("l", BacklogState::Later, 5)
+            },
+            BacklogItem {
+                body: "next body".into(),
+                kind: None,
+                ..item("n", BacklogState::Next, 1)
+            },
+            BacklogItem {
+                body: "line1\nline2\ttab\\slash".into(),
+                ..item("w", BacklogState::Now, 3)
+            },
+            BacklogItem {
+                body: "working".into(),
+                ..item("d1", BacklogState::Doing, 1)
+            },
+            BacklogItem {
+                body: "explicit block".into(),
+                substate: Some(DoingStatus::Blocked),
+                blocked_reason: Some(BlockedReason::Explicit("reprioritised".into())),
+                ..item("d2", BacklogState::Doing, 2)
+            },
+            BacklogItem {
+                body: "dep block".into(),
+                substate: Some(DoingStatus::Blocked),
+                blocked_reason: Some(BlockedReason::Dependency),
+                depends_on: strings(&["w", "l"]),
+                ..item("d3", BacklogState::Doing, 3)
+            },
+            BacklogItem {
+                body: "resolved block".into(),
+                substate: Some(DoingStatus::Blocked),
+                blocked_reason: Some(BlockedReason::Dependency),
+                depends_on: strings(&["done-m"]),
+                ..item("d4", BacklogState::Doing, 4)
+            },
+            BacklogItem {
+                body: "no record".into(),
+                substate: Some(DoingStatus::Blocked),
+                ..item("d5", BacklogState::Doing, 5)
+            },
+            BacklogItem {
+                body: "legacy done".into(),
+                kind: None,
+                reason: None,
+                ..item("done-x", BacklogState::Done, 1)
+            },
+            BacklogItem {
+                body: "finished".into(),
+                reason: Some(BacklogReason::Merged),
+                depends_on: strings(&["w"]),
+                ..item("done-m", BacklogState::Done, 2)
+            },
+            BacklogItem {
+                body: "dropped".into(),
+                reason: Some(BacklogReason::Dropped),
+                ..item("done-d", BacklogState::Done, 3)
+            },
+        ];
+        let expected = [
+            "id\tkind\tstate\tblocked\treason\tbody\tdepends-on",
+            "l\tfeature\tlater\t\t\tlater body\tw",
+            "n\t\tnext\t\t\tnext body\t",
+            "w\tfeature\tnow\t\t\tline1\\nline2\\ttab\\\\slash\t",
+            "d1\tfeature\tdoing\tactive\t\tworking\t",
+            "d2\tfeature\tdoing\tblocked (reprioritised)\t\texplicit block\t",
+            "d3\tfeature\tdoing\tblocked by w, l\t\tdep block\tw, l",
+            "d4\tfeature\tdoing\tblocked (resolved, awaiting the slot)\t\tresolved block\tdone-m",
+            "d5\tfeature\tdoing\tblocked\t\tno record\t",
+            "done-x\t\tdone\t\t\t\t",
+            "done-m\tfeature\tdone\tblocked\tmerged\t\tw",
+            "done-d\tfeature\tdone\t\tdropped\t\t",
+        ]
+        .join("\n")
+            + "\n";
+        assert_eq!(render_list(&queue, false), expected);
+    }
+
+    #[test]
+    fn render_list_full_decision_table() {
+        let queue = vec![
+            BacklogItem {
+                body: "pending".into(),
+                ..item("w", BacklogState::Now, 1)
+            },
+            BacklogItem {
+                body: "finished\nbody".into(),
+                reason: Some(BacklogReason::Merged),
+                depends_on: strings(&["w", "ghost"]),
+                ..item("done-m", BacklogState::Done, 1)
+            },
+            BacklogItem {
+                body: "all clear".into(),
+                reason: Some(BacklogReason::Dropped),
+                depends_on: strings(&["done-m"]),
+                ..item("done-all", BacklogState::Done, 2)
+            },
+            BacklogItem {
+                body: "legacy\ttab".into(),
+                kind: None,
+                reason: None,
+                ..item("done-x", BacklogState::Done, 0)
+            },
+        ];
+        let expected = [
+            "id\tkind\tstate\tblocked\treason\tbody\tdepends-on",
+            "w\tfeature\tnow\t\t\tpending\t",
+            "done-x\t\tdone\t\t\tlegacy\\ttab\t",
+            "done-m\tfeature\tdone\tblocked\tblocked by w, ghost\tfinished\\nbody\tw, ghost",
+            "done-all\tfeature\tdone\t\t\tall clear\tdone-m",
+        ]
+        .join("\n")
+            + "\n";
+        assert_eq!(render_list(&queue, true), expected);
+        assert_eq!(
+            render_list(&[], false),
+            "id\tkind\tstate\tblocked\treason\tbody\tdepends-on\n"
+        );
+        assert_eq!(
+            render_list(&[], true),
+            "id\tkind\tstate\tblocked\treason\tbody\tdepends-on\n"
+        );
+    }
+
+    #[test]
+    fn render_board_compact_decision_table() {
+        let queue = vec![
+            BacklogItem {
+                body: "later body".into(),
+                depends_on: strings(&["w"]),
+                ..item("l", BacklogState::Later, 5)
+            },
+            BacklogItem {
+                body: "next\nbody".into(),
+                kind: None,
+                ..item("n", BacklogState::Next, 1)
+            },
+            BacklogItem {
+                body: "now body".into(),
+                ..item("w", BacklogState::Now, 3)
+            },
+            BacklogItem {
+                body: "doing\tbody".into(),
+                ..item("d1", BacklogState::Doing, 1)
+            },
+            BacklogItem {
+                body: "explicit".into(),
+                substate: Some(DoingStatus::Blocked),
+                blocked_reason: Some(BlockedReason::Explicit("reprioritised".into())),
+                ..item("d2", BacklogState::Doing, 2)
+            },
+            BacklogItem {
+                body: "dep".into(),
+                substate: Some(DoingStatus::Blocked),
+                blocked_reason: Some(BlockedReason::Dependency),
+                depends_on: strings(&["w", "l"]),
+                ..item("d3", BacklogState::Doing, 3)
+            },
+            BacklogItem {
+                body: "resolved".into(),
+                substate: Some(DoingStatus::Blocked),
+                blocked_reason: Some(BlockedReason::Dependency),
+                depends_on: strings(&["done-m"]),
+                ..item("d4", BacklogState::Doing, 4)
+            },
+            BacklogItem {
+                body: "no record".into(),
+                substate: Some(DoingStatus::Blocked),
+                ..item("d5", BacklogState::Doing, 5)
+            },
+            BacklogItem {
+                body: "legacy done".into(),
+                kind: None,
+                reason: None,
+                ..item("done-x", BacklogState::Done, 1)
+            },
+            BacklogItem {
+                body: "finished\nbody".into(),
+                reason: Some(BacklogReason::Merged),
+                depends_on: strings(&["w"]),
+                ..item("done-m", BacklogState::Done, 2)
+            },
+            BacklogItem {
+                body: "dropped\tdetail".into(),
+                reason: Some(BacklogReason::Dropped),
+                depends_on: strings(&["done-m"]),
+                ..item("done-d", BacklogState::Done, 3)
+            },
+        ];
+        let expected = [
+            "later",
+            "  l\t[feature]\tlater body",
+            "next",
+            "  n\t[]\tnext\\nbody",
+            "now",
+            "  w\t[feature]\tnow body",
+            "doing",
+            "  d1\t[feature]\tdoing\\tbody\tactive",
+            "  d2\t[feature]\texplicit\tblocked (reprioritised)",
+            "  d3\t[feature]\tdep\tblocked by w, l",
+            "  d4\t[feature]\tresolved\tblocked (resolved, awaiting the slot)",
+            "  d5\t[feature]\tno record\tblocked",
+            "done",
+            "  done-x\t[]\t",
+            "  done-m\t[feature]\tmerged\tblocked by w",
+            "  done-d\t[feature]\tdropped",
+        ]
+        .join("\n")
+            + "\n";
+        assert_eq!(render_board(&queue, false), expected);
+    }
+
+    #[test]
+    fn render_board_full_renders_escaped_bodies_and_keeps_done_blocked_suffix() {
+        let queue = vec![
+            BacklogItem {
+                body: "doing\nbody".into(),
+                ..item("d", BacklogState::Doing, 1)
+            },
+            BacklogItem {
+                body: "finished\nbody".into(),
+                reason: Some(BacklogReason::Merged),
+                depends_on: strings(&["open"]),
+                ..item("done-m", BacklogState::Done, 1)
+            },
+            BacklogItem {
+                body: "done\tdetail".into(),
+                kind: None,
+                reason: None,
+                ..item("done-x", BacklogState::Done, 2)
+            },
+        ];
+        let expected = [
+            "later",
+            "next",
+            "now",
+            "doing",
+            "  d\t[feature]\tdoing\\nbody\tactive",
+            "done",
+            "  done-m\t[feature]\tfinished\\nbody\tblocked by open",
+            "  done-x\t[]\tdone\\tdetail",
+        ]
+        .join("\n")
+            + "\n";
+        assert_eq!(render_board(&queue, true), expected);
+        assert_eq!(render_board(&[], false), "later\nnext\nnow\ndoing\ndone\n");
+        assert_eq!(render_board(&[], true), "later\nnext\nnow\ndoing\ndone\n");
+    }
+
+    #[test]
+    fn select_archive_accepts_done_ids_in_caller_order_deduped() {
+        let queue = vec![
+            item("a", BacklogState::Done, 1),
+            item("b", BacklogState::Done, 2),
+            item("c", BacklogState::Now, 1),
+        ];
+        let dir = Path::new("apg/backlog");
+        let probes = std::cell::Cell::new(0);
+        let selected = select_archive(&queue, dir, &strings(&["b", "a", "b"]), |_: &Path| {
+            probes.set(probes.get() + 1);
+            false
+        })
+        .unwrap();
+        assert_eq!(selected, ["b", "a"]);
+        assert_eq!(probes.get(), 2);
+    }
+
+    #[test]
+    fn select_archive_refuses_invalid_missing_and_non_done_ids() {
+        let queue = vec![
+            item("done", BacklogState::Done, 1),
+            item("open", BacklogState::Now, 1),
+        ];
+        let dir = Path::new("apg/backlog");
+
+        let err =
+            select_archive(&queue, dir, &strings(&["../escape"]), |_: &Path| false).unwrap_err();
+        assert_eq!(err.to_string(), "invalid backlog item id `../escape`");
+
+        let err = select_archive(&queue, dir, &strings(&["ghost"]), |_: &Path| false).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "backlog item `ghost` not found at apg/backlog/ghost.md"
+        );
+
+        let expected_open = "refused: backlog item `open` is `now`, not `done` — only a `done` item can be archived";
+        let err = select_archive(&queue, dir, &strings(&["open"]), |_: &Path| false).unwrap_err();
+        assert_eq!(err.to_string(), expected_open);
+
+        // The first failing argument wins, in caller order.
+        let err = select_archive(&queue, dir, &strings(&["open", "ghost"]), |_: &Path| false)
+            .unwrap_err();
+        assert_eq!(err.to_string(), expected_open);
+    }
+
+    #[test]
+    fn select_archive_refuses_an_existing_archive_file() {
+        let queue = vec![
+            item("a", BacklogState::Done, 1),
+            item("b", BacklogState::Done, 2),
+        ];
+        let dir = Path::new("apg/backlog");
+        let err = select_archive(&queue, dir, &strings(&["a", "b"]), |path: &Path| {
+            path == Path::new("apg/backlog/archive/b.md")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "refused: the archive file `apg/backlog/archive/b.md` already exists"
+        );
+    }
+
+    #[test]
+    fn select_prune_explicit_ids_select_in_caller_order_and_rewrite_dependents() {
+        let queue = vec![
+            BacklogItem {
+                depends_on: strings(&["b", "a", "b"]),
+                ..item("now-c", BacklogState::Now, 1)
+            },
+            BacklogItem {
+                depends_on: strings(&["b"]),
+                ..item("later-x", BacklogState::Later, 1)
+            },
+            item("a", BacklogState::Done, 1),
+            BacklogItem {
+                depends_on: strings(&["a"]),
+                ..item("b", BacklogState::Done, 2)
+            },
+            BacklogItem {
+                depends_on: strings(&["a"]),
+                ..item("c", BacklogState::Done, 3)
+            },
+        ];
+        let (selected, rewrites) = select_prune(
+            &queue,
+            Path::new("apg/backlog"),
+            &strings(&["b", "a", "b"]),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(selected, ["b", "a"]);
+        let rewritten: Vec<(&str, Vec<String>)> = rewrites
+            .iter()
+            .map(|(item, removed)| (item.id.as_str(), removed.clone()))
+            .collect();
+        assert_eq!(
+            rewritten,
+            vec![
+                ("later-x", strings(&["b"])),
+                ("now-c", strings(&["b", "a"])),
+                ("c", strings(&["a"])),
+            ]
+        );
+    }
+
+    #[test]
+    fn select_prune_keep_done_keeps_the_first_n_in_queue_order() {
+        let queue = vec![
+            item("done-2", BacklogState::Done, 2),
+            BacklogItem {
+                depends_on: strings(&["done-1", "done-3"]),
+                ..item("dep", BacklogState::Now, 1)
+            },
+            item("done-1", BacklogState::Done, 1),
+            item("done-3", BacklogState::Done, 3),
+            item("open", BacklogState::Now, 2),
+        ];
+        let dir = Path::new("apg/backlog");
+
+        let (selected, rewrites) = select_prune(&queue, dir, &[], Some(1), None).unwrap();
+        assert_eq!(selected, ["done-2", "done-3"]);
+        assert_eq!(rewrites.len(), 1);
+        assert_eq!(rewrites[0].0.id, "dep");
+        assert_eq!(rewrites[0].1, ["done-3"]);
+
+        let (selected, rewrites) = select_prune(&queue, dir, &[], Some(0), None).unwrap();
+        assert_eq!(selected, ["done-1", "done-2", "done-3"]);
+        assert_eq!(rewrites.len(), 1);
+        assert_eq!(rewrites[0].1, ["done-1", "done-3"]);
+
+        let (selected, rewrites) = select_prune(&queue, dir, &[], Some(5), None).unwrap();
+        assert!(selected.is_empty());
+        assert!(rewrites.is_empty());
+    }
+
+    #[test]
+    fn select_prune_reason_selects_matching_done_items() {
+        let queue = vec![
+            BacklogItem {
+                reason: Some(BacklogReason::Merged),
+                ..item("done-m1", BacklogState::Done, 1)
+            },
+            BacklogItem {
+                reason: Some(BacklogReason::Dropped),
+                ..item("done-d", BacklogState::Done, 2)
+            },
+            BacklogItem {
+                reason: Some(BacklogReason::Merged),
+                ..item("done-m2", BacklogState::Done, 3)
+            },
+            item("done-legacy", BacklogState::Done, 4),
+            BacklogItem {
+                reason: Some(BacklogReason::Merged),
+                ..item("open-m", BacklogState::Now, 1)
+            },
+        ];
+        let dir = Path::new("apg/backlog");
+
+        let (selected, _) =
+            select_prune(&queue, dir, &[], None, Some(BacklogReason::Merged)).unwrap();
+        assert_eq!(selected, ["done-m1", "done-m2"]);
+
+        let (selected, _) =
+            select_prune(&queue, dir, &[], None, Some(BacklogReason::Dropped)).unwrap();
+        assert_eq!(selected, ["done-d"]);
+
+        let (selected, rewrites) = select_prune(&queue, dir, &[], None, None).unwrap();
+        assert!(selected.is_empty());
+        assert!(rewrites.is_empty());
+    }
+
+    #[test]
+    fn select_prune_explicit_wins_over_keep_done_and_reason() {
+        let queue = vec![
+            item("done-1", BacklogState::Done, 1),
+            BacklogItem {
+                reason: Some(BacklogReason::Merged),
+                ..item("done-2", BacklogState::Done, 2)
+            },
+        ];
+        let dir = Path::new("apg/backlog");
+
+        let (selected, _) = select_prune(
+            &queue,
+            dir,
+            &strings(&["done-1"]),
+            Some(0),
+            Some(BacklogReason::Merged),
+        )
+        .unwrap();
+        assert_eq!(selected, ["done-1"]);
+
+        // An empty explicit list falls through to keep_done before reason.
+        let (selected, _) =
+            select_prune(&queue, dir, &[], Some(0), Some(BacklogReason::Merged)).unwrap();
+        assert_eq!(selected, ["done-1", "done-2"]);
+    }
+
+    #[test]
+    fn select_prune_refuses_invalid_missing_and_non_done_explicit_ids() {
+        let queue = vec![
+            item("done", BacklogState::Done, 1),
+            item("open", BacklogState::Now, 1),
+        ];
+        let dir = Path::new("apg/backlog");
+
+        let err = select_prune(&queue, dir, &strings(&["../escape"]), None, None).unwrap_err();
+        assert_eq!(err.to_string(), "invalid backlog item id `../escape`");
+
+        let err = select_prune(&queue, dir, &strings(&["ghost"]), None, None).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "backlog item `ghost` not found at apg/backlog/ghost.md"
+        );
+
+        let err = select_prune(&queue, dir, &strings(&["open"]), None, None).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "refused: backlog item `open` is `now`, not `done` — only a `done` item can be pruned"
+        );
+
+        // Explicit ids are validated before keep_done/reason are consulted.
+        let err = select_prune(
+            &queue,
+            dir,
+            &strings(&["ghost"]),
+            Some(0),
+            Some(BacklogReason::Merged),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "backlog item `ghost` not found at apg/backlog/ghost.md"
+        );
+    }
+
+    #[test]
+    fn round_trips_rank_edge_values_table() {
+        for rank in [-1, -1024, 0, 1, i64::MAX, i64::MIN] {
+            assert_round_trip(BacklogItem {
+                id: "round-trip".into(),
+                state: BacklogState::Next,
+                rank,
+                body: format!("rank {rank}"),
+                reason: None,
+                depends_on: Vec::new(),
+                kind: None,
+                ..Default::default()
+            });
+        }
+    }
+
+    #[test]
+    fn round_trips_body_edge_shapes_table() {
+        for body in [
+            "",
+            "\n",
+            "\nbody\n",
+            "line\n\nline",
+            "---\nstate: later\nrank: 1\n---\nnot front matter",
+            "  indented body  ",
+        ] {
+            assert_round_trip(BacklogItem {
+                id: "round-trip".into(),
+                state: BacklogState::Now,
+                rank: 1,
+                body: body.into(),
+                reason: None,
+                depends_on: Vec::new(),
+                kind: None,
+                ..Default::default()
+            });
+        }
+    }
+
+    #[test]
+    fn round_trips_an_item_with_every_optional_field_set() {
+        assert_round_trip(BacklogItem {
+            id: "round-trip".into(),
+            state: BacklogState::Done,
+            rank: 42,
+            body: "Every field\nsecond line".into(),
+            reason: Some(BacklogReason::Merged),
+            depends_on: vec!["dep-b".into(), "dep-a".into(), "dep-b".into()],
+            kind: Some("chore".into()),
+            substate: Some(DoingStatus::Blocked),
+            blocked_reason: Some(BlockedReason::Explicit("waiting on review".into())),
+        });
+
+        // A kind alone round-trips.
+        assert_round_trip(BacklogItem {
+            id: "round-trip".into(),
+            state: BacklogState::Next,
+            rank: 9,
+            body: "A spike to investigate".into(),
+            reason: None,
+            depends_on: Vec::new(),
+            kind: Some("spike".to_string()),
+            ..Default::default()
+        });
+
+        // A Merged reason alone round-trips.
+        assert_round_trip(BacklogItem {
+            id: "round-trip".into(),
+            state: BacklogState::Done,
+            rank: 100,
+            body: "Completed".into(),
+            reason: Some(BacklogReason::Merged),
+            depends_on: Vec::new(),
+            kind: None,
+            ..Default::default()
+        });
+
+        // A Dropped reason alone round-trips.
+        assert_round_trip(BacklogItem {
+            id: "round-trip".into(),
+            state: BacklogState::Done,
+            rank: 7,
+            body: "Dropped after a project link".into(),
+            reason: Some(BacklogReason::Dropped),
+            depends_on: Vec::new(),
+            kind: None,
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn legacy_bucket_line_never_reaches_the_rendered_item_table() {
+        for state in ["later", "next", "now", "doing", "done"] {
+            for bucket in ["now", "next", "someday"] {
+                let content = format!(
+                    "---\nstate: {state}\nrank: 6\nbucket: {bucket}\nkind: feature\n---\nlegacy body\n"
+                );
+                let parsed = BacklogItem::parse(Path::new("round-trip.md"), &content).unwrap();
+                let rendered = parsed.render();
+                assert!(
+                    !rendered.contains("bucket:"),
+                    "state {state} bucket {bucket}: {rendered}"
+                );
+                assert!(
+                    rendered.contains(&format!("state: {state}\n")),
+                    "state {state} bucket {bucket}: {rendered}"
+                );
+                let reparsed = BacklogItem::parse(Path::new("round-trip.md"), &rendered).unwrap();
+                assert_eq!(reparsed, parsed, "state {state} bucket {bucket}");
+            }
+        }
+
+        // A legacy bucket line never survives a parse → render → parse round-trip.
+        let content = "---\nstate: doing\nrank: 42\nbucket: next\n---\nClaimed by a project\n";
+        let item = BacklogItem::parse(Path::new("round-trip.md"), content).unwrap();
+        assert!(!item.render().contains("bucket:"));
+        assert_round_trip(item);
+    }
+
+    #[test]
+    fn move_decision_places_before_after_and_appends_table() {
+        let all = vec![
+            item("mover", BacklogState::Later, 5),
+            item("later-a", BacklogState::Later, 1),
+            item("now-a", BacklogState::Now, 10),
+            item("now-b", BacklogState::Now, 20),
+        ];
+        for (dest, before, after, expected_rank) in [
+            (BacklogState::Now, Some("now-b"), None, 15),
+            (BacklogState::Now, None, Some("now-a"), 15),
+            (BacklogState::Now, None, None, 1044),
+            // `before` wins when both neighbours are named.
+            (BacklogState::Now, Some("now-b"), Some("now-a"), 15),
+            // An empty destination bucket seeds the rank.
+            (BacklogState::Next, None, None, 1024),
+            (BacklogState::Later, None, Some("later-a"), 1025),
+        ] {
+            let moved = move_decision("mover", dest, before, after, &all).unwrap();
+            assert_eq!(moved.state, dest, "dest {dest:?}");
+            assert_eq!(
+                moved.rank, expected_rank,
+                "dest {dest:?} before {before:?} after {after:?}"
+            );
+            assert_eq!(moved.id, "mover");
+            assert_eq!(moved.body, "body of mover");
+            assert_eq!(moved.kind, Some("feature".into()));
+        }
+    }
+
+    #[test]
+    fn move_decision_refuses_done_terminal_source_table() {
+        let all = vec![item("finished", BacklogState::Done, 3)];
+        for dest in [
+            BacklogState::Later,
+            BacklogState::Next,
+            BacklogState::Now,
+            BacklogState::Doing,
+            BacklogState::Done,
+        ] {
+            let err = move_decision("finished", dest, None, None, &all)
+                .expect_err("moving a done item must refuse");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("`finished` is in `done`, and `done` is terminal"),
+                "dest {dest:?}: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn move_decision_refuses_claim_only_and_reasonless_done_destination_table() {
+        let all = vec![item("open", BacklogState::Now, 1)];
+        let err = move_decision("open", BacklogState::Doing, None, None, &all)
+            .expect_err("moving to doing must refuse");
+        assert!(
+            err.to_string()
+                .contains("`doing` is a claim-only destination"),
+            "{err}"
+        );
+        let err = move_decision("open", BacklogState::Done, None, None, &all)
+            .expect_err("moving to reason-less done must refuse");
+        assert!(
+            err.to_string()
+                .contains("`done` requires a recorded reason"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn move_decision_refuses_unknown_id_and_absent_destination_neighbour_table() {
+        let all = vec![
+            item("mover", BacklogState::Later, 5),
+            item("now-a", BacklogState::Now, 10),
+        ];
+        let err = move_decision("ghost", BacklogState::Now, None, None, &all)
+            .expect_err("an unknown id must refuse");
+        assert!(
+            err.to_string().contains("backlog item `ghost` not found"),
+            "{err}"
+        );
+        let err = move_decision("mover", BacklogState::Now, Some("now-b"), None, &all)
+            .expect_err("an absent before neighbour must refuse");
+        assert!(
+            err.to_string()
+                .contains("no `now` item `now-b` to place the move before"),
+            "{err}"
+        );
+        let err = move_decision("mover", BacklogState::Now, None, Some("now-zz"), &all)
+            .expect_err("an absent after neighbour must refuse");
+        assert!(
+            err.to_string()
+                .contains("no `now` item `now-zz` to place the move after"),
+            "{err}"
+        );
+        // The moved item is excluded from its own destination bucket.
+        let err = move_decision("mover", BacklogState::Later, Some("mover"), None, &all)
+            .expect_err("an item cannot neighbour itself");
+        assert!(
+            err.to_string()
+                .contains("no `later` item `mover` to place the move before"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn promote_decision_transition_and_refusal_table() {
+        let mut doing_reasoned = item("doing-reasoned", BacklogState::Doing, 5);
+        doing_reasoned.reason = Some(BacklogReason::Merged);
+        let all = vec![
+            item("later-a", BacklogState::Later, 1),
+            item("next-a", BacklogState::Next, 2),
+            item("now-a", BacklogState::Now, 3),
+            item("doing-a", BacklogState::Doing, 4),
+            doing_reasoned,
+            item("done-a", BacklogState::Done, 6),
+        ];
+        let cases: [(&str, Result<BacklogState, &str>); 7] = [
+            ("later-a", Ok(BacklogState::Next)),
+            ("next-a", Ok(BacklogState::Now)),
+            ("now-a", Err("`doing` is a claim-only destination")),
+            ("doing-a", Err("`done` requires a recorded reason")),
+            ("doing-reasoned", Ok(BacklogState::Done)),
+            ("done-a", Err("`done` is terminal")),
+            ("ghost", Err("backlog item `ghost` not found")),
+        ];
+        for (id, expected) in cases {
+            match (promote_decision(id, &all), expected) {
+                (Ok(promoted), Ok(state)) => {
+                    assert_eq!(promoted.state, state, "id `{id}`");
+                    let source = all.iter().find(|item| item.id == id).unwrap();
+                    assert_eq!(promoted.rank, source.rank, "id `{id}`");
+                    assert_eq!(promoted.id, id);
+                }
+                (Err(err), Err(fragment)) => {
+                    assert!(err.to_string().contains(fragment), "id `{id}`: {err}")
+                }
+                (result, expected) => panic!("id `{id}`: expected {expected:?}, got {result:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn complete_decision_refuses_missing_reason_and_non_merging_merged_table() {
+        let mut spike = item("spike-item", BacklogState::Doing, 3);
+        spike.kind = Some("spike".into());
+        let err = complete_decision(&spike, None, true).expect_err("no reason must refuse");
+        assert!(
+            err.to_string().contains("usage: apg backlog complete"),
+            "{err}"
+        );
+        let err = complete_decision(&spike, Some(BacklogReason::Merged), true)
+            .expect_err("--merged on a merge: false kind must refuse");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("merge: false") && msg.contains("--dropped"),
+            "{msg}"
+        );
+        // --dropped is the documented path for a non-merging kind.
+        let dropped = complete_decision(&spike, Some(BacklogReason::Dropped), true).unwrap();
+        assert_eq!(dropped.state, BacklogState::Done);
+        assert_eq!(dropped.reason, Some(BacklogReason::Dropped));
+        // --merged on a merging kind is accepted.
+        let feature = item("feature-item", BacklogState::Now, 4);
+        let merged = complete_decision(&feature, Some(BacklogReason::Merged), false).unwrap();
+        assert_eq!(merged.state, BacklogState::Done);
+        assert_eq!(merged.reason, Some(BacklogReason::Merged));
+        // An item with no kind line is never a non-merging kind.
+        let mut kindless = item("kindless", BacklogState::Now, 5);
+        kindless.kind = None;
+        let merged = complete_decision(&kindless, Some(BacklogReason::Merged), true).unwrap();
+        assert_eq!(merged.state, BacklogState::Done);
+        assert_eq!(merged.reason, Some(BacklogReason::Merged));
+    }
+
+    #[test]
+    fn update_decision_refuses_done_terminal_and_claim_only_state_table() {
+        let defined = defined_kinds();
+        let types_dir = Path::new("/repo/apg/types");
+        let mut closed = item("closed", BacklogState::Done, 2);
+        closed.reason = Some(BacklogReason::Merged);
+        let all = vec![item("open", BacklogState::Now, 1), closed];
+
+        for word in ["later", "next", "now", "doing"] {
+            let err = update_decision(
+                "closed",
+                None,
+                None,
+                Some(word),
+                None,
+                None,
+                &defined,
+                types_dir,
+                &all,
+            )
+            .expect_err("leaving done must refuse");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("`closed` is in `done`, and `done` is terminal"),
+                "word `{word}`: {msg}"
+            );
+        }
+        // A done item may stay done while another field changes.
+        let kept = update_decision(
+            "closed",
+            None,
+            Some("new body"),
+            Some("done"),
+            None,
+            None,
+            &defined,
+            types_dir,
+            &all,
+        )
+        .unwrap();
+        assert_eq!(kept.state, BacklogState::Done);
+        assert_eq!(kept.body, "new body");
+
+        let err = update_decision(
+            "open",
+            None,
+            None,
+            Some("doing"),
+            None,
+            None,
+            &defined,
+            types_dir,
+            &all,
+        )
+        .expect_err("moving to doing must refuse");
+        assert!(
+            err.to_string()
+                .contains("`doing` is a claim-only destination"),
+            "{err}"
+        );
+        let err = update_decision(
+            "open",
+            None,
+            None,
+            Some("done"),
+            None,
+            None,
+            &defined,
+            types_dir,
+            &all,
+        )
+        .expect_err("moving to reason-less done must refuse");
+        assert!(
+            err.to_string()
+                .contains("`done` requires a recorded reason"),
+            "{err}"
+        );
+        // An ordinary state update is accepted.
+        let moved = update_decision(
+            "open",
+            None,
+            None,
+            Some("later"),
+            None,
+            None,
+            &defined,
+            types_dir,
+            &all,
+        )
+        .unwrap();
+        assert_eq!(moved.state, BacklogState::Later);
+        // An unknown state word is refused.
+        let err = update_decision(
+            "open",
+            None,
+            None,
+            Some("someday"),
+            None,
+            None,
+            &defined,
+            types_dir,
+            &all,
+        )
+        .expect_err("an unknown state word must refuse");
+        assert!(
+            err.to_string().contains("unknown backlog state `someday`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn update_decision_refuses_a_dependency_cycle_table() {
+        let defined = defined_kinds();
+        let types_dir = Path::new("/repo/apg/types");
+        let mut b = item("b", BacklogState::Now, 2);
+        b.depends_on = vec!["a".into()];
+        let all = vec![item("a", BacklogState::Now, 1), b];
+
+        let self_dep = strings(&["a"]);
+        let err = update_decision(
+            "a",
+            None,
+            None,
+            None,
+            None,
+            Some(&self_dep),
+            &defined,
+            types_dir,
+            &all,
+        )
+        .expect_err("a self-edge must refuse");
+        assert!(
+            err.to_string().contains("`a` cannot depend on itself"),
+            "{err}"
+        );
+        let on_b = strings(&["b"]);
+        let err = update_decision(
+            "a",
+            None,
+            None,
+            None,
+            None,
+            Some(&on_b),
+            &defined,
+            types_dir,
+            &all,
+        )
+        .expect_err("closing the cycle must refuse");
+        assert!(
+            err.to_string()
+                .contains("would form a dependency cycle: a -> b -> a"),
+            "{err}"
+        );
+        // A valid dependency list is accepted, and an empty list clears it.
+        let on_ghost = strings(&["ghost"]);
+        let updated = update_decision(
+            "a",
+            None,
+            None,
+            None,
+            None,
+            Some(&on_ghost),
+            &defined,
+            types_dir,
+            &all,
+        )
+        .unwrap();
+        assert_eq!(updated.depends_on, ["ghost"]);
+        let cleared = update_decision(
+            "a",
+            None,
+            None,
+            None,
+            None,
+            Some(&[]),
+            &defined,
+            types_dir,
+            &all,
+        )
+        .unwrap();
+        assert!(cleared.depends_on.is_empty());
+    }
+
+    #[test]
+    fn add_decision_refuses_a_self_edge_or_cycle_dependency_table() {
+        let defined = defined_kinds();
+        let types_dir = Path::new("/repo/apg/types");
+        let a = item("a", BacklogState::Now, 1);
+        let mut b = item("b", BacklogState::Now, 2);
+        b.depends_on = vec!["c".into()];
+        let cyclic = vec![a.clone(), b];
+
+        let self_dep = strings(&["c"]);
+        let err = add_decision(
+            "c",
+            "feature",
+            "body",
+            BacklogState::Now,
+            None,
+            &self_dep,
+            &defined,
+            types_dir,
+            &cyclic,
+        )
+        .expect_err("a self-edge must refuse");
+        assert!(
+            err.to_string().contains("`c` cannot depend on itself"),
+            "{err}"
+        );
+        let on_b = strings(&["b"]);
+        let err = add_decision(
+            "c",
+            "feature",
+            "body",
+            BacklogState::Now,
+            None,
+            &on_b,
+            &defined,
+            types_dir,
+            &cyclic,
+        )
+        .expect_err("closing the cycle must refuse");
+        assert!(
+            err.to_string()
+                .contains("would form a dependency cycle: c -> b -> c"),
+            "{err}"
+        );
+
+        // Acyclic, dangling and explicit-rank additions are accepted.
+        let plain = vec![a, item("b", BacklogState::Now, 2)];
+        let on_a = strings(&["a"]);
+        let added = add_decision(
+            "c",
+            "feature",
+            "body",
+            BacklogState::Now,
+            None,
+            &on_a,
+            &defined,
+            types_dir,
+            &plain,
+        )
+        .unwrap();
+        assert_eq!(added.depends_on, ["a"]);
+        assert!(added.rank > 2, "appended past the bucket: {}", added.rank);
+        let on_ghost = strings(&["ghost"]);
+        let dangling = add_decision(
+            "c",
+            "feature",
+            "body",
+            BacklogState::Now,
+            None,
+            &on_ghost,
+            &defined,
+            types_dir,
+            &plain,
+        )
+        .unwrap();
+        assert_eq!(dangling.depends_on, ["ghost"]);
+        let explicit = add_decision(
+            "c",
+            "feature",
+            "body",
+            BacklogState::Next,
+            Some(77),
+            &[],
+            &defined,
+            types_dir,
+            &plain,
+        )
+        .unwrap();
+        assert_eq!(explicit.rank, 77);
+        assert_eq!(explicit.state, BacklogState::Next);
+    }
+
+    #[test]
+    fn rm_decision_refuses_while_a_dependent_names_the_item_table() {
+        let mut dep_a = item("dep-a", BacklogState::Now, 1);
+        dep_a.depends_on = vec!["target".into()];
+        let mut dep_b = item("dep-b", BacklogState::Next, 2);
+        dep_b.depends_on = vec!["target".into(), "other".into()];
+        let all = vec![dep_a, dep_b];
+
+        let err = rm_decision("target", &all).expect_err("a depended-on item must refuse");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("`target` is a dependency of `dep-a`, `dep-b`"),
+            "{msg}"
+        );
+        // A leaf item nobody names, an unknown id and an empty queue are removable.
+        rm_decision("dep-b", &all).expect("a leaf item is removable");
+        rm_decision("ghost", &all).expect("an unknown id is removable");
+        rm_decision("target", &[]).expect("an empty queue is removable");
     }
 }

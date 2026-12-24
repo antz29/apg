@@ -284,6 +284,31 @@
       "kind": "requires",
       "target": "requirements.requirement.project-cmd-e2e-in-process-opens-hold-the-rebuild-guard",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-store-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-verb-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-rendering-and-retention-selection-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-merge-driver-helpers-are-testable",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-tests-hold-floor",
+      "properties": {}
     }
   ],
   "in": []

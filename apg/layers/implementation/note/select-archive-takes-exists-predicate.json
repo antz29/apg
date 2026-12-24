@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "select-archive-takes-exists-predicate",
+  "body": "select_archive preserves the original per-arg archive_path.exists() check ordering by taking an archive_exists predicate from the caller (in-memory decision tables pass a pure closure); upgrade if the probe must move into the pure decision or the ordering changes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.select_archive",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

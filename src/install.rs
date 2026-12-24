@@ -1598,10 +1598,6 @@ pub fn scaffold_merge_driver(dir: &Path) -> anyhow::Result<bool> {
     Ok(changed)
 }
 
-/// The whole-directory `.gitignore` entry for the backlog queue in **local**
-/// mode (items are gitignored); durable mode removes it so items are tracked.
-const BACKLOG_GITIGNORE_ENTRY: &str = "apg/backlog/";
-
 /// Heals the backlog queue layout to the repository's committed mode
 /// (`apg/config.json`'s `durable` flag; absent = local). It is the backlog
 /// sibling of [`scaffold_gitignore`]/[`scaffold_merge_driver`], called by
@@ -1645,48 +1641,89 @@ pub fn scaffold_backlog_layout(dir: &Path) -> anyhow::Result<bool> {
             cfg_path.display()
         )
     })?;
-    let mut config_changed = false;
-    if !obj.contains_key("durable") {
-        obj.insert("durable".to_string(), serde_json::Value::Bool(durable));
-        config_changed = true;
+    let config_has_durable = obj.contains_key("durable");
+
+    // Gitignore: read the current content; the plan decides whether it changes.
+    let gi_path = dir.join(".gitignore");
+    let content = std::fs::read_to_string(&gi_path).unwrap_or_default();
+
+    // Tracking inputs: inside a git repository with a workdir and an index,
+    // capture the repo-relative backlog directory, whether it exists on disk,
+    // and the tracked backlog paths in the index.
+    let mut tracking_inputs: Option<(PathBuf, String, Vec<Vec<u8>>, bool)> = None;
+    if let Ok(repo) = git2::Repository::discover(dir)
+        && let Some(workdir) = repo.workdir().map(Path::to_path_buf)
+    {
+        let base = workdir.canonicalize().unwrap_or(workdir);
+        let backlog_abs = dir
+            .canonicalize()
+            .unwrap_or_else(|_| dir.to_path_buf())
+            .join(specs::LAYOUT)
+            .join("backlog");
+        let rel = backlog_abs
+            .strip_prefix(&base)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| PathBuf::from(specs::LAYOUT).join("backlog"))
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Ok(index) = repo.index() {
+            let prefix = format!("{rel}/");
+            let in_backlog = |path: &[u8]| {
+                let path = String::from_utf8_lossy(path);
+                path.as_ref() == rel.as_str() || path.starts_with(prefix.as_str())
+            };
+            let before: Vec<Vec<u8>> = index
+                .iter()
+                .filter(|e| in_backlog(&e.path))
+                .map(|e| e.path.clone())
+                .collect();
+            tracking_inputs = Some((base, rel, before, backlog_abs.is_dir()));
+        }
     }
+
+    // Pure plan over the snapshot; the repo/index apply and writes follow.
+    let (
+        plan_durable,
+        config_changed,
+        gitignore_new,
+        stage_backlog,
+        untrack_backlog,
+        stranded_archive,
+        plan_changed,
+    ) = if let Some((base, rel, before, backlog_dir_exists)) = &tracking_inputs {
+        let before_strings: Vec<String> = before
+            .iter()
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect();
+        crate::backlog::mode_switch_plan(
+            durable,
+            config_has_durable,
+            &content,
+            rel,
+            *backlog_dir_exists,
+            &before_strings,
+            |p| base.join(p).is_file(),
+        )
+    } else {
+        crate::backlog::mode_switch_plan(
+            durable,
+            config_has_durable,
+            &content,
+            "",
+            false,
+            &[],
+            |_| false,
+        )
+    };
+
     if config_changed {
+        obj.insert("durable".to_string(), serde_json::Value::Bool(plan_durable));
         let mut out = serde_json::to_string_pretty(&value)?;
         out.push('\n');
         std::fs::write(&cfg_path, out)?;
     }
-
-    // Gitignore: match the mode, whole-directory. Local keeps `apg/backlog/`
-    // present; durable removes only our line (idempotent both ways).
-    let gi_path = dir.join(".gitignore");
-    let content = std::fs::read_to_string(&gi_path).unwrap_or_default();
-    let is_backlog_line = |line: &str| {
-        line.trim().trim_end_matches('/') == BACKLOG_GITIGNORE_ENTRY.trim_end_matches('/')
-    };
-    let has_entry = content.lines().any(is_backlog_line);
-    let mut ignore_changed = false;
-    if durable {
-        if has_entry {
-            let kept: Vec<&str> = content
-                .lines()
-                .filter(|line| !is_backlog_line(line))
-                .collect();
-            let mut out = kept.join("\n");
-            if content.ends_with('\n') && !out.is_empty() {
-                out.push('\n');
-            }
-            std::fs::write(&gi_path, out)?;
-            ignore_changed = true;
-        }
-    } else if !has_entry {
-        let mut out = content;
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(BACKLOG_GITIGNORE_ENTRY);
-        out.push('\n');
+    if let Some(out) = gitignore_new {
         std::fs::write(&gi_path, out)?;
-        ignore_changed = true;
     }
 
     // Tracking: switch the whole directory in one step so no item is left
@@ -1695,68 +1732,38 @@ pub fn scaffold_backlog_layout(dir: &Path) -> anyhow::Result<bool> {
     // Skipped outside a git repository, so the pre-git init bootstrap still
     // succeeds; the index write is idempotent.
     let mut tracked_changed = false;
-    if let Ok(repo) = git2::Repository::discover(dir)
-        && let Some(workdir) = repo.workdir()
+    if let Some((_, rel, before, _)) = tracking_inputs
+        && let Ok(repo) = git2::Repository::discover(dir)
+        && let Ok(mut index) = repo.index()
     {
-        let base = workdir
-            .canonicalize()
-            .unwrap_or_else(|_| workdir.to_path_buf());
-        let backlog_abs = dir
-            .canonicalize()
-            .unwrap_or_else(|_| dir.to_path_buf())
-            .join(specs::LAYOUT)
-            .join("backlog");
-        let rel = backlog_abs
-            .strip_prefix(&base)
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|_| PathBuf::from(specs::LAYOUT).join("backlog"))
-            .to_string_lossy()
-            .replace('\\', "/");
         let prefix = format!("{rel}/");
         let in_backlog = |path: &[u8]| {
             let path = String::from_utf8_lossy(path);
             path.as_ref() == rel.as_str() || path.starts_with(prefix.as_str())
         };
-        if let Ok(mut index) = repo.index() {
-            let before: Vec<Vec<u8>> = index
-                .iter()
-                .filter(|e| in_backlog(&e.path))
-                .map(|e| e.path.clone())
-                .collect();
-            let mut stranded_archive: Vec<String> = Vec::new();
-            if durable {
-                if backlog_abs.is_dir() {
-                    index.add_all([rel.as_str()], git2::IndexAddOption::FORCE, None)?;
-                }
-            } else {
-                index.remove_all([rel.as_str()], None)?;
-                let archive_prefix = format!("{prefix}archive/");
-                stranded_archive = before
-                    .iter()
-                    .map(|p| String::from_utf8_lossy(p).into_owned())
-                    .filter(|p| p.starts_with(&archive_prefix) && base.join(p).is_file())
-                    .collect();
-                stranded_archive.sort();
-                stranded_archive.dedup();
-            }
-            let after: Vec<Vec<u8>> = index
-                .iter()
-                .filter(|e| in_backlog(&e.path))
-                .map(|e| e.path.clone())
-                .collect();
-            tracked_changed = before != after;
-            if tracked_changed {
-                index.write()?;
-            }
-            for path in &stranded_archive {
-                eprintln!(
-                    "warning: local backlog mode leaves archive path {path} untracked on disk (dropped from the index; the file is kept)"
-                );
-            }
+        if stage_backlog {
+            index.add_all([rel.as_str()], git2::IndexAddOption::FORCE, None)?;
+        }
+        if untrack_backlog {
+            index.remove_all([rel.as_str()], None)?;
+        }
+        let after: Vec<Vec<u8>> = index
+            .iter()
+            .filter(|e| in_backlog(&e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        tracked_changed = before != after;
+        if tracked_changed {
+            index.write()?;
+        }
+        for path in &stranded_archive {
+            eprintln!(
+                "warning: local backlog mode leaves archive path {path} untracked on disk (dropped from the index; the file is kept)"
+            );
         }
     }
 
-    Ok(config_changed || ignore_changed || tracked_changed)
+    Ok(plan_changed || tracked_changed)
 }
 
 #[cfg(test)]

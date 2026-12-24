@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "inline-id-validation-duplicates",
+  "body": "FsBacklogStore::load_item, FsBacklogStore::write_item, FsBacklogStore::delete_item and MemBacklogStore::write_item keep their own inline id-validation, and project_cmd/backlog.rs holds a private validate_id copy; all duplicate rust.apg.backlog.command.validate_id and can drift. Collapse them into the command-core function when a task owns those edges.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.store.FsBacklogStore",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

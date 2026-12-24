@@ -174,6 +174,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-list-carries-full-depends-on",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-rendering-and-retention-selection-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-verb-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-decision-tests-need-no-branch-database",
+      "properties": {}
     }
   ],
   "in": [

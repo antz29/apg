@@ -114,6 +114,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.defect-deferral-is-its-queue-state",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-verb-decisions-are-pure",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-store-is-injectable",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-decision-tests-need-no-branch-database",
+      "properties": {}
     }
   ],
   "in": [

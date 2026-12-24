@@ -2,12 +2,12 @@
   "layer": "implementation",
   "type": "note",
   "name": "board-blocked-cell-is-one-trailing-reason-cell",
-  "body": "A blocked item on the board grows one trailing `blocked by <ids>` cell rather than a discrete blockedness column beside the list's separate `blocked` and `reason` cells. The board row is `  <id>\\t[<kind>]\\t<third cell>{blocked suffix}` (the `kind` tag inserted by the typed-item change-set), so field 3 (1-based) is the escaped body for non-`done` rows and for every row under `--full`, and the completion reason (`merged`/`dropped`, empty for a legacy reason-less `done` item) for a default compact `done` row; an unblocked row carries the `[<kind>]` cell (an empty `[]` for a legacy kind-less item). The trailing-cell design still keeps the reason in one cell and leaves the third cell the last content field before that suffix, so a reader keying on the id (field 1) or the kind tag stays valid and must read field 3 according to the row's kind and whether `--full` was passed. The trade: a machine consumer must parse the reason text to learn blockedness rather than reading a marker. Upgrade route: add a discrete marker cell only if a consumer needs blockedness apart from the reason, which would also mean revisiting the row-shape assertions in `tests/backlog_e2e.rs`.",
+  "body": "A blocked item on the board grows one trailing `blocked by <ids>` cell rather than a discrete blockedness column beside the list's separate `blocked` and `reason` cells. The board row is `  <id>\\t[<kind>]\\t<third cell>{blocked suffix}` (the bracketed kind tag), so field 3 (1-based) is the escaped body for non-`done` rows and for every row under `--full`, and the completion reason (`merged`/`dropped`, empty for a legacy reason-less `done` item) for a default compact `done` row; an unblocked row carries the `[<kind>]` cell (an empty `[]` for a legacy kind-less item). The trailing-cell design still keeps the reason in one cell and leaves the third cell the last content field before that suffix, so a reader keying on the id (field 1) or the kind tag stays valid and must read field 3 according to the row's kind and whether `--full` was passed. The trade: a machine consumer must parse the reason text to learn blockedness rather than reading a marker. Upgrade route: add a discrete marker cell only if a consumer needs blockedness apart from the reason, which would also mean revisiting the row-shape assertions in `src/backlog/tests.rs`. The board renderer also orders the full item list once via `ordered(items)` and then filters per state (one sort, not five); upgrade if rendering needs per-state ordering or the full-list sort becomes a measured cost.",
   "properties": {},
   "out": [
     {
       "kind": "details",
-      "target": "rust.apg.backlog_cmd.backlog_board",
+      "target": "rust.apg.backlog.render_board",
       "properties": {}
     }
   ],

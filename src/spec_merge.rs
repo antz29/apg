@@ -10,9 +10,10 @@
 //! [`crate::layers::merge::merge`], validated with the same durable-spec
 //! validators the write path uses, and then serialized into `%A` with
 //! [`crate::layers::node_file::render_node`] (the canonical serializer);
-//! an `apg/backlog/**` item file is merged structurally by
-//! [`merge_backlog_item`] through the backlog item parser/serializer. Either
-//! branch writes `%A` — the file git reads back. Any conflict or invalid result
+//! an `apg/backlog/**` item file has its `%O`/`%A`/`%B` paths read and parsed
+//! here into backlog items (synthesizing the empty base for an add/add merge)
+//! and is merged structurally by the pure [`merge_backlog_item`] decision.
+//! Either branch writes `%A` — the file git reads back. Any conflict or invalid result
 //! is an error — a non-zero exit leaves the path conflicted rather than landing
 //! a conflicting or invalid file.
 
@@ -32,7 +33,9 @@ use crate::specs;
 /// path). Under a real merge `%A` is a temporary file, so the driver routes on
 /// `%P` when present; a direct invocation passes the real path as `%A` and
 /// omits `%P`. Either way the merged result is written back to `%A`, the file
-/// git reads.
+/// git reads. A backlog item file's paths are read and parsed here into
+/// [`BacklogItem`] values and decided by the pure [`merge_backlog_item`]; a
+/// node file is merged and validated in place.
 pub fn cmd_merge_driver(args: &[String]) -> anyhow::Result<()> {
     let (base_path, ours_path, theirs_path, route_path) = match args {
         [base, ours, theirs] => {
@@ -61,7 +64,24 @@ pub fn cmd_merge_driver(args: &[String]) -> anyhow::Result<()> {
         // Hold the same worktree spec flock across the backlog read-merge-write
         // as a durable node merge does.
         let _lock = acquire_spec_lock(&apg_root)?;
-        return merge_backlog_item(&base_path, &ours_path, &theirs_path);
+        let ours = read_backlog_item(&ours_path)?;
+        let theirs = read_backlog_item(&theirs_path)?;
+        let base = read_backlog_base(&base_path, &ours)?;
+
+        let (merged, conflicts) = merge_backlog_item(&base, &ours, &theirs);
+
+        if !conflicts.is_empty() {
+            anyhow::bail!(
+                "`{}`: conflicting backlog field(s) {} — leaving the path conflicted",
+                ours_path.display(),
+                conflicts.join(", ")
+            );
+        }
+
+        std::fs::write(&ours_path, merged.render()).map_err(|e| {
+            anyhow::anyhow!("{}: writing the merged item: {e}", ours_path.display())
+        })?;
+        return Ok(());
     }
 
     let apg_root = apg_root_from_node_file(&route_path)?;
@@ -187,49 +207,32 @@ fn apg_root_from_backlog_file(path: &Path) -> Option<PathBuf> {
     Some(apg_root.to_path_buf())
 }
 
-/// Three-way merge of one `apg/backlog/<id>.md` item file — the structural
-/// merge the driver runs for a conflicted backlog item.
+/// Pure three-way merge decision for one `apg/backlog/<id>.md` item — the
+/// whole-item merge the merge driver applies after reading and parsing `%O`
+/// (base), `%A` (ours) and `%B` (theirs) into [`BacklogItem`] values and before
+/// writing `%A`.
 ///
-/// Git passes `%O` (base), `%A` (ours — the file git expects the result in) and
-/// `%B` (theirs). The read/parse/write I/O lives here; the merge decision is
-/// the pure [`merge_backlog_content`] (metadata fields per field via
-/// [`merge_backlog_fields`], body line by line diff3-style: disjoint changed
-/// regions combine into one canonical body, overlapping changed regions
-/// conflict — never a text union). On any conflict it returns an error, leaving
-/// `%A` untouched; on success it writes the canonical rendered item to `%A`.
+/// Returns the merged item plus the sorted whole-item conflict list; it does no
+/// file I/O, so the caller decides how to fail (leaving `%A` untouched) and how
+/// to write the result.
 pub fn merge_backlog_item(
-    base_path: &Path,
-    ours_path: &Path,
-    theirs_path: &Path,
-) -> anyhow::Result<()> {
-    let ours = read_backlog_item(ours_path)?;
-    let theirs = read_backlog_item(theirs_path)?;
-    let base = read_backlog_base(base_path, &ours)?;
-
-    let (merged, conflicts) = merge_backlog_content(&base, &ours, &theirs);
-
-    if !conflicts.is_empty() {
-        anyhow::bail!(
-            "`{}`: conflicting backlog field(s) {} — leaving the path conflicted",
-            ours_path.display(),
-            conflicts.join(", ")
-        );
-    }
-
-    std::fs::write(ours_path, merged.render())
-        .map_err(|e| anyhow::anyhow!("{}: writing the merged item: {e}", ours_path.display()))?;
-    Ok(())
+    base: &BacklogItem,
+    ours: &BacklogItem,
+    theirs: &BacklogItem,
+) -> (BacklogItem, Vec<String>) {
+    merge_backlog_content(base, ours, theirs)
 }
 
 /// Pure three-way merge of one backlog item's content — the whole-item decision
-/// [`merge_backlog_item`] applies after its read and before its write.
+/// [`merge_backlog_item`] delegates to.
 ///
 /// The metadata fields (`state`, `rank`, `reason`, `kind`, `depends-on`,
 /// `substate`, `blocked`) merge per field via [`merge_backlog_fields`]; the
 /// body resolves by an identical change agreeing, a one-sided change winning,
 /// else a line-level diff3 merge where disjoint changed regions combine and
 /// overlapping regions conflict (`"body"`). Returns the merged item plus the
-/// sorted whole-item conflict list; the caller decides how to fail.
+/// sorted whole-item conflict list; it does no file I/O, so the caller decides
+/// how to fail.
 pub fn merge_backlog_content(
     base: &BacklogItem,
     ours: &BacklogItem,
@@ -254,10 +257,13 @@ pub fn merge_backlog_content(
     (merged, conflicts)
 }
 
-/// Three-way merge one backlog item's metadata fields, starting from a clone of
-/// `ours`. Each field resolves with [`three_way`]; conflicting field names are
-/// collected in `conflicts` (`substate` for the doing sub-state, `blocked` for
-/// the blocked record).
+/// Pure per-field three-way merge decision for one backlog item's metadata
+/// fields (`state`, `rank`, `reason`, `kind`, `depends-on`, `substate`,
+/// `blocked`), starting from a clone of `ours`. Each field resolves with
+/// [`three_way`]; conflicting field names are collected in `conflicts`
+/// (`substate` for the doing sub-state, `blocked` for the blocked record). It
+/// does no file I/O, so the caller decides how to fail and how to write the
+/// result.
 pub fn merge_backlog_fields(
     base: &BacklogItem,
     ours: &BacklogItem,
@@ -381,7 +387,7 @@ enum Side {
 
 /// Line-level three-way merge (diff3-style): disjoint changed regions combine
 /// into one body, overlapping changed regions are an error.
-fn merge_body_lines(base: &str, ours: &str, theirs: &str) -> Result<String, ()> {
+pub(crate) fn merge_body_lines(base: &str, ours: &str, theirs: &str) -> Result<String, ()> {
     let base_lines: Vec<&str> = base.split('\n').collect();
     let ours_lines: Vec<&str> = ours.split('\n').collect();
     let theirs_lines: Vec<&str> = theirs.split('\n').collect();
