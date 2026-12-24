@@ -1,0 +1,32 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "project-cmd-e2e-in-process-opens-hold-the-rebuild-guard",
+  "body": "Every exclusive in-process `db.lbug` open in `tests/project_cmd_e2e.rs` runs under a held `RebuildGuard` with the worktree's live session drained and closed, so the merge-family and dogfood tests pass under the end-to-end tier runner.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.source-contributor",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.e2e-in-process-open-respects-live-session",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-rebuild-coordination",
+      "properties": {}
+    }
+  ]
+}

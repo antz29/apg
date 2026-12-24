@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "constraint",
   "name": "e2e-in-process-open-holds-no-live-session",
-  "body": "An end-to-end test's exclusive read-write in-process `db.lbug` open happens only with no live session holding the worktree database, while read-only in-process opens coexist with a live session.",
+  "body": "An end-to-end test's exclusive read-write in-process `db.lbug` open runs only with no live session holding the database; `tests/project_cmd_e2e.rs` holds each under a `RebuildGuard` with the session drained and closed, read-only opens coexist.",
   "properties": {},
   "out": [],
   "in": []

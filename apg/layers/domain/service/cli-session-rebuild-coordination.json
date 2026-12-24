@@ -64,6 +64,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.e2e-in-process-open-respects-live-session",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-cmd-e2e-in-process-opens-hold-the-rebuild-guard",
+      "properties": {}
     }
   ],
   "in": [

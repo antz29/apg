@@ -6,7 +6,13 @@
   "properties": {
     "feature": "test-layout"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.project-cmd-e2e-in-process-opens-hold-the-rebuild-guard",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "requires",

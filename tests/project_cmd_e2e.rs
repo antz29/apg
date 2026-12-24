@@ -2682,10 +2682,14 @@ mod e2e {
         seed_start_item(&repo, "round-trip");
         start_scan_locked(&repo.root).unwrap();
         let main_apg = repo.apg_root();
+        // Close the live session the scan started under session.lock before
+        // opening the database exclusively in-process.
+        let _guard = apg::session::RebuildGuard::acquire(&main_apg).unwrap();
         let main_db = artifacts::ArtifactDb::open(&main_apg).unwrap();
         assert!(main_db.has_node(format!("{MOD_FQN}.Store").as_str()));
         assert!(main_db.has_node(format!("{MOD_FQN}.Lookup").as_str()));
         drop(main_db);
+        drop(_guard);
         let main_db_bytes = std::fs::read(main_apg.join(specs::TRANS).join("db.lbug")).unwrap();
         let main_rows = graph_records(&repo.root);
 
@@ -2732,6 +2736,9 @@ mod e2e {
         // by walk-up and query it; the module/struct/function triple from the
         // scanned payload is there, and no authored tiers yet (the branch DB
         // is the fresh start-scan).
+        // Close the worktree's live session under session.lock before the
+        // exclusive in-process open.
+        let _guard = apg::session::RebuildGuard::acquire(&resolved).unwrap();
         let db = artifacts::ArtifactDb::open(&resolved).unwrap();
         assert!(db.has_node(MOD_FQN), "module from the scanned payload");
         assert!(
@@ -2755,6 +2762,7 @@ mod e2e {
         };
         assert_eq!(count("MATCH (n:Function) RETURN count(*)"), 1);
         drop(db);
+        drop(_guard);
 
         // 2b. mutations — the `apg node add`-equivalent (the exact node_cmd
         // shape through layers::write_project) against the walk-up root:
@@ -2781,12 +2789,14 @@ mod e2e {
             .join("note")
             .join("dogfood-log.json");
         assert!(node_file.exists(), "{} must exist", node_file.display());
+        let _guard = apg::session::RebuildGuard::acquire(&resolved).unwrap();
         let db = artifacts::ArtifactDb::open(&resolved).unwrap();
         assert!(
             db.has_node("implementation.note.dogfood-log"),
             "the mutation's DB re-merge must make the new node visible to a fresh query"
         );
         drop(db);
+        drop(_guard);
         // The node file auto-committed on the project branch (R8).
         let wt_repo = git2::Repository::open(&wt).unwrap();
         assert!(
@@ -2864,6 +2874,7 @@ mod e2e {
         // `merge_records`). Asserting here — without a redundant full
         // worktree rebuild — is the speedup; the merge rebuild below still
         // exercises a full scan of code + tiers.
+        let _guard = apg::session::RebuildGuard::acquire(&wt_apg).unwrap();
         let db = artifacts::ArtifactDb::open(&wt_apg).unwrap();
         for f in expected_tier_fqns() {
             assert!(db.has_node(&f), "branch DB must hold tier node `{f}`");
@@ -2914,6 +2925,7 @@ mod e2e {
             4
         );
         drop(db);
+        drop(_guard);
         assert_eq!(
             std::fs::read(main_apg.join(specs::TRANS).join("db.lbug")).unwrap(),
             main_db_bytes,
@@ -2979,6 +2991,9 @@ mod e2e {
 
         // Main rebuild: the main DB has the code + the merged tiers, does NOT
         // hold the transient plan, and its scan_meta is fresh (not stale).
+        // Close the live main session the merge left holding the DB under
+        // session.lock before the exclusive in-process open.
+        let _guard = apg::session::RebuildGuard::acquire(&main_apg).unwrap();
         let db = artifacts::ArtifactDb::open(&main_apg).unwrap();
         for f in [
             "requirements.requirement.r1",
@@ -2998,6 +3013,7 @@ mod e2e {
             "transient plans never reach main"
         );
         drop(db);
+        drop(_guard);
         assert!(!git::is_stale(&main_apg), "main's scan_meta must be fresh");
         testutil::remove(&repo);
     }
@@ -4137,16 +4153,19 @@ mod e2e {
                 .is_err(),
             "the merged branch must be deleted"
         );
-        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
-        assert!(
-            db.has_node("requirements.requirement.timer"),
-            "the retried rebuild must land the merged spec"
-        );
-        assert!(
-            db.has_node(format!("{MOD_FQN}.Store").as_str()),
-            "the retried rebuild must land the code"
-        );
-        drop(db);
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&repo.apg_root()).unwrap();
+            let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+            assert!(
+                db.has_node("requirements.requirement.timer"),
+                "the retried rebuild must land the merged spec"
+            );
+            assert!(
+                db.has_node(format!("{MOD_FQN}.Store").as_str()),
+                "the retried rebuild must land the code"
+            );
+            drop(db);
+        }
         assert!(
             !git::is_stale(&repo.apg_root()),
             "main's scan_meta must be fresh after the retried rebuild"
@@ -4335,16 +4354,19 @@ mod e2e {
                 .is_err(),
             "the merged branch must be deleted"
         );
-        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
-        assert!(
-            db.has_node("requirements.requirement.timer"),
-            "the retried rebuild must land the merged spec"
-        );
-        assert!(
-            db.has_node(format!("{MOD_FQN}.Store").as_str()),
-            "the retried rebuild must land the code"
-        );
-        drop(db);
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&repo.apg_root()).unwrap();
+            let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+            assert!(
+                db.has_node("requirements.requirement.timer"),
+                "the retried rebuild must land the merged spec"
+            );
+            assert!(
+                db.has_node(format!("{MOD_FQN}.Store").as_str()),
+                "the retried rebuild must land the code"
+            );
+            drop(db);
+        }
         assert!(
             !git::is_stale(&repo.apg_root()),
             "main's scan_meta must be fresh after the retried rebuild"
@@ -4476,16 +4498,19 @@ mod e2e {
         );
         // Kept means the pre-merge graph: the scanned code is there, and the
         // abandoned merge's authored rows never entered it.
-        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
-        assert!(
-            db.has_node("go.fixture.mod.Store"),
-            "the kept index is the pre-merge scanned graph"
-        );
-        assert!(
-            !db.has_node("requirements.requirement.timer"),
-            "the abandoned merge's spec must not appear in the kept pre-merge graph"
-        );
-        drop(db);
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&repo.apg_root()).unwrap();
+            let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+            assert!(
+                db.has_node("go.fixture.mod.Store"),
+                "the kept index is the pre-merge scanned graph"
+            );
+            assert!(
+                !db.has_node("requirements.requirement.timer"),
+                "the abandoned merge's spec must not appear in the kept pre-merge graph"
+            );
+            drop(db);
+        }
         // The project stays retryable: worktree + branch + branch DB remain.
         assert!(wt.is_dir(), "the worktree must remain for the retry");
         assert!(
@@ -4553,16 +4578,19 @@ mod e2e {
                 .is_err(),
             "the merged branch must be deleted"
         );
-        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
-        assert!(
-            db.has_node("requirements.requirement.timer"),
-            "the retried rebuild must land the merged spec"
-        );
-        assert!(
-            db.has_node(format!("{MOD_FQN}.Store").as_str()),
-            "the retried rebuild must land the code"
-        );
-        drop(db);
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&repo.apg_root()).unwrap();
+            let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+            assert!(
+                db.has_node("requirements.requirement.timer"),
+                "the retried rebuild must land the merged spec"
+            );
+            assert!(
+                db.has_node(format!("{MOD_FQN}.Store").as_str()),
+                "the retried rebuild must land the code"
+            );
+            drop(db);
+        }
         assert!(
             !git::is_stale(&repo.apg_root()),
             "main's scan_meta must be fresh after the retried rebuild"
@@ -4771,16 +4799,19 @@ mod e2e {
                 .is_err(),
             "the merged branch must be deleted"
         );
-        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
-        assert!(
-            db.has_node("requirements.requirement.timer"),
-            "the retried rebuild must land the merged spec"
-        );
-        assert!(
-            db.has_node(format!("{MOD_FQN}.Store").as_str()),
-            "the retried rebuild must land the claimed code"
-        );
-        drop(db);
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&repo.apg_root()).unwrap();
+            let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+            assert!(
+                db.has_node("requirements.requirement.timer"),
+                "the retried rebuild must land the merged spec"
+            );
+            assert!(
+                db.has_node(format!("{MOD_FQN}.Store").as_str()),
+                "the retried rebuild must land the claimed code"
+            );
+            drop(db);
+        }
         assert!(
             !git::is_stale(&repo.apg_root()),
             "main's scan_meta must be fresh after the retried rebuild"
@@ -5019,16 +5050,19 @@ mod e2e {
                 .is_err(),
             "the merged branch must be deleted"
         );
-        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
-        assert!(
-            db.has_node("requirements.requirement.timer"),
-            "the retried rebuild must land the merged spec"
-        );
-        assert!(
-            db.has_node(format!("{MOD_FQN}.Store").as_str()),
-            "the retried rebuild must land the claimed code"
-        );
-        drop(db);
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&repo.apg_root()).unwrap();
+            let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+            assert!(
+                db.has_node("requirements.requirement.timer"),
+                "the retried rebuild must land the merged spec"
+            );
+            assert!(
+                db.has_node(format!("{MOD_FQN}.Store").as_str()),
+                "the retried rebuild must land the claimed code"
+            );
+            drop(db);
+        }
         assert!(
             !git::is_stale(&repo.apg_root()),
             "main's scan_meta must be fresh after the retried rebuild"
@@ -5249,16 +5283,19 @@ mod e2e {
                 .is_err(),
             "the merged branch must be deleted"
         );
-        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
-        assert!(
-            db.has_node("requirements.requirement.timer"),
-            "the retried rebuild must land the merged spec"
-        );
-        assert!(
-            db.has_node(format!("{MOD_FQN}.Store").as_str()),
-            "the retried rebuild must land the claimed code"
-        );
-        drop(db);
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&repo.apg_root()).unwrap();
+            let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+            assert!(
+                db.has_node("requirements.requirement.timer"),
+                "the retried rebuild must land the merged spec"
+            );
+            assert!(
+                db.has_node(format!("{MOD_FQN}.Store").as_str()),
+                "the retried rebuild must land the claimed code"
+            );
+            drop(db);
+        }
         assert!(
             !git::is_stale(&repo.apg_root()),
             "main's scan_meta must be fresh after the retried rebuild"
@@ -5427,16 +5464,19 @@ mod e2e {
         );
         // Kept means the pre-merge graph: the scanned code is there, and the
         // abandoned merge's authored rows never entered it.
-        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
-        assert!(
-            db.has_node("go.fixture.mod.Store"),
-            "the kept index is the pre-merge scanned graph"
-        );
-        assert!(
-            !db.has_node("requirements.requirement.timer"),
-            "the abandoned merge's spec must not appear in the kept pre-merge graph"
-        );
-        drop(db);
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&repo.apg_root()).unwrap();
+            let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+            assert!(
+                db.has_node("go.fixture.mod.Store"),
+                "the kept index is the pre-merge scanned graph"
+            );
+            assert!(
+                !db.has_node("requirements.requirement.timer"),
+                "the abandoned merge's spec must not appear in the kept pre-merge graph"
+            );
+            drop(db);
+        }
         // The project stays retryable: worktree + branch + branch DB remain.
         assert!(wt.is_dir(), "the worktree must remain for the retry");
         assert!(
@@ -5503,16 +5543,19 @@ mod e2e {
                 .is_err(),
             "the merged branch must be deleted"
         );
-        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
-        assert!(
-            db.has_node("requirements.requirement.timer"),
-            "the retried rebuild must land the merged spec"
-        );
-        assert!(
-            db.has_node(format!("{MOD_FQN}.Store").as_str()),
-            "the retried rebuild must land the claimed code"
-        );
-        drop(db);
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&repo.apg_root()).unwrap();
+            let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+            assert!(
+                db.has_node("requirements.requirement.timer"),
+                "the retried rebuild must land the merged spec"
+            );
+            assert!(
+                db.has_node(format!("{MOD_FQN}.Store").as_str()),
+                "the retried rebuild must land the claimed code"
+            );
+            drop(db);
+        }
         assert!(
             !git::is_stale(&repo.apg_root()),
             "main's scan_meta must be fresh after the retried rebuild"
@@ -7900,6 +7943,7 @@ mod e2e {
         // Main's rebuilt graph carries both agent definitions (File + Agent
         // nodes) and the merged requirement.
         let main_apg = repo_dir.join(specs::LAYOUT);
+        let _guard = apg::session::RebuildGuard::acquire(&main_apg).unwrap();
         let db = artifacts::ArtifactDb::open(&main_apg).unwrap();
         assert!(
             db.has_node(".opencode/agents/rebuild-extra.md"),
@@ -7918,6 +7962,7 @@ mod e2e {
             "main's rebuild must carry the merged requirement"
         );
         drop(db);
+        drop(_guard);
         assert!(
             git::is_fresh(&main_apg),
             "main's rebuilt index must be fresh for the restored HEAD"

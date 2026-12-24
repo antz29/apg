@@ -74,6 +74,46 @@
       "kind": "realises",
       "target": "domain.service.splice-eligibility",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.full_dogfood_round_trip_suite_tool_ops_inside_the_worktree",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.merge_failed_rebuild_before_writing_keeps_the_pre_merge_graph",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.merge_failed_rebuild_leaves_the_merge_unlanded_and_the_project_retryable",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.merge_panicking_rebuild_leaves_the_merge_unlanded_and_the_project_retryable",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.merge_spec_violating_rebuild_leaves_the_merge_unlanded_and_the_project_retryable",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.merge_unlands_a_rebuild_that_drops_an_unclaimed_language_root",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.merge_unlands_a_rebuild_that_writes_nothing",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.merge_with_agent_definitions_lands_a_current_main_graph",
+      "properties": {}
     }
   ],
   "in": [
