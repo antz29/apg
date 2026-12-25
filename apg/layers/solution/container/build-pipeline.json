@@ -56,6 +56,11 @@
       "kind": "contains",
       "target": "solution.component.release-tag-sha-script",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.e2e-runner-pool",
+      "properties": {}
     }
   ],
   "in": [

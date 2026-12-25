@@ -52,6 +52,11 @@
       "kind": "is-role",
       "source": "solution.component.release-tag-sha-script",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.e2e-runner-pool",
+      "properties": {}
     }
   ]
 }

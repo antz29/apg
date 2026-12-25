@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "release-gate-run",
+  "body": "One full release-gate run: `scripts/gate.sh --e2e-full` over every build step, the complete end-to-end tier and the opencode-suite boundary e2e, green only when every step passes.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.release-gate-verdict",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.release-gate",
+      "properties": {}
+    }
+  ]
+}

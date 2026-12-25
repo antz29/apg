@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "opencode-suite-dependency-bootstrap",
-  "body": "The repo gate's opencode-suite dependency step checks `node_modules` against every `opencode-suite/package.json` dependency, installs from `opencode-suite/bun.lock` when incomplete, skips when complete, and reports bootstrapped or skipped.",
+  "body": "The release gate script `scripts/gate.sh`: its ordered build and verification steps, the opencode-suite dependency bootstrap, the complete end-to-end tier through the runner, and the opencode-suite boundary e2e step.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,16 @@
     {
       "kind": "realises",
       "target": "domain.service.opencode-suite-dependency-bootstrap",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.suite-boundary-e2e",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.release-gate",
       "properties": {}
     }
   ],

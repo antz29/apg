@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "delta-scaling-flatness-guard-is-a-noise-bracket",
-  "body": "The delta-scaling test's assembly-flatness guard is a test-side noise bracket (wide assembly bounded by a multiple of the one-file assembly plus a small fixed allowance), not a runtime contract: it proves no ingest-assembly term grows with delta width on the current whole-base design. Tighten to an exact relation only if a real delta-width term ever appears in ingest-assembly.",
+  "body": "The delta-scaling test's assembly-flatness guard is a test-side noise bracket (wide assembly bounded by a multiple of the one-file assembly plus a small fixed allowance), not a runtime contract: it proves no ingest-assembly term grows with delta width on the current whole-base design. Tighten to an exact relation only if a real delta-width term ever appears in ingest-assembly. `WALL_BOUND_MS` is a serial-pass noise tolerance calibrated to the serial-pass measurement; re-measure it from the printed `delta scaling:` figure before it is moved or the scenario leaves the pinned-scale list.",
   "properties": {},
   "out": [
     {

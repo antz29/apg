@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "release-gate-verdict",
+  "body": "The green-or-red verdict of a release-gate run, green only when every build step, the complete end-to-end tier and the opencode-suite boundary e2e pass.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.release-gate-run",
+      "properties": {}
+    }
+  ]
+}

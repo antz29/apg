@@ -1,0 +1,41 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "release-gate",
+  "body": "The capability that runs the full release gate on main — every build step, the complete end-to-end tier and the opencode-suite boundary e2e — and reports it green only when every step passes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-gate-e2e-full-green",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.release-gate-run",
+      "properties": {}
+    },
+    {
+      "kind": "calls",
+      "target": "domain.service.suite-boundary-e2e",
+      "properties": {}
+    },
+    {
+      "kind": "calls",
+      "target": "domain.service.e2e-runner-pool",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.opencode-suite-dependency-bootstrap",
+      "properties": {}
+    }
+  ]
+}

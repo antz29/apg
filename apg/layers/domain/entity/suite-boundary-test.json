@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "suite-boundary-test",
+  "body": "The opencode-suite boundary end-to-end test: `bun test tests/boundary.e2e.test.ts` with `APG_SUITE_E2E=1` and the candidate binary in `APG_BINARY`, run against scratch repositories after the end-to-end runner.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.suite-boundary-e2e-invocation",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.suite-boundary-e2e",
+      "properties": {}
+    }
+  ]
+}

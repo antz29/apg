@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "suite-boundary-e2e-invocation",
+  "body": "The boundary e2e invocation: `bun test tests/boundary.e2e.test.ts` run in `opencode-suite/` with `APG_SUITE_E2E=1` and the candidate binary in `APG_BINARY`.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.suite-boundary-test",
+      "properties": {}
+    }
+  ]
+}

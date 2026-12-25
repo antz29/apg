@@ -1,0 +1,36 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "e2e-runner-pool",
+  "body": "The per-binary end-to-end runner: it builds every e2e test binary once, discovers each `*_e2e` binary, runs them in a bounded process pool with per-binary logs, and runs the pinned-scale scenarios serially.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.pipeline-module",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.incremental_e2e.e2e.delta_scaling_bounds_and_assembly_flatness_on_a_scratch_repo",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "scripts/test-e2e.sh",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.e2e-runner-pool",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.build-pipeline",
+      "properties": {}
+    }
+  ]
+}

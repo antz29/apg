@@ -1,0 +1,30 @@
+{
+  "layer": "requirements",
+  "type": "user",
+  "name": "release-gate-maintainer",
+  "body": "An engineer or agent that maintains the repository gate and its end-to-end scenarios on the main checkout, keeping the full gate `scripts/gate.sh --e2e-full` green.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-gate-warm-noop-ceiling",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-gate-e2e-full-green",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-gate-suite-boundary-e2e",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-gate-incremental-scaling-pool",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

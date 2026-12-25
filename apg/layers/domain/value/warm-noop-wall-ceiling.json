@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "warm-noop-wall-ceiling",
+  "body": "The ceiling the human gate sets from the pinned-scale warm no-op scenario's printed `warm no-op: wall=` figure, which the figure stays under and the full-gate acceptance records.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.pinned-scale-warm-noop-acceptance",
+      "properties": {}
+    }
+  ]
+}

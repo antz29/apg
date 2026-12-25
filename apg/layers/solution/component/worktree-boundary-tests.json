@@ -34,6 +34,11 @@
       "kind": "realises",
       "target": "domain.service.project-data-read",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.suite-boundary-e2e",
+      "properties": {}
     }
   ],
   "in": [

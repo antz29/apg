@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "e2e-worker-pool",
+  "body": "The end-to-end runner's worker pool: the concurrent binary slots and per-binary libtest threads under which the complete tier's test binaries run in their own processes with their own logs.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.e2e-default-pool",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.e2e-runner-pool",
+      "properties": {}
+    }
+  ]
+}

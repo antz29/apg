@@ -1,0 +1,41 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "e2e-runner-pool",
+  "body": "The capability that runs the complete end-to-end tier under the runner's default `E2E_JOBS`/`E2E_THREADS` pool, keeping the incremental scaling acceptance test deterministic and green with its splice, assembly-flatness and wall assertions.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-gate-incremental-scaling-pool",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-gate-e2e-full-green",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.e2e-worker-pool",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "calls",
+      "source": "domain.service.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.e2e-runner-pool",
+      "properties": {}
+    }
+  ]
+}

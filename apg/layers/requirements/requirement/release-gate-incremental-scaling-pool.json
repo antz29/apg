@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "release-gate-incremental-scaling-pool",
+  "body": "The incremental scaling acceptance test passes deterministically under the end-to-end runner's default `E2E_JOBS`/`E2E_THREADS` pool, with its splice, assembly-flatness and wall assertions intact.",
+  "properties": {
+    "feature": "release-gate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.release-gate-e2e-full-green",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.release-gate-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.e2e-runner-pool",
+      "properties": {}
+    }
+  ]
+}

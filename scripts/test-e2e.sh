@@ -59,13 +59,13 @@ LOG_DIR="$TARGET_DIR/e2e-logs"
 E2E_HEAVY_BINARIES="splice_e2e"
 
 # Contention-sensitive pinned-scale scenarios — their wall-clock acceptances
-# (e.g. the 60 s one-file-rescan bound) are measured, so the pool skips each one
-# and the serial pass after the pool runs it alone at --test-threads=1 with
-# --nocapture. `<binary>:<test-substring>`; later phases extend these tests, so
-# keying by name covers them. Extend this newline-separated list as new
-# measured acceptances appear.
+# are measured, so the pool skips each one and the serial pass after the pool
+# runs it alone at --test-threads=1 with --nocapture. `<binary>:<test-substring>`;
+# later phases extend these tests, so keying by name covers them. Extend this
+# newline-separated list as new measured acceptances appear.
 E2E_PINNED_SCALE_SCENARIOS="main_e2e:acceptance_cold_forced_scan_stays_under_the_value_threshold
-main_e2e:acceptance_one_file_rescan_stays_under_the_value_threshold"
+main_e2e:acceptance_one_file_rescan_stays_under_the_value_threshold
+incremental_e2e:delta_scaling_bounds_and_assembly_flatness_on_a_scratch_repo"
 
 usage() {
   cat <<'EOF'
@@ -339,8 +339,9 @@ failed=0
 # Serial pinned-scale pass: one binary at a time, --test-threads=1 and
 # --nocapture, so each measured wall reaches its log with no pool load behind
 # it. The pool skipped these scenarios; an incoming --exclude still skips them
-# here (the hermetic --e2e selection names both). Failures surface in the
-# summary below, whose status files carry the result.
+# here (the hermetic --e2e selection names the two main_e2e pinned-scale
+# scenarios). Failures surface in the summary below, whose status files carry
+# the result.
 printf '\n=== e2e runner: pinned-scale serial pass (threads=1, --nocapture) ===\n'
 for entry in $E2E_PINNED_SCALE_SCENARIOS; do
   pbin=${entry%%:*}

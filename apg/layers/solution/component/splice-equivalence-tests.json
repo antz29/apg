@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "splice-equivalence-tests",
-  "body": "The end-to-end equivalence surface: the splice fixture, oracles, and publish path and the merge round trip, exercising a delta graph against a full rebuild, a spec-only delta, and a seed with a dropped authored row.",
+  "body": "The end-to-end equivalence surface: the splice fixture, oracles and publish path, the merge round trip, delta graphs against a full rebuild including a spec-only delta, and the pinned-scale one-file rescan acceptance.",
   "properties": {},
   "out": [
     {
@@ -108,6 +108,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.project_cmd_e2e.e2e.merge_guard_refuses_a_language_incomplete_main_graph",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.pinned-scale-acceptance",
       "properties": {}
     }
   ],

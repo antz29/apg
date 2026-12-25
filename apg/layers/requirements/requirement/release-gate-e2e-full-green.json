@@ -1,0 +1,58 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "release-gate-e2e-full-green",
+  "body": "The full release gate `scripts/gate.sh --e2e-full` passes on main, with every build step, the complete end-to-end tier and the opencode-suite boundary e2e green.",
+  "properties": {
+    "feature": "release-gate"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.release-gate-incremental-scaling-pool",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.release-gate-warm-noop-ceiling",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.release-gate-suite-boundary-e2e",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.release-gate-owner",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.release-gate-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.suite-boundary-e2e",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.e2e-runner-pool",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.pinned-scale-acceptance",
+      "properties": {}
+    }
+  ]
+}

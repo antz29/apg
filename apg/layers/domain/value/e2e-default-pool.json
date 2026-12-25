@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "e2e-default-pool",
+  "body": "Runner pool defaults: `E2E_JOBS` concurrent binaries at `min(8, CPU cores)`, `E2E_THREADS` libtest threads per binary at 4, heavy binaries capped to `min(2, E2E_THREADS)`, and one log per binary.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.e2e-worker-pool",
+      "properties": {}
+    }
+  ]
+}

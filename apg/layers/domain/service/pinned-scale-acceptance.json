@@ -1,0 +1,36 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "pinned-scale-acceptance",
+  "body": "The capability that bounds the pinned-scale warm no-op scenario's printed `warm no-op: wall=` figure by the ceiling the human gate sets from that measurement and records the figure in the full-gate acceptance.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-gate-warm-noop-ceiling",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-gate-e2e-full-green",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.pinned-scale-warm-noop-acceptance",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.splice-equivalence-tests",
+      "properties": {}
+    }
+  ]
+}

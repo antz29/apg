@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "e2e-stabilisation-preserves-gates-and-assertions",
+  "body": "End-to-end gate stabilisation moves only timing ceilings, load margins and pool scheduling: staleness and freshness gates, asserted test properties, and full-selection scenario coverage stay unchanged.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

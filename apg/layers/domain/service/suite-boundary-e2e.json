@@ -1,0 +1,46 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "suite-boundary-e2e",
+  "body": "The capability that runs the opencode-suite boundary end-to-end test against the candidate binary as the full gate's step after the end-to-end runner, so a green full gate covers that boundary.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-gate-e2e-full-green",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-gate-suite-boundary-e2e",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.suite-boundary-test",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "calls",
+      "source": "domain.service.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.opencode-suite-dependency-bootstrap",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.worktree-boundary-tests",
+      "properties": {}
+    }
+  ]
+}

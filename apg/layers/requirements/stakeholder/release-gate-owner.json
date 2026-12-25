@@ -1,0 +1,15 @@
+{
+  "layer": "requirements",
+  "type": "stakeholder",
+  "name": "release-gate-owner",
+  "body": "A person or team that cuts an apg release from the main checkout, whose interest is a full release gate — every build step and the complete end-to-end tier — that passes green.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-gate-e2e-full-green",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

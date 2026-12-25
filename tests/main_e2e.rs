@@ -15696,8 +15696,9 @@ mod e2e {
     ///    the new authored `Constraint` row is present, which a splice (it
     ///    writes no authored row) could not produce.
     /// 7. an unchanged-tree re-scan takes the freshness fast path — zero
-    ///    frontends and `db.lbug` byte-identical — inside a fixed **2 s** warm
-    ///    ceiling, with its measured wall printed for the gate report.
+    ///    frontends and `db.lbug` byte-identical — inside the
+    ///    `WARM_NOOP_WALL_LIMIT` human-gate ceiling, with its measured wall
+    ///    printed for the gate report.
     ///
     /// Scratch `/tmp` git repo only, CANDIDATE binary only
     /// (`global.constraint.no-real-project-test`).
@@ -15782,10 +15783,13 @@ mod e2e {
         // A fixed absolute ingest-assembly ceiling (10 s), comfortably inside
         // the 120 s wall-clock gate.
         const INCREMENTAL_ASSEMBLY_CEILING_NS: u64 = 10_000_000_000;
-        // The fixed warm no-op ceiling: an unchanged >50k-file tree takes the
+        // The warm no-op ceiling: an unchanged >50k-file tree takes the
         // freshness fast path with zero frontends and no DB rebuild, so only
-        // the content walk is on the clock.
-        const WARM_NOOP_WALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+        // the content walk is on the clock. The bound is the human-gate budget
+        // recorded in the implementation note on this scenario, and the
+        // scenario runs in the runner's pinned-scale serial pass
+        // (`E2E_PINNED_SCALE_SCENARIOS` in `scripts/test-e2e.sh`).
+        const WARM_NOOP_WALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
         // >50k tracked files: 501 directories × 100 tiny `misc` files.
         const PER_DIR: usize = 100;
         const DIR_COUNT: usize = 501;

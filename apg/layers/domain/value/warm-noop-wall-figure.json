@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "warm-noop-wall-figure",
+  "body": "The `warm no-op: wall=` millisecond figure the pinned-scale warm no-op scenario prints from its unchanged-tree scan.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.pinned-scale-warm-noop-acceptance",
+      "properties": {}
+    }
+  ]
+}

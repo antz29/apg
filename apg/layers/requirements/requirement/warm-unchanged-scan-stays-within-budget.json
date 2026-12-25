@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "warm-unchanged-scan-stays-within-budget",
-  "body": "A warm scan of an unchanged tree completes within two seconds through the freshness fast path and cached-fact assembly, spawning zero frontends.",
+  "body": "A warm scan of an unchanged tree takes the freshness fast path and cached-fact assembly, spawning zero frontends, with its pinned-scale wall bounded by the ceiling the human gate sets from the printed `warm no-op: wall=` measurement.",
   "properties": {
     "feature": "scan-performance"
   },

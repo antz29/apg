@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "pinned-scale-warm-noop-acceptance",
+  "body": "The pinned-scale warm no-op acceptance scenario: a rescan of the unchanged pinned-scale tree that takes the freshness fast path, spawns zero frontends and prints its `warm no-op: wall=` figure.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.warm-noop-wall-ceiling",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.warm-noop-wall-figure",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.pinned-scale-acceptance",
+      "properties": {}
+    }
+  ]
+}
