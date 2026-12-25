@@ -1,0 +1,46 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "e2e-test-checkout-resolution",
+  "body": "The capability that gives every end-to-end test binary a repository root in the checkout that runs it, resolved at runtime or built for that checkout, so repository-file reads follow the invoking checkout.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.e2e-repository-file-reads-follow-the-invoking-checkout",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.e2e-test-binary-resolves-the-invoking-checkout",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.e2e-test-binary",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-gate-e2e-after-worktree-merge",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.cobol-e2e-checkout-resolution",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.e2e-test-checkout-resolution",
+      "properties": {}
+    }
+  ]
+}

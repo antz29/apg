@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "e2e-repository-file-reads-follow-the-invoking-checkout",
+  "body": "Every end-to-end test that reads repository files reads them from the root of the checkout that runs it, so no repo-file assertion reads another or removed checkout's path.",
+  "properties": {
+    "feature": "test-speed"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.source-contributor",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.release-gate-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.e2e-test-checkout-resolution",
+      "properties": {}
+    }
+  ]
+}

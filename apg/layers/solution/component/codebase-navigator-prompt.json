@@ -71,11 +71,6 @@
       "properties": {}
     },
     {
-      "kind": "implemented-by",
-      "target": "rust.main_e2e.e2e.graph_first_rule_stated_in_navigator_prompt_and_guide",
-      "properties": {}
-    },
-    {
       "kind": "realises",
       "target": "domain.service.staged-flow-definition",
       "properties": {}

@@ -11,11 +11,6 @@
       "properties": {}
     },
     {
-      "kind": "implemented-by",
-      "target": "rust.main_e2e.e2e.suite_installs_node_edge_project_tools_and_retires_spec_invariant",
-      "properties": {}
-    },
-    {
       "kind": "is-role",
       "target": "solution.role.scan-module",
       "properties": {}

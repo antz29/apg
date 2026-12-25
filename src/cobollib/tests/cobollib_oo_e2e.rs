@@ -53,7 +53,7 @@ impl Scratch {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("create scratch root");
         let root = std::fs::canonicalize(&root).expect("canonicalize scratch root");
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/oo");
+        let fixtures = invoking_checkout_root().join("tests/oo");
         for name in names {
             std::fs::copy(fixtures.join(name), root.join(name)).expect("copy fixture");
         }
@@ -197,6 +197,28 @@ fn kw_facts(name: &str, std: &str) -> Vec<String> {
     let out = run(&scratch.root, &[std]);
     assert!(out.status.success(), "{std}: {:?}", stderr_lines(&out));
     normalise(&out)
+}
+
+/// Resolves the invoking cobollib package root at runtime — the checkout the
+/// test process was started from, not the one a reused test binary was
+/// compiled in. `cargo test` runs the test binary with its working directory
+/// at the package root, so walking up from `current_dir()` finds the cobollib
+/// crate (`Cargo.toml` beside `src/lexer.rs`) even when the binary itself
+/// lives under a shared target dir. Panics with the search origin when no
+/// crate root is found.
+fn invoking_checkout_root() -> PathBuf {
+    let start = std::env::current_dir().expect("current_dir");
+    let mut dir = Some(start.as_path());
+    while let Some(d) = dir {
+        if d.join("Cargo.toml").is_file() && d.join("src/lexer.rs").is_file() {
+            return d.to_path_buf();
+        }
+        dir = d.parent();
+    }
+    panic!(
+        "could not resolve the invoking cobollib checkout root from {} — run the test from the checkout root",
+        start.display()
+    );
 }
 
 mod e2e {

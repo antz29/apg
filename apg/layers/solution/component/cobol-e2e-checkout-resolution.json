@@ -1,0 +1,51 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "cobol-e2e-checkout-resolution",
+  "body": "The COBOL frontend crate's end-to-end test checkout resolution: every test that reads repository files resolves its root from the checkout that runs it at runtime.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.e2e-test-checkout-resolution",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "target": "solution.role.frontend-module",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.cobollib_exec_e2e.Scratch.exec_samples",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.cobollib_nist_e2e.e2e.nist_data_references_are_declared",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.cobollib_nist_e2e.e2e.nist_programs_parse_without_errors_and_obsolete_groups_warn",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.cobollib_cobc_e2e.e2e.cobc_agreement_and_performance_budget",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.cobollib_oo_e2e.Scratch.with_fixtures",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.cobol-frontend",
+      "properties": {}
+    }
+  ]
+}

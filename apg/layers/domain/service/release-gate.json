@@ -24,6 +24,11 @@
       "kind": "calls",
       "target": "domain.service.e2e-runner-pool",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-gate-e2e-after-worktree-merge",
+      "properties": {}
     }
   ],
   "in": [

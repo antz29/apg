@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "invoking-checkout-root",
+  "body": "The repository root of the checkout whose end-to-end gate runs a test binary, from which every repository-file read resolves.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.e2e-test-binary",
+      "properties": {}
+    }
+  ]
+}

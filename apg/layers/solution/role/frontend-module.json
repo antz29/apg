@@ -227,6 +227,11 @@
       "kind": "is-role",
       "source": "solution.component.bicep-source-reader",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.cobol-e2e-checkout-resolution",
+      "properties": {}
     }
   ]
 }

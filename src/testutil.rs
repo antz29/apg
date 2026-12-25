@@ -777,6 +777,31 @@ pub fn code_universe(fqns: &[&str]) -> BTreeSet<String> {
     fqns.iter().map(|s| s.to_string()).collect()
 }
 
+/// Resolves the invoking checkout's package root at runtime — the checkout the
+/// test process was started from, not the one a reused test binary was
+/// compiled in. `cargo test` and `scripts/test-e2e.sh` run the test binary with
+/// its working directory at the package root, so walking up from
+/// `current_dir()` finds the root crate (`Cargo.toml` beside `src/testutil.rs`)
+/// even when the binary itself lives under a shared target dir. Panics with
+/// the search origin when no root crate is found. Serialized behind
+/// [`CWD_LOCK`] so it never reads the process-global cwd while another
+/// e2e test's `with_cwd`/`scan_checkout` has chdir'd into a scratch tree.
+pub fn invoking_checkout_root() -> PathBuf {
+    let _guard = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let start = std::env::current_dir().expect("current_dir");
+    let mut dir = Some(start.as_path());
+    while let Some(d) = dir {
+        if d.join("Cargo.toml").is_file() && d.join("src/testutil.rs").is_file() {
+            return d.to_path_buf();
+        }
+        dir = d.parent();
+    }
+    panic!(
+        "could not resolve the invoking checkout root from {} — run the test from the checkout root",
+        start.display()
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Cross-process CLI harness: concurrency and read-your-writes tests must drive
 // N separate `apg` processes, not in-process command calls. In-process calls

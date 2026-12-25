@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "e2e-test-binary",
+  "body": "An end-to-end test binary compiled under the shared cargo target root, carrying the checkout root of its build and resolving repository files from the checkout that runs it.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.invoking-checkout-root",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.test-binary-build-checkout",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.e2e-test-checkout-resolution",
+      "properties": {}
+    }
+  ]
+}

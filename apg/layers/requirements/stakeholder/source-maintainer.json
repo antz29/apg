@@ -309,6 +309,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-tests-hold-floor",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.e2e-test-binary-resolves-the-invoking-checkout",
+      "properties": {}
     }
   ],
   "in": []

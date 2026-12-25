@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "e2e-gate-runs-no-foreign-checkout-test-binary",
+  "body": "An end-to-end gate on a checkout runs no test binary whose resolved repository root lies in another or removed checkout.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

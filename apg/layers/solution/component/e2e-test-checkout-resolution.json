@@ -1,0 +1,81 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "e2e-test-checkout-resolution",
+  "body": "The root crate's end-to-end test checkout resolution: every test that reads repository files resolves its root from the checkout that runs it at runtime.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.e2e-test-checkout-resolution",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.git_e2e.e2e.no_git_cli_shellouts_remain_in_src",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.tslib_self_scan_fixture",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.git_e2e.e2e.release_script_prints_tag_object_and_target_sha",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.cargo_manifest_and_lockfile_declare_release_version",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.researcher_agent_pins_its_grants_skeleton_and_result_file_prose",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.changelog_carries_a_migration_section_when_the_durable_spec_contract_changes",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.readme_documents_release_version",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.rust_build_isolation_preserved",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.committed_config_classifies_relocated_test_layout_as_test",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.suite_installs_node_edge_project_tools_and_retires_spec_invariant",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.graph_first_rule_stated_in_navigator_prompt_and_guide",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

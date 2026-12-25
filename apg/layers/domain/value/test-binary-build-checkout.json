@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "test-binary-build-checkout",
+  "body": "The checkout in which a test binary's build resides, named by its compile-time `CARGO_MANIFEST_DIR` and distinct from the invoking checkout when the shared target root reuses the binary.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.e2e-test-binary",
+      "properties": {}
+    }
+  ]
+}

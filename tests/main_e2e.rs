@@ -1161,7 +1161,7 @@ fn dynamic_js_fixture() -> Vec<(&'static str, &'static str)> {
 /// file — as the scan target. Reading the real repo source is why this is
 /// e2e.
 fn tslib_self_scan_fixture() -> Vec<(&'static str, String)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = apg::testutil::invoking_checkout_root();
     let dir = root.join("src/tslib");
     let mut entries: Vec<_> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
@@ -2382,7 +2382,9 @@ mod e2e {
         // from the CLI (`apg plan note`, `apg plan review`, `apg plan
         // complete`, `apg plan start`, `apg plan cancel`, `apg plan done`,
         // `apg plan update`, and the plan-level `apg plan add`/`apg plan rm`).
-        let agents_md = include_str!("../AGENTS.md");
+        let agents_md =
+            std::fs::read_to_string(apg::testutil::invoking_checkout_root().join("AGENTS.md"))
+                .expect("the invoking checkout's AGENTS.md is readable");
         for banned in [
             "plan init",
             "plan link",
@@ -5005,7 +5007,9 @@ mod e2e {
             .find(|(n, _)| *n == "codebase-navigator.md")
             .map(|(_, c)| *c)
             .unwrap_or_else(|| panic!("codebase-navigator.md is in the embedded AGENTS set"));
-        let agents_md = include_str!("../AGENTS.md");
+        let agents_md =
+            std::fs::read_to_string(apg::testutil::invoking_checkout_root().join("AGENTS.md"))
+                .expect("the invoking checkout's AGENTS.md is readable");
 
         // The navigator states the ordering as a non-negotiable rule: query
         // first for ANY code/structure question (discovery included), and
@@ -5369,8 +5373,10 @@ mod e2e {
     /// never whole-array equality — carrying the researcher's two scratch
     /// markdown allows spelled identically.
     ///
-    /// Both templates are read from disk through `env!("CARGO_MANIFEST_DIR")`
-    /// rather than from the embedded `AGENTS` constant.
+    /// Both templates are read from disk under the runtime invoking checkout
+    /// root (`apg::testutil::invoking_checkout_root()`), not the compile-time
+    /// `env!("CARGO_MANIFEST_DIR")`, and not from the embedded `AGENTS`
+    /// constant.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn researcher_agent_pins_its_grants_skeleton_and_result_file_prose() {
@@ -5414,13 +5420,12 @@ mod e2e {
             "apg/.worktrees/*/apg/layers/**",
         ];
 
-        let root = env!("CARGO_MANIFEST_DIR");
+        let root = apg::testutil::invoking_checkout_root();
         let researcher =
-            std::fs::read_to_string(format!("{root}/opencode-suite/agents/researcher.md")).unwrap();
-        let navigator = std::fs::read_to_string(format!(
-            "{root}/opencode-suite/agents/codebase-navigator.md"
-        ))
-        .unwrap();
+            std::fs::read_to_string(root.join("opencode-suite/agents/researcher.md")).unwrap();
+        let navigator =
+            std::fs::read_to_string(root.join("opencode-suite/agents/codebase-navigator.md"))
+                .unwrap();
 
         // The researcher's COMPLETE ordered array: the catch-all deny opens it
         // (deny-by-default), then the broad read/glob/grep allows, each followed
@@ -6427,9 +6432,9 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn cargo_manifest_and_lockfile_declare_release_version() {
-        let root = env!("CARGO_MANIFEST_DIR");
-        let manifest = std::fs::read_to_string(format!("{root}/Cargo.toml")).unwrap();
-        let lock = std::fs::read_to_string(format!("{root}/Cargo.lock")).unwrap();
+        let root = apg::testutil::invoking_checkout_root();
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
         // The version the crate was actually compiled at must be the release
         // this test guards (env! comes from the same Cargo.toml, so this also
         // catches a test that drifted ahead of the bump).
@@ -6444,8 +6449,8 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn readme_documents_release_version() {
-        let readme =
-            std::fs::read_to_string(format!("{}/README.md", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let root = apg::testutil::invoking_checkout_root();
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
         // The README pins the current minor line, not an exact patch.
         assert!(readme.contains("apg 0.38.x"), "README --version examples");
         assert!(readme.contains("0.38.x"), "README tagged-release prose");
@@ -6496,8 +6501,8 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (repo files + git diff); run via cargo test-e2e"]
     fn changelog_carries_a_migration_section_when_the_durable_spec_contract_changes() {
-        let root = env!("CARGO_MANIFEST_DIR");
-        let changelog = std::fs::read_to_string(format!("{root}/CHANGELOG.md")).unwrap();
+        let root = apg::testutil::invoking_checkout_root();
+        let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
         let version_of = |line: &str| -> Option<String> {
             let rest = line.trim().strip_prefix("## v")?;
             let parts: Vec<&str> = rest.split('.').collect();
@@ -6580,19 +6585,20 @@ mod e2e {
     /// `apg/config.json` no longer carries `default`/`types`/`structural`, so
     /// the built-in classifier (with `tests.rs` folded into the Rust test
     /// patterns) is what makes the agreement hold. Reads the repo's own
-    /// committed config from disk (the release-version guards'
-    /// `env!("CARGO_MANIFEST_DIR")` mechanism) both to prove it still loads and
-    /// to guard the classification AS COMMITTED — never a branch scan, because
+    /// committed config from disk under the runtime invoking checkout root
+    /// (`apg::testutil::invoking_checkout_root()`), not the compile-time
+    /// `env!("CARGO_MANIFEST_DIR")`, both to prove it still loads and to guard
+    /// the classification AS COMMITTED — never a branch scan, because
     /// the apg repo's own graph is built by the installed parent binary and so
     /// could never reflect a branch's config change.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn committed_config_classifies_relocated_test_layout_as_test() {
-        let root = env!("CARGO_MANIFEST_DIR");
+        let root = apg::testutil::invoking_checkout_root();
         // The committed config must still deserialize (its `cache`/`ignore`/
         // `context`/`version` shape); classification is built-in-only.
-        let _config = apg::classify::ApgConfig::load(Path::new(root))
-            .expect("the committed apg/config.json must load");
+        let _config =
+            apg::classify::ApgConfig::load(&root).expect("the committed apg/config.json must load");
         let code_type =
             |path: &str, language: &str| apg::classify::classify_code_type(path, language);
 
@@ -11296,11 +11302,14 @@ mod e2e {
     /// (B) a separate rustlib lockfile distinct from the root's;
     /// (C) build.rs still compiles rustlib into its resolved target dir — the
     /// shared `$CARGO_TARGET_DIR/release/` when set, else the target root's
-    /// `release/` derived from the test binary's profile ancestry.
+    /// `release/` derived from the test binary's profile ancestry. The checkout
+    /// root is resolved at runtime (`apg::testutil::invoking_checkout_root()`),
+    /// not the compile-time `env!("CARGO_MANIFEST_DIR")`, so a reused test
+    /// binary reads the invoking checkout.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/build artifacts under the resolved target dir); run via cargo test-e2e"]
     fn rust_build_isolation_preserved() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root = apg::testutil::invoking_checkout_root();
 
         // (A) ROOT WORKSPACE MEMBERSHIP UNCHANGED: no `[workspace]` table and
         // no `members` entry naming `src/rustlib`.

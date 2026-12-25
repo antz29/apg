@@ -496,6 +496,11 @@
       "kind": "contains",
       "target": "solution.component.backlog-command-core",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.e2e-test-checkout-resolution",
+      "properties": {}
     }
   ],
   "in": [

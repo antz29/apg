@@ -3,7 +3,7 @@
 //! emitted facts and stderr are checked. Each scan writes its own tree under the platform temp dir
 //! and removes it on drop; run via `cargo test-e2e`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -60,7 +60,7 @@ impl Scratch {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("create scratch root");
         let root = std::fs::canonicalize(&root).expect("canonicalize scratch root");
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/exec");
+        let fixtures = invoking_checkout_root().join("tests/exec");
         for entry in std::fs::read_dir(&fixtures).expect("read fixtures") {
             let path = entry.expect("fixture entry").path();
             if path.extension().is_some_and(|e| e == "cob") {
@@ -158,6 +158,28 @@ fn edges_from(recs: &[Value], from: &str) -> Vec<(String, String)> {
             (kind.to_string(), to.to_string())
         })
         .collect()
+}
+
+/// Resolves the invoking cobollib package root at runtime — the checkout the
+/// test process was started from, not the one a reused test binary was
+/// compiled in. `cargo test` runs the test binary with its working directory
+/// at the package root, so walking up from `current_dir()` finds the cobollib
+/// crate (`Cargo.toml` beside `src/lexer.rs`) even when the binary itself
+/// lives under a shared target dir. Panics with the search origin when no
+/// crate root is found.
+fn invoking_checkout_root() -> PathBuf {
+    let start = std::env::current_dir().expect("current_dir");
+    let mut dir = Some(start.as_path());
+    while let Some(d) = dir {
+        if d.join("Cargo.toml").is_file() && d.join("src/lexer.rs").is_file() {
+            return d.to_path_buf();
+        }
+        dir = d.parent();
+    }
+    panic!(
+        "could not resolve the invoking cobollib checkout root from {} — run the test from the checkout root",
+        start.display()
+    );
 }
 
 mod e2e {

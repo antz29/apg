@@ -658,4 +658,115 @@ mod e2e {
 
         remove(&repo);
     }
+
+    /// The runtime checkout resolver answers with the invoking checkout's own
+    /// root, not a root derived from the test binary's location: a test binary
+    /// reused from a shared target dir still resolves the checkout its test
+    /// process runs in, so every e2e gate scenario reads its own checkout's
+    /// manifest, sources and guides.
+    ///
+    /// The child branch re-runs this same test binary from a scratch root
+    /// carrying `Cargo.toml` + `src/testutil.rs`, so a compile-time-root
+    /// regression fails even when the binary lives inside the invoking checkout.
+    #[test]
+    #[ignore = "e2e tier: real I/O (filesystem walk of the invoking checkout); run via cargo test-e2e"]
+    fn invoking_checkout_root_resolves_the_running_checkout() {
+        if std::env::var("APG_INVOKING_ROOT_CHILD").as_deref() == Ok("1") {
+            println!("RESOLVED_ROOT={}", invoking_checkout_root().display());
+            return;
+        }
+        let root = invoking_checkout_root();
+        let cwd = std::env::current_dir()
+            .expect("current_dir")
+            .canonicalize()
+            .unwrap();
+        let root_canon = root.canonicalize().unwrap();
+        assert_eq!(
+            root_canon,
+            cwd.ancestors()
+                .find(|d| d.join("Cargo.toml").is_file() && d.join("src/testutil.rs").is_file())
+                .expect("the invoking checkout has a root crate"),
+            "the resolver must return the root crate the invoking working directory walks up to"
+        );
+        assert!(
+            root.join("src/testutil.rs").is_file(),
+            "the resolved root {} must be the crate's own checkout",
+            root.display()
+        );
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert!(
+            manifest.contains("[package]") && manifest.contains("name = \"apg\""),
+            "the resolved root's Cargo.toml must be the apg package manifest"
+        );
+        // The resolver follows the invoking working directory, never the
+        // binary: a test binary reused from another checkout's target dir has
+        // its own walk-up root, and it must not be the one returned.
+        let exe = std::env::current_exe().unwrap();
+        if !exe.starts_with(&root_canon) {
+            let exe_root = exe
+                .ancestors()
+                .find(|d| d.join("Cargo.toml").is_file() && d.join("src/testutil.rs").is_file())
+                .map(|d| d.canonicalize().unwrap());
+            assert_ne!(
+                exe_root.as_deref(),
+                Some(root_canon.as_path()),
+                "the resolver must not derive the root from the test binary's location"
+            );
+        }
+        // Exercise the resolver from a cwd that is not the checkout: spawn this
+        // test binary itself in a scratch root, so the answer must follow cwd
+        // even when the binary lives inside the invoking checkout's target dir.
+        let scratch = std::env::temp_dir().join(format!(
+            "apg-invoking-root-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(scratch.join("src")).unwrap();
+        std::fs::write(
+            scratch.join("Cargo.toml"),
+            "[package]\nname = \"scratch\"\n",
+        )
+        .unwrap();
+        std::fs::write(scratch.join("src/testutil.rs"), "// scratch-root marker\n").unwrap();
+        let scratch_root = scratch.canonicalize().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new(&exe)
+            .args([
+                "e2e::invoking_checkout_root_resolves_the_running_checkout",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .current_dir(&scratch_root)
+            .env("APG_INVOKING_ROOT_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "child resolver run from scratch root failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let resolved = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("RESOLVED_ROOT="))
+            .unwrap_or_else(|| panic!("child printed no RESOLVED_ROOT line:\n{stdout}"))
+            .to_string();
+        let resolved_canon = Path::new(&resolved).canonicalize().unwrap_or_else(|e| {
+            panic!("child resolved {resolved}, which cannot be canonicalized: {e}")
+        });
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert_eq!(
+            resolved_canon, scratch_root,
+            "the resolver must follow the invoking working directory, not a compile-time or binary-derived root"
+        );
+        assert_ne!(
+            resolved_canon, root_canon,
+            "a scratch-root invocation must not resolve to the checkout root"
+        );
+    }
 }

@@ -36,6 +36,11 @@
       "kind": "is-role",
       "target": "solution.role.frontend-container",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.cobol-e2e-checkout-resolution",
+      "properties": {}
     }
   ],
   "in": [

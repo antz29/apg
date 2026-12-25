@@ -24,6 +24,21 @@
       "kind": "requires",
       "target": "requirements.requirement.release-gate-incremental-scaling-pool",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.e2e-test-binary-resolves-the-invoking-checkout",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.e2e-repository-file-reads-follow-the-invoking-checkout",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-gate-e2e-after-worktree-merge",
+      "properties": {}
     }
   ],
   "in": []

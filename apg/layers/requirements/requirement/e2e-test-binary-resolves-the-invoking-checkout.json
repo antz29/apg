@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "e2e-test-binary-resolves-the-invoking-checkout",
+  "body": "Every test binary an end-to-end gate runs on a checkout resolves its repository root in that checkout, whether built for that checkout or resolved at runtime.",
+  "properties": {
+    "feature": "test-speed"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.release-gate-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.e2e-test-checkout-resolution",
+      "properties": {}
+    }
+  ]
+}

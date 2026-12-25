@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "cobollib-invoking-checkout-root-cwd-assumption",
+  "body": "The cobollib e2e resolver `invoking_checkout_root` walks up from `std::env::current_dir()` to the crate root (`Cargo.toml` beside `src/lexer.rs`), so it assumes `cargo test` runs the test binary with its working directory at the package root; upgrade if a runner changes cwd away from the crate root (resolve from the checkout root before any chdir-based fixture).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.cobollib_nist_e2e.invoking_checkout_root",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

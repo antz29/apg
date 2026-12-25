@@ -630,7 +630,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git/process); run via cargo test-e2e"]
     fn no_git_cli_shellouts_remain_in_src() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = testutil::invoking_checkout_root();
         let src = root.join("src");
         let mut checked = 0usize;
         for entry in std::fs::read_dir(&src).unwrap().flatten() {
@@ -1314,7 +1314,7 @@ mod e2e {
 
         const VERSION: &str = "9.8.7";
         let repo = fixture_repo("release-tag-sha");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source = testutil::invoking_checkout_root();
         repo.write(
             "scripts/release.sh",
             &std::fs::read_to_string(source.join("scripts/release.sh")).unwrap(),

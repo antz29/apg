@@ -21,6 +21,11 @@
       "kind": "contains",
       "target": "requirements.requirement.release-gate-suite-boundary-e2e",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.release-gate-e2e-after-worktree-merge",
+      "properties": {}
     }
   ],
   "in": [

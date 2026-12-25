@@ -159,6 +159,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-decision-tests-need-no-branch-database",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.e2e-repository-file-reads-follow-the-invoking-checkout",
+      "properties": {}
     }
   ],
   "in": []

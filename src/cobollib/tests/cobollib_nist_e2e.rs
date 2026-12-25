@@ -347,13 +347,35 @@ fn procedure_refs(division: &ProcedureDivision) -> Vec<&QualifiedName> {
     refs
 }
 
+/// Resolves the invoking cobollib package root at runtime — the checkout the
+/// test process was started from, not the one a reused test binary was
+/// compiled in. `cargo test` runs the test binary with its working directory
+/// at the package root, so walking up from `current_dir()` finds the cobollib
+/// crate (`Cargo.toml` beside `src/lexer.rs`) even when the binary itself
+/// lives under a shared target dir. Panics with the search origin when no
+/// crate root is found.
+fn invoking_checkout_root() -> PathBuf {
+    let start = std::env::current_dir().expect("current_dir");
+    let mut dir = Some(start.as_path());
+    while let Some(d) = dir {
+        if d.join("Cargo.toml").is_file() && d.join("src/lexer.rs").is_file() {
+            return d.to_path_buf();
+        }
+        dir = d.parent();
+    }
+    panic!(
+        "could not resolve the invoking cobollib checkout root from {} — run the test from the checkout root",
+        start.display()
+    );
+}
+
 mod e2e {
     use super::*;
 
     #[test]
     #[ignore = "e2e tier: reads the vendored NIST CCVS85 corpus; run via cargo test e2e:: -- --ignored"]
     fn nist_data_references_are_declared() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/nist");
+        let dir = invoking_checkout_root().join("tests/nist");
         let mut checked = 0;
         let mut bad_programs = 0;
         let mut total = 0;
@@ -412,7 +434,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: reads the vendored NIST CCVS85 corpus; run via cargo test e2e:: -- --ignored"]
     fn nist_programs_parse_without_errors_and_obsolete_groups_warn() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/nist");
+        let dir = invoking_checkout_root().join("tests/nist");
         let programs = corpus(&dir);
         let mut failures = Vec::new();
         let mut obsolete: BTreeMap<&str, usize> = BTreeMap::new();

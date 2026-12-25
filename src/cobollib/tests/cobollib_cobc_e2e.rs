@@ -135,14 +135,36 @@ fn first_error(out: &Output) -> String {
         .to_string()
 }
 
+/// Resolves the invoking cobollib package root at runtime — the checkout the
+/// test process was started from, not the one a reused test binary was
+/// compiled in. `cargo test` runs the test binary with its working directory
+/// at the package root, so walking up from `current_dir()` finds the cobollib
+/// crate (`Cargo.toml` beside `src/lexer.rs`) even when the binary itself
+/// lives under a shared target dir. Panics with the search origin when no
+/// crate root is found.
+fn invoking_checkout_root() -> PathBuf {
+    let start = std::env::current_dir().expect("current_dir");
+    let mut dir = Some(start.as_path());
+    while let Some(d) = dir {
+        if d.join("Cargo.toml").is_file() && d.join("src/lexer.rs").is_file() {
+            return d.to_path_buf();
+        }
+        dir = d.parent();
+    }
+    panic!(
+        "could not resolve the invoking cobollib checkout root from {} — run the test from the checkout root",
+        start.display()
+    );
+}
+
 mod e2e {
     use super::*;
 
     #[test]
     #[ignore = "e2e tier: runs GnuCOBOL and the release cobolfrontend over the NIST corpus; run via cargo test-e2e"]
     fn cobc_agreement_and_performance_budget() {
-        let nist = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/nist");
-        let frontend = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/cobolfrontend");
+        let nist = invoking_checkout_root().join("tests/nist");
+        let frontend = invoking_checkout_root().join("target/release/cobolfrontend");
         assert!(
             frontend.exists(),
             "release cobolfrontend missing at {}: run `cargo build --release --manifest-path src/cobollib/Cargo.toml`",

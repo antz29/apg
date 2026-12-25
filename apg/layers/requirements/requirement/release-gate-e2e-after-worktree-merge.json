@@ -1,0 +1,32 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "release-gate-e2e-after-worktree-merge",
+  "body": "After a green worktree gate and `apg project merge` removes the worktree, `scripts/gate.sh --e2e-full` on main passes, including `git_e2e::no_git_cli_shellouts_remain_in_src` and `git_e2e::release_script_prints_tag_object_and_target_sha`.",
+  "properties": {
+    "feature": "release-gate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.release-gate-e2e-full-green",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.release-gate-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.e2e-test-checkout-resolution",
+      "properties": {}
+    }
+  ]
+}

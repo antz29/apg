@@ -437,6 +437,11 @@
       "kind": "is-role",
       "source": "solution.component.session-io-seam",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.e2e-test-checkout-resolution",
+      "properties": {}
     }
   ]
 }
