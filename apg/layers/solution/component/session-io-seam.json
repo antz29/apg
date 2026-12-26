@@ -44,6 +44,21 @@
       "kind": "implemented-by",
       "target": "rust.apg.session.server.SessionServer.run",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.artifacts.db.ArtifactDb.freshness_snapshot",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.session.tests.int.transient_arm_acquires_the_spec_lock_before_gating_freshness_assembly_projection_and_reproject",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.session.server.SessionIo.freshness_snapshot",
+      "properties": {}
     }
   ],
   "in": [

@@ -796,10 +796,9 @@ pub(crate) fn seed_authored_identity_with(
 /// those edges.
 ///
 /// The `previous` snapshot is supplied by the caller — [`tree_authored_identity`]
-/// reads it once via [`crate::artifacts::PreviousScan::capture_result`], while the
-/// session server passes the snapshot from its held handle
-/// ([`crate::artifacts::PreviousScan::capture_previous_scan_from_db`]) so no
-/// nested `crate::session::request` is made. Every remaining failure (a
+/// reads it once via [`crate::artifacts::PreviousScan::capture_result`] — and no
+/// session-server caller calls this function directly; the write-path freshness
+/// snapshot no longer computes the tree digest. Every remaining failure (a
 /// malformed layers/transient file, a drift ref) is returned as an `Err`.
 pub fn tree_authored_identity_with(
     apg_root: &Path,

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "write-gate-refusal-digest-free-labels",
+  "body": "FsWriteSink::refusal_message evaluates the digest-free freshness_snapshot, so a write-gate refusal no longer emits authored digest labels; only the digest-aware git::refusal_message callers do. Upgrade: if the write gate should regain digest awareness, route FsWriteSink::refusal_message back through the digest-aware gather.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.write.FsWriteSink.refusal_message",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

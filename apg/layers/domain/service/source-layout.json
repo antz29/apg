@@ -219,6 +219,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-e2e-binary-holds-bound",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-gate-decision-tables-pin-no-ingest-and-no-drain",
+      "properties": {}
     }
   ],
   "in": [

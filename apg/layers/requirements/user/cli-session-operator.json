@@ -299,6 +299,21 @@
       "kind": "requires",
       "target": "requirements.requirement.project-start-seed-matches-the-tree-authored-sources",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.write-path-freshness-runs-no-tree-authored-ingest",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.write-gate-refuses-a-stale-graph-on-the-content-key",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.non-durable-write-leaves-earlier-pending-writes-uncommitted",
+      "properties": {}
     }
   ],
   "in": []

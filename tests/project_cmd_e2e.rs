@@ -1776,7 +1776,7 @@ mod e2e {
             "a malformed layers node file must fail the authored-ingest probe"
         );
         let git::FreshnessSnapshot::Stale { differing, .. } =
-            git::freshness_snapshot(&repo.apg_root())
+            git::freshness_differences(&repo.apg_root(), &git::git_state(&repo.apg_root()))
         else {
             panic!("a malformed layers node file must make the main snapshot stale");
         };
@@ -1823,7 +1823,7 @@ mod e2e {
             "the authored-ingest probe must succeed for the remedy arm"
         );
         let git::FreshnessSnapshot::Stale { differing, .. } =
-            git::freshness_snapshot(&repo.apg_root())
+            git::freshness_differences(&repo.apg_root(), &git::git_state(&repo.apg_root()))
         else {
             panic!("the recorded scan is now stale for HEAD");
         };

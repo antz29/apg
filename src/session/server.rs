@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::artifacts::{ArtifactDb, PreviousScan};
+use crate::artifacts::ArtifactDb;
 use crate::layers::NodeFile;
 use crate::schema::Record;
 
@@ -126,15 +126,6 @@ pub trait SessionIo {
     /// handle's `query_rows` (no second open, no `session::request`).
     fn authored_digest(&self) -> Result<String, crate::splice::seed::SeedFallback>;
 
-    /// Captures the held database's previous-scan snapshot (scanned/planned
-    /// universes, recorded kinds, `Agent` records, content key). Defaults to
-    /// fail-closed `None` for seams without a database handle; production
-    /// reads through the held handle's `query_rows` (no second open, no
-    /// `session::request`).
-    fn previous_scan(&self) -> Option<PreviousScan> {
-        None
-    }
-
     /// Acquires the exclusive blocking `apg/.trans/specs.lock` flock for the
     /// transient/reproject/pending-removal critical section, held until the
     /// returned guard drops.
@@ -156,9 +147,10 @@ pub trait SessionIo {
     /// Captures the git state of the repo containing `apg_root`.
     fn git_state(&self, apg_root: &Path) -> crate::git::GitState;
 
-    /// Evaluates freshness from one captured `GitState`, the held-handle
-    /// probes (`recorded_scan`, `pending_state`, `schema_compatible`,
-    /// `authored_digest`, `previous_scan`) and the tree authored digest.
+    /// Evaluates freshness from one captured `GitState` and the digest-free
+    /// held-handle database probes (`recorded_scan`, `pending_state`,
+    /// `schema_compatible`): the write-path verdict rests on the content key
+    /// and those probes, consulting no authored-digest or tree-authored probe.
     fn freshness_snapshot(
         &self,
         apg_root: &Path,
@@ -270,10 +262,6 @@ impl SessionIo for ArtifactDb {
         crate::splice::seed::seed_authored_identity_with(|cypher| self.query_rows(cypher))
     }
 
-    fn previous_scan(&self) -> Option<PreviousScan> {
-        ArtifactDb::capture_previous_scan_from_db(self)
-    }
-
     fn acquire_spec_lock(&self, apg_root: &Path) -> anyhow::Result<SpecLockHold> {
         Ok(SpecLockHold {
             _guard: Some(crate::artifacts::acquire_spec_lock(apg_root)?),
@@ -315,8 +303,9 @@ impl SessionIo for ArtifactDb {
             || self.recorded_scan(),
             || self.pending_state(),
             || self.schema_compatible(),
-            || self.authored_digest(),
-            || crate::splice::seed::tree_authored_identity_with(apg_root, self.previous_scan()),
+            // Inert placeholders: the write-path snapshot consults no digest probes.
+            || Ok(String::new()),
+            || Ok(String::new()),
         )
     }
 
@@ -545,13 +534,14 @@ impl<I: SessionIo> SessionServer<I> {
     /// `path` (the file path), `project` (the project id) and `records` (the
     /// serialised [`Record`] list). The membership guard (project membership,
     /// or any project context for the universal `_invariants.jsonl` ledger)
-    /// through [`SessionIo::membership_guard`] runs first, then the pending
-    /// durable queue is drained through [`durable::drain_pending_with`] over
-    /// [`SessionIo::commit_pending`] whatever `request.durable` says, so the
-    /// refuse-on-stale gate never reads stale for an earlier applied write's
-    /// own pending durable step (a drain error answers one `error` line
-    /// carrying `durable step failed: …`), and the refuse-on-stale gate
-    /// runs next — one captured `GitState` through [`SessionIo::git_state`]
+    /// through [`SessionIo::membership_guard`] runs first, then when
+    /// `request.durable` is true the pending durable queue is drained through
+    /// [`durable::drain_pending_with`] over [`SessionIo::commit_pending`] so
+    /// the refuse-on-stale gate never reads stale for an earlier applied
+    /// write's own pending durable step (a drain error answers one `error`
+    /// line carrying `durable step failed: …`); a non-durable transient
+    /// request leaves earlier pending durable steps queued. The
+    /// refuse-on-stale gate runs next — one captured `GitState` through [`SessionIo::git_state`]
     /// passed into [`SessionIo::freshness_snapshot`] beside the held handle's
     /// probes — then the delta is computed from the assembled transient records
     /// before and after this write ([`SessionIo::assembled_records`] +
@@ -858,11 +848,14 @@ impl<I: SessionIo> SessionServer<I> {
                     return failure(message);
                 }
                 // A preceding applied write's pending durable step moves the
-                // tree the freshness gate compares against, so commit the
-                // pending queue before capturing the snapshot.
-                if let Err(err) = durable::drain_pending_with(&mut self.pending, |pending| {
-                    handle.commit_pending(pending)
-                }) {
+                // tree the freshness gate compares against, so a durable
+                // transient request commits the pending queue before capturing
+                // the snapshot; a non-durable one leaves it queued.
+                if request.durable
+                    && let Err(err) = durable::drain_pending_with(&mut self.pending, |pending| {
+                        handle.commit_pending(pending)
+                    })
+                {
                     return failure(format!("durable step failed: {err:#}"));
                 }
                 let has_db = handle.db_present(&apg_root);

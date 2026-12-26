@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "session-e2e-durable-barrier-uses-raw-protocol-write",
-  "body": "The CLI write gate now waits on the durable read barrier before its stale probe (`require_write_gates_with`), so a write following a non-durable write drains the preceding pending durable step before the stale probe evaluates. The durable-barrier-behind-pending-writes case is exercised through a raw session-protocol `write` (`durable: true`) — upgrade when write admission/read-modify-write is atomic on the session's held handle.",
+  "body": "The CLI write gate consults the stale-graph refusal on the content key with no durable barrier and no session request (`require_write_gates_with`), so a write following a non-durable write is accepted on the content key while an external edit still reads stale. The durable-barrier-behind-pending-writes case is exercised through a raw session-protocol `write` (`durable: true`) — upgrade when write admission/read-modify-write is atomic on the session's held handle.",
   "properties": {},
   "out": [
     {

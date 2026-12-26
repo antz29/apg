@@ -79,6 +79,16 @@
       "kind": "implemented-by",
       "target": "rust.apg.layers.write.rollback",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.layers.write.require_write_gates_with",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.layers.write.durable_barrier",
+      "properties": {}
     }
   ],
   "in": [

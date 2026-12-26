@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "write-after-a-non-durable-write-is-never-stale-drift",
-  "body": "A write following a non-durable write is never refused as stale for the preceding write's own pending durable step, so the details-claim reconciliation sequence runs deterministically, while a real external edit still reads stale.",
+  "body": "A write following a non-durable write is never refused as stale for the session's own pending rows and drains no pending queue, so the details-claim reconciliation sequence runs deterministically, while an external edit still reads stale.",
   "properties": {
     "feature": "test-layout"
   },

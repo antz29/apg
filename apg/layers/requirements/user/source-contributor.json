@@ -164,6 +164,11 @@
       "kind": "requires",
       "target": "requirements.requirement.e2e-repository-file-reads-follow-the-invoking-checkout",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.write-gate-decision-tables-pin-no-ingest-and-no-drain",
+      "properties": {}
     }
   ],
   "in": []

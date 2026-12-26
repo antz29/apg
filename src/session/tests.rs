@@ -888,7 +888,6 @@ mod int {
     use serde_json::json;
 
     use super::super::server::{SessionIo, SessionServer, SpecLockHold};
-    use crate::artifacts::PreviousScan;
     use crate::git::{FreshnessSnapshot, GitState};
     use crate::layers::{Layer, NodeFile, node_file_path};
     use crate::schema::Record;
@@ -1026,7 +1025,6 @@ mod int {
         pending_state: bool,
         schema_probe: Result<(), crate::splice::seed::SeedFallback>,
         authored_digest_probe: Result<String, crate::splice::seed::SeedFallback>,
-        previous_scan: Option<PreviousScan>,
         events: mpsc::Sender<Event>,
         release: mpsc::Receiver<()>,
         /// The error `acquire_spec_lock` returns when set; `None` acquires at
@@ -1077,7 +1075,6 @@ mod int {
                     pending_state: false,
                     schema_probe: Ok(()),
                     authored_digest_probe: Ok(String::new()),
-                    previous_scan: None,
                     events,
                     release,
                     spec_lock_error: None,
@@ -1249,10 +1246,6 @@ mod int {
 
         fn authored_digest(&self) -> Result<String, crate::splice::seed::SeedFallback> {
             self.authored_digest_probe.clone()
-        }
-
-        fn previous_scan(&self) -> Option<PreviousScan> {
-            self.previous_scan.clone()
         }
 
         fn acquire_spec_lock(&self, _apg_root: &Path) -> anyhow::Result<SpecLockHold> {
@@ -1865,9 +1858,7 @@ mod int {
         io.has_db = true;
         let expected_git_state = io.git_state.clone();
         let mut server = server_over(io);
-        // A non-durable write leaves its durable step pending; the transient
-        // arm commits it before the freshness snapshot so the gate never reads
-        // stale for that pending step.
+        // A non-durable write leaves its durable step pending.
         assert_ok(&server.dispatch(&write_request(
             &[node("requirements", "stakeholder", "earlier")],
             &[],
@@ -1893,9 +1884,44 @@ mod int {
             },
         ];
 
+        // A non-durable transient request leaves the earlier pending write
+        // queued and records no commit events.
         let responses = server.dispatch(&transient_request(path, "proj", &records));
 
         assert_ok(&responses);
+        assert_eq!(server.pending.len(), 1, "{:?}", server.pending);
+        assert_eq!(
+            fake.recorded(),
+            vec![
+                Event::SpecLockAcquired,
+                Event::CanonicalPath(PathBuf::from("/repo")),
+                Event::CanonicalPath(PathBuf::from(path)),
+                Event::MembershipGuard(Some("proj".to_string())),
+                Event::DbPresent(true),
+                Event::GitState(expected_git_state.clone()),
+                Event::FreshnessSnapshot(expected_git_state.clone()),
+                Event::AssembledRecords {
+                    project: "proj".to_string(),
+                    substitute: None,
+                },
+                Event::AssembledRecords {
+                    project: "proj".to_string(),
+                    substitute: Some(PathBuf::from(path)),
+                },
+                Event::WriteJsonlAtomic {
+                    path: PathBuf::from(path),
+                    records: 2,
+                },
+                projection(&[], &["watcher"]),
+                Event::ReprojectPlanCompletion { records: 2 },
+            ]
+        );
+
+        // A durable transient request drains the pending write's durable step
+        // after the spec lock and guard, before the database probe and snapshot.
+        let mut durable = transient_request(path, "proj", &records);
+        durable.durable = true;
+        assert_ok(&server.dispatch(&durable));
         assert!(server.pending.is_empty(), "{:?}", server.pending);
         assert_eq!(
             fake.recorded(),
@@ -1929,7 +1955,10 @@ mod int {
         assert_eq!(handle.jsonl.borrow().get(Path::new(path)), Some(&records));
         assert_eq!(
             *handle.reprojected.borrow(),
-            vec![(PathBuf::from("/repo"), records)]
+            vec![
+                (PathBuf::from("/repo"), records.clone()),
+                (PathBuf::from("/repo"), records)
+            ]
         );
     }
 

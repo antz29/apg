@@ -314,7 +314,8 @@ impl WriteSink for FsWriteSink {
     }
 
     fn refusal_message(&self, apg_root: &Path) -> Option<String> {
-        git::refusal_message(apg_root)
+        // The write gate renders from the digest-free write-path snapshot.
+        git::refusal_message_from_snapshot(git::freshness_snapshot(apg_root))
     }
 
     fn require_project_context(&self, apg_root: &Path) -> anyhow::Result<()> {
@@ -1135,9 +1136,12 @@ pub fn require_write_gates(
     require_write_gates_with(&FsWriteSink, apg_root, authored_layers)
 }
 
-/// The durable read barrier: a `durable: true` read request the live session
-/// answers only after every earlier pending write's durable step (node-file
-/// serialisation and its commit) has completed. It performs no write step.
+/// [`write_project`]'s durable-synchronous return — its only caller, not a
+/// write-gate step: a `durable: true` read request the live session answers
+/// only after every earlier pending write's durable step (node-file
+/// serialisation and its commit) has completed, performing no write step. The
+/// write gate ([`require_write_gates_with`]) consults the stale-graph refusal
+/// on the content key with no session request.
 fn durable_barrier(sink: &dyn WriteSink, apg_root: &Path) -> anyhow::Result<()> {
     let barrier = crate::session::protocol::Request {
         operation: "query".to_string(),
@@ -1160,10 +1164,8 @@ fn durable_barrier(sink: &dyn WriteSink, apg_root: &Path) -> anyhow::Result<()> 
 
 /// [`require_write_gates`] over a caller-supplied [`WriteSink`]: the sink
 /// answers the global-delta probe, the predecessor-stamp gate and the
-/// stale-graph refusal (`db_present`, the durable read barrier, then
-/// `refusal_message`). The barrier drains the preceding write's pending
-/// durable step so a write following a non-durable write does not read stale
-/// for that write's own uncommitted node files.
+/// stale-graph refusal (`db_present`, then `refusal_message`), with no
+/// session request.
 pub fn require_write_gates_with(
     sink: &dyn WriteSink,
     apg_root: &Path,
@@ -1171,11 +1173,10 @@ pub fn require_write_gates_with(
 ) -> anyhow::Result<()> {
     let required = required_predecessors(authored_layers, sink.global_delta_touched(apg_root)?);
     sink.require_predecessor(apg_root, &required)?;
-    if sink.db_present(apg_root) {
-        durable_barrier(sink, apg_root)?;
-        if let Some(msg) = sink.refusal_message(apg_root) {
-            anyhow::bail!("{msg}");
-        }
+    if sink.db_present(apg_root)
+        && let Some(msg) = sink.refusal_message(apg_root)
+    {
+        anyhow::bail!("{msg}");
     }
     Ok(())
 }

@@ -236,6 +236,12 @@ pub fn commit_pending(pending: &PendingWrite, db: &ArtifactDb) -> anyhow::Result
 /// injected commit closure: commits each pending write and removes it from the
 /// queue once its commit has landed, so the queue is empty on success.
 ///
+/// This is the durable-step drain for the durable arms of session dispatch
+/// (the `query`, `nodes`, `write`, `transient` and `reproject` arms when
+/// `request.durable` is true) and for the closing and rebuilding-scan drains,
+/// not the non-durable transient path: a non-durable `transient` request leaves
+/// earlier pending durable steps queued.
+///
 /// The first failed commit stops the drain and returns its error; that write
 /// and every later one stay queued, in order, so a caller that retries resumes
 /// where the drain stopped rather than silently dropping an applied write.

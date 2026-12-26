@@ -1072,12 +1072,13 @@ pub(crate) fn freshness_facts_with_probes(
     Ok((true, Some(rec), differing))
 }
 
-/// Collects the freshness facts from **one** live per-worktree session on
-/// `<apg_root>/.trans/db.lbug` and the caller's already-captured [`GitState`]:
-/// whether `db.lbug` exists, its own [`RecordedScan`] row (when readable) and
-/// the other DB facts (pending state, schema, authored digest), folded into the
-/// list of inputs that differ (empty = fresh). Delegates to
-/// [`freshness_facts_with_probes`] with the session-request probes
+/// The digest-aware session gather: collects the freshness facts from **one**
+/// live per-worktree session on `<apg_root>/.trans/db.lbug` and the caller's
+/// already-captured [`GitState`]: whether `db.lbug` exists, its own
+/// [`RecordedScan`] row (when readable) and the other DB facts (pending state,
+/// schema, authored digest), folded into the list of inputs that differ
+/// (empty = fresh). Delegates to [`freshness_facts_with_probes`] with the
+/// session-request probes
 /// ([`db_recorded_scan_result`], [`crate::artifacts::db::db_has_pending_state_result`],
 /// [`crate::splice::seed::validate_compatible`],
 /// [`crate::splice::seed::seed_authored_identity`],
@@ -1091,9 +1092,10 @@ pub(crate) fn freshness_facts_with_probes(
 /// reported alone: without them the remaining inputs cannot be evaluated. The
 /// `"recorded scan"` short-circuit still probes the tree through
 /// [`crate::splice::seed::tree_authored_identity`] and is accompanied by
-/// `"authored ingest"` when that probe errors. [`freshness_snapshot`] shares
-/// this gather, so the labels and the verdict come from one evaluation and
-/// cannot drift.
+/// `"authored ingest"` when that probe errors. [`freshness_snapshot`] is the
+/// digest-free write-path wrapper over [`freshness_snapshot_with_probes`] with
+/// inert agreeing digest closures, so its evaluation consults the content key
+/// and DB probes alone, not these digest probes.
 ///
 /// The recorded `Scan` row is read over the handle-free live session request
 /// ([`crate::session::request`] query operation), with no `Session::open`,
@@ -1226,6 +1228,10 @@ pub(crate) fn contended_snapshot(
 /// [`Contended`](FreshnessSnapshot::Contended), carrying the captured
 /// [`GitState`], the path the read targeted, the failure's rendered cause and
 /// the waited/budget pair, exactly as in [`freshness_snapshot`].
+///
+/// `_authored_digest` and `_tree_authored_digest` are ignored: they remain only
+/// for the 8-parameter compatibility signature, and the body forwards inert
+/// agreeing digest closures to [`freshness_facts_with_probes`].
 #[allow(clippy::too_many_arguments)]
 pub fn freshness_snapshot_with_probes(
     apg_root: &Path,
@@ -1234,8 +1240,10 @@ pub fn freshness_snapshot_with_probes(
     recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
     pending_state: impl FnMut() -> anyhow::Result<bool>,
     schema: impl FnMut() -> Result<(), crate::splice::seed::SeedFallback>,
-    authored_digest: impl FnMut() -> Result<String, crate::splice::seed::SeedFallback>,
-    tree_authored_digest: impl FnMut() -> anyhow::Result<String>,
+    // Ignored: the write-path snapshot consults no digest probes; the two
+    // parameters stay for the 8-parameter compatibility signature.
+    _authored_digest: impl FnMut() -> Result<String, crate::splice::seed::SeedFallback>,
+    _tree_authored_digest: impl FnMut() -> anyhow::Result<String>,
 ) -> FreshnessSnapshot {
     match freshness_facts_with_probes(
         apg_root,
@@ -1244,8 +1252,10 @@ pub fn freshness_snapshot_with_probes(
         recorded_scan,
         pending_state,
         schema,
-        authored_digest,
-        tree_authored_digest,
+        // Inert agreeing digest closures: the write-path snapshot evaluates the
+        // content key and the database probes alone.
+        || Ok(String::new()),
+        || Ok(String::new()),
     ) {
         Ok((database_present, recorded, differing)) => {
             classify_freshness(current, recorded, database_present, differing)
@@ -1286,8 +1296,9 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
         || db_recorded_scan_result(apg_root),
         || crate::artifacts::db::db_has_pending_state_result(apg_root),
         || crate::splice::seed::validate_compatible(&database),
-        || crate::splice::seed::seed_authored_identity(&database),
-        || crate::splice::seed::tree_authored_identity(apg_root),
+        // Inert placeholders: the write-path snapshot consults no digest probes.
+        || Ok(String::new()),
+        || Ok(String::new()),
     )
 }
 
@@ -1404,10 +1415,13 @@ pub fn freshness_differences(apg_root: &Path, state: &GitState) -> FreshnessSnap
     freshness_differences_with(apg_root, state)
 }
 
-/// The collect-all projection of the one shared freshness evaluation: the
-/// snapshot is built from the shared gather ([`freshness_facts`], also used
-/// by [`freshness_snapshot`]) folded by the pure [`classify_freshness`] with the
-/// caller's already-captured `state`.
+/// The collect-all projection of the shared digest-aware freshness evaluation:
+/// the snapshot is built from the shared gather ([`freshness_facts`]) folded by
+/// the pure [`classify_freshness`] with the caller's already-captured `state`.
+/// [`freshness_snapshot`] no longer uses this gather — it is the digest-free
+/// write-path wrapper over [`freshness_snapshot_with_probes`] with inert
+/// agreeing digest closures, evaluating the content key and database probes
+/// alone.
 /// [`NotApplicable`](FreshnessSnapshot::NotApplicable) is NOT short-circuited:
 /// it carries its precondition label (`"database"` or `"git sha"`) exactly as
 /// the collect-all form always has. The label set and the `Fresh`
@@ -1470,9 +1484,11 @@ pub fn is_fresh(apg_root: &Path) -> bool {
     is_fresh_with_state(apg_root, &git_state(apg_root))
 }
 
-/// The refuse-on-stale predicate, projected from the one shared freshness
-/// evaluation ([`freshness_snapshot`]): **true iff** that snapshot is
-/// [`FreshnessSnapshot::Stale`].
+/// The refuse-on-stale predicate, projected from the shared digest-aware
+/// freshness evaluation ([`freshness_differences_with`]): **true iff** that
+/// snapshot is [`FreshnessSnapshot::Stale`]. It reads the same gather
+/// [`is_fresh`] consumes, so the stale verdict stays digest-aware and
+/// consistent with the freshness predicate.
 ///
 /// - [`NotApplicable`](FreshnessSnapshot::NotApplicable) → **false**: no
 ///   `db.lbug` (nothing to be stale), or no git repo / unborn HEAD (no
@@ -1497,7 +1513,7 @@ pub fn is_fresh(apg_root: &Path) -> bool {
 /// This is the public refuse-on-stale predicate; its former in-tree callers now
 /// take the snapshot directly.
 pub fn is_stale(apg_root: &Path) -> bool {
-    match freshness_snapshot(apg_root) {
+    match freshness_differences_with(apg_root, &git_state(apg_root)) {
         FreshnessSnapshot::Stale { .. } => true,
         FreshnessSnapshot::NotApplicable { .. }
         | FreshnessSnapshot::Fresh { .. }
@@ -1516,10 +1532,13 @@ fn state_str(sha: Option<&str>, clean: bool) -> String {
 /// The refusal message for a stale DB **or a named contention**, or `None` when
 /// the snapshot's verdict is fresh (or N/A).
 ///
-/// **One** [`freshness_snapshot`] call supplies everything the message renders —
-/// the verdict, the captured current [`GitState`], the recorded
-/// [`RecordedScan`] and the differing-label list — so the message can never
-/// disagree with the verdict it accompanies. A
+/// **One** [`freshness_differences_with`] call over one captured [`git_state`]
+/// supplies everything the message renders — the verdict, the captured current
+/// [`GitState`], the recorded [`RecordedScan`] and the differing-label list — so
+/// the message can never disagree with the verdict it accompanies. It reads the
+/// shared digest-aware gather (the same evaluation [`is_fresh`] consumes), so
+/// the merge `post_rebuild_guard` pairing stays consistent with the freshness
+/// predicate. A
 /// [`Stale`](FreshnessSnapshot::Stale) verdict always carries a non-empty
 /// `differing`, so the message always names at least one differing input.
 ///
@@ -1560,7 +1579,7 @@ fn state_str(sha: Option<&str>, clean: bool) -> String {
 /// `apg scan` — re-running the scan is not the fix for another process holding
 /// the database.
 pub fn refusal_message(apg_root: &Path) -> Option<String> {
-    refusal_message_from_snapshot(freshness_snapshot(apg_root))
+    refusal_message_from_snapshot(freshness_differences_with(apg_root, &git_state(apg_root)))
 }
 
 /// Render the refusal message from one already-captured [`FreshnessSnapshot`]

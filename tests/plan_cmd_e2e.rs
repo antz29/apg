@@ -5009,7 +5009,7 @@ mod e2e {
             "a malformed layers node file must fail the authored-ingest probe"
         );
         let apg::git::FreshnessSnapshot::Stale { differing, .. } =
-            apg::git::freshness_snapshot(&apg_root)
+            apg::git::freshness_differences(&apg_root, &apg::git::git_state(&apg_root))
         else {
             panic!("a malformed layers node file must make the branch snapshot stale");
         };
@@ -5033,7 +5033,7 @@ mod e2e {
         std::fs::write(wt.join("src/stale-probe.txt"), "probe\n").unwrap();
         wt_commit_paths(&wt, &["src/stale-probe.txt"], "stale probe");
         let apg::git::FreshnessSnapshot::Stale { differing, .. } =
-            apg::git::freshness_snapshot(&apg_root)
+            apg::git::freshness_differences(&apg_root, &apg::git::git_state(&apg_root))
         else {
             panic!("a commit the recorded scan row lags must make the snapshot stale");
         };

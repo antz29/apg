@@ -81,10 +81,10 @@ fn assert_error(nodes: &[NodeFile], fragment: &str) {
 /// seam call it forwards, so a gate-refusal row asserts nothing was read,
 /// staged, projected or committed before the refusal. It also carries the
 /// injected gate state a write-after-non-durable-write row needs: a preceding
-/// non-durable write's pending durable step keeps the stale probe answering
-/// stale until a durable request drains it, while a real external edit is not
-/// drained by any request and keeps reading stale. Not a test, so it stays
-/// outside the tier submodules.
+/// non-durable write's pending durable step (`set_pending_durable`) reads fresh
+/// on the content key, while a real external edit (`set_external_edit`) reads
+/// stale. The write gate no longer consults the pending step and no request
+/// drains it. Not a test, so it stays outside the tier submodules.
 struct SeamSpy<'a> {
     inner: &'a MemWriteSink,
     calls: std::cell::RefCell<Vec<&'static str>>,
@@ -193,7 +193,7 @@ impl WriteSink for SeamSpy<'_> {
 
     fn refusal_message(&self, apg_root: &std::path::Path) -> Option<String> {
         self.record("refusal_message");
-        if self.pending_durable.get() || self.external_edit.get() {
+        if self.external_edit.get() {
             return Some("graph is stale — run 'apg scan'".to_string());
         }
         self.inner.refusal_message(apg_root)
@@ -210,11 +210,6 @@ impl WriteSink for SeamSpy<'_> {
         request: &crate::session::protocol::Request,
     ) -> anyhow::Result<Vec<crate::session::protocol::Response>> {
         self.record("request");
-        if request.durable {
-            // The durable read barrier drains every earlier pending write's
-            // durable step; a real external edit stays stale.
-            self.pending_durable.set(false);
-        }
         self.inner.request(apg_root, request)
     }
 
@@ -4699,10 +4694,8 @@ mod int {
     /// [`require_write_gates_with`] checks the predecessor review stamps
     /// first — the required names derived from the authored layers and the
     /// sink's injected global-delta answer — then, when a `db.lbug` is
-    /// present, the durable read barrier before the stale-graph refusal is
-    /// consulted. The barrier is the only session call the gate makes (a
-    /// `durable: true` read). The gate probes stage, project and commit
-    /// nothing.
+    /// present, consults the stale-graph refusal. The gate makes no session
+    /// request and probes stage, project and commit nothing.
     #[test]
     fn require_write_gates_with_predecessor_then_stale_table() {
         let root = std::path::Path::new("/mem/gates");
@@ -4771,8 +4764,9 @@ mod int {
             sink.set_predecessor_failure(pred_fail);
             sink.set_db_present(db_present);
             sink.set_refusal_message(refusal);
+            let spy = SeamSpy::new(&sink);
             let authored: BTreeSet<Layer> = layers.iter().copied().collect();
-            let outcome = require_write_gates_with(&sink, root, &authored);
+            let outcome = require_write_gates_with(&spy, root, &authored);
             match expected {
                 Some(fragment) => {
                     let msg = outcome.unwrap_err().to_string();
@@ -4794,25 +4788,26 @@ mod int {
                 "{case}: predecessor gate order"
             );
             assert!(
+                sink.requests().is_empty(),
+                "{case}: the gate makes no session request"
+            );
+            let stale_probes = spy
+                .calls()
+                .into_iter()
+                .filter(|call| *call == "refusal_message")
+                .count();
+            assert_eq!(
+                stale_probes,
+                usize::from(db_present && pred_fail.is_none()),
+                "{case}: the stale probe is consulted only when a db exists after the predecessor gate"
+            );
+            assert!(
                 sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
                 "{case}: gates stage nothing"
             );
             assert!(
                 sink.projection_calls().is_empty(),
                 "{case}: gates project nothing"
-            );
-            // The durable read barrier runs whenever a db exists and the
-            // predecessor gate passed; a predecessor refusal returns before it
-            // and no db means the stale gate is never consulted.
-            let barriers = sink.requests();
-            assert_eq!(
-                barriers.len(),
-                usize::from(db_present && pred_fail.is_none()),
-                "{case}: durable read barrier count"
-            );
-            assert!(
-                barriers.iter().all(|r| r.operation == "query" && r.durable),
-                "{case}: the barrier is a durable read"
             );
         }
 
@@ -4832,13 +4827,11 @@ mod int {
 
     /// The session-routed write surface's guard-and-gate decision table over
     /// [`MemWriteSink`]: [`write_project_authored_with`] runs the project
-    /// context membership guard, then the write gates (whose stale probe is
-    /// preceded by the durable read barrier when a db is present), and only
-    /// then sends the one non-durable session `write` request carrying the
-    /// writes and deletes. A guard or predecessor refusal returns before any
-    /// session request and stages nothing; a stale-graph refusal sends only
-    /// the durable read barrier; a session error response refuses with its
-    /// message.
+    /// context membership guard, then the write gates (which make no session
+    /// request), and only then sends the one non-durable session `write`
+    /// request carrying the writes and deletes. A guard, predecessor or
+    /// stale-graph refusal returns before any session request and stages
+    /// nothing; a session error response refuses with its message.
     #[test]
     fn write_project_authored_with_guard_then_gates_before_any_session_request() {
         let root = std::path::Path::new("/mem/authored");
@@ -4851,9 +4844,8 @@ mod int {
         )];
         let authored = BTreeSet::from([Layer::Requirements]);
 
-        // (case, arm, expected error fragment, predecessor checks recorded,
-        //  durable read barriers sent)
-        type Arm = (&'static str, fn(&MemWriteSink), &'static str, usize, usize);
+        // (case, arm, expected error fragment, predecessor checks recorded)
+        type Arm = (&'static str, fn(&MemWriteSink), &'static str, usize);
         let arms: Vec<Arm> = vec![
             (
                 "project-context membership guard refuses before the gates",
@@ -4864,27 +4856,24 @@ mod int {
                 },
                 "mutation refused — not a project worktree",
                 0,
-                0,
             ),
             (
                 "predecessor-stamp gate refuses before any session request",
                 |sink| sink.set_predecessor_failure(Some("predecessor review is not current")),
                 "predecessor review is not current",
                 1,
-                0,
             ),
             (
-                "stale-graph gate refuses after the durable read barrier",
+                "stale-graph gate refuses before the session write request",
                 |sink| {
                     sink.set_db_present(true);
                     sink.set_refusal_message(Some("graph is stale — run 'apg scan'"));
                 },
                 "graph is stale — run 'apg scan'",
                 1,
-                1,
             ),
         ];
-        for (case, arm, fragment, predecessors, barriers) in arms {
+        for (case, arm, fragment, predecessors) in arms {
             let sink = MemWriteSink::new();
             arm(&sink);
             let msg = write_project_authored_with(
@@ -4905,15 +4894,10 @@ mod int {
                 predecessors,
                 "{case}: guard → gate order"
             );
-            let requests = sink.requests();
-            assert_eq!(requests.len(), barriers, "{case}: session request count");
-            for request in &requests {
-                assert_eq!(
-                    request.operation, "query",
-                    "{case}: only the durable read barrier reaches the session"
-                );
-                assert!(request.durable, "{case}: barrier is durable");
-            }
+            assert!(
+                sink.requests().is_empty(),
+                "{case}: refusal precedes the session request — the gate makes none"
+            );
             assert!(
                 sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
                 "{case}: nothing staged"
@@ -4924,9 +4908,8 @@ mod int {
             );
         }
 
-        // With a db present and a fresh graph the durable read barrier precedes
-        // the non-durable write request, so the preceding write's pending
-        // durable step is drained before the stale probe is evaluated.
+        // With a db present and a fresh graph the gate makes no session request:
+        // the non-durable write is the only request.
         let sink = MemWriteSink::new();
         sink.set_db_present(true);
         write_project_authored_with(
@@ -4938,11 +4921,9 @@ mod int {
         )
         .unwrap();
         let requests = sink.requests();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0].operation, "query");
-        assert!(requests[0].durable, "the gate's barrier is a durable read");
-        assert_eq!(requests[1].operation, "write");
-        assert!(!requests[1].durable);
+        assert_eq!(requests.len(), 1, "the gate sends no session request");
+        assert_eq!(requests[0].operation, "write");
+        assert!(!requests[0].durable);
 
         // Admission: one non-durable `write` session request carrying the
         // writes and deletes; the session-routed path stages nothing locally.
@@ -4998,10 +4979,10 @@ mod int {
     /// The in-process sink write path's gate-precondition table over
     /// [`MemWriteSink`] and [`SeamSpy`]: [`write_project_with_sink`] runs the
     /// membership guard, then `require_write_gates_with` (predecessor stamps,
-    /// then the durable read barrier and the stale-graph refusal), and any
-    /// refusal returns before the sink is read, staged, projected or committed
-    /// — before either mutation hook fires and before the injected apply
-    /// closure runs. The spy call sequence pins the guard → gate-probe
+    /// then the stale-graph refusal), and any refusal returns before the sink
+    /// is read, staged, projected or committed — before either mutation hook
+    /// fires and before the injected apply closure runs. The gate makes no
+    /// session request; the spy call sequence pins the guard → gate-probe
     /// ordering.
     #[test]
     fn write_project_with_sink_gate_refusals_precede_any_sink_read_stage_or_commit() {
@@ -5048,7 +5029,6 @@ mod int {
                     "global_delta_touched",
                     "require_predecessor",
                     "db_present",
-                    "request",
                     "refusal_message",
                 ],
             ),
@@ -5083,15 +5063,9 @@ mod int {
                 expected_calls,
                 "{case}: guard then gate-probe order, no read/stage/commit"
             );
-            let barriers: Vec<_> = sink
-                .requests()
-                .into_iter()
-                .filter(|r| r.operation == "query" && r.durable)
-                .collect();
-            assert_eq!(
-                barriers.len(),
-                usize::from(expected_calls.contains(&"request")),
-                "{case}: durable read barrier count"
+            assert!(
+                sink.requests().is_empty(),
+                "{case}: the gate makes no session request"
             );
             assert!(!applied.get(), "{case}: injected apply never runs");
             assert!(!hook_ran.get(), "{case}: mutation hook never fires");
@@ -5534,9 +5508,10 @@ mod int {
     /// exactly one commit made carrying both path lists — while the
     /// pre-durable window (inside the injected apply, after its projection is
     /// applied) still shows the node files at their prior bytes with no staged
-    /// write and no commit. With a db present the gate's durable read barrier
-    /// is the only session request and precedes the projection apply and the
-    /// durable step.
+    /// write and no commit. With a db present the write gate makes no session
+    /// request (the stale-graph refusal is consulted on the content key): the
+    /// spy sequence is guard → gates (`db_present` → `refusal_message`) → hooks
+    /// → projection → durable step, with zero session requests.
     #[test]
     fn write_project_with_sink_returns_after_the_durable_step_lands() {
         let root = std::path::Path::new("/mem/durable-write");
@@ -5683,12 +5658,14 @@ mod int {
             "projection applied once with the changed ∪ removed delete set"
         );
 
-        // With a db present the gate's durable read barrier is the only session
-        // request and precedes the projection apply, node-file writes, commit.
-        let requests = sink.requests();
-        assert_eq!(requests.len(), 1, "only the gate's durable read barrier");
-        assert_eq!(requests[0].operation, "query");
-        assert!(requests[0].durable, "the barrier is a durable read");
+        // The write gate makes no session request: a db present consults the
+        // stale-graph refusal on the content key and the durable step stages
+        // node files directly.
+        assert!(
+            sink.requests().is_empty(),
+            "the write gate makes zero session requests: {:?}",
+            sink.requests()
+        );
         assert_eq!(
             spy.calls(),
             vec![
@@ -5696,7 +5673,6 @@ mod int {
                 "global_delta_touched",
                 "require_predecessor",
                 "db_present",
-                "request",
                 "refusal_message",
                 "fire_mutation_hook",
                 "apply_projection",
@@ -5709,17 +5685,18 @@ mod int {
                 "delete_file",
                 "commit",
             ],
-            "guard → gates (durable barrier before the stale probe) → projection apply → durable step"
+            "guard → gates (db_present → refusal_message) → hooks → projection → durable step"
         );
     }
 
-    /// The non-stale-after-non-durable-write contract at the WriteSink/gate
-    /// seam with the injected gate double: a write following a non-durable
-    /// write is accepted — the gate's durable read barrier drains the preceding
-    /// write's own pending durable step before the stale probe is consulted —
-    /// while a real external edit is not drained by the barrier and still
-    /// reads stale. With no db the gate consults neither the barrier nor the
-    /// stale probe.
+    /// The no-drain write-gate contract at the WriteSink/gate seam with the
+    /// injected gate double: the gate decides staleness on the content key
+    /// alone, with no session request. A write following a non-durable write
+    /// is accepted — the preceding write's own pending durable step reads
+    /// fresh on the content key, the gate never consults it and no request
+    /// drains it (the spy still models it via `set_pending_durable`) — while a
+    /// real external edit (`set_external_edit`) still reads stale. With no db
+    /// the gate consults the stale probe neither; no case sends a request.
     #[test]
     fn write_following_a_non_durable_write_is_accepted_while_an_external_edit_reads_stale() {
         let root = std::path::Path::new("/mem/non-stale");
@@ -5728,51 +5705,40 @@ mod int {
         const STALE: &str = "graph is stale — run 'apg scan'";
 
         // (case, db_present, pending durable step, external edit,
-        //  expected gate outcome, barrier count)
-        type Case = (&'static str, bool, bool, bool, Option<&'static str>, usize);
+        //  expected gate outcome)
+        type Case = (&'static str, bool, bool, bool, Option<&'static str>);
         let cases: Vec<Case> = vec![
             (
-                "no db: the barrier and the stale probe are never consulted",
+                "no db: the stale probe is never consulted",
                 false,
                 true,
                 true,
                 None,
-                0,
             ),
             (
-                "a preceding non-durable write's pending durable step is drained by the barrier: accepted",
+                "a preceding non-durable write's pending durable step reads fresh: accepted",
                 true,
                 true,
                 false,
                 None,
-                1,
             ),
             (
-                "a real external edit reads stale after the barrier",
+                "a real external edit reads stale",
                 true,
                 false,
                 true,
                 Some(STALE),
-                1,
             ),
             (
-                "the barrier drains the pending step but the external edit still reads stale",
+                "the pending durable step is ignored but the external edit still reads stale",
                 true,
                 true,
                 true,
                 Some(STALE),
-                1,
             ),
-            (
-                "a fresh graph is accepted after the barrier",
-                true,
-                false,
-                false,
-                None,
-                1,
-            ),
+            ("a fresh graph is accepted", true, false, false, None),
         ];
-        for (case, db_present, pending, external, expected, barriers) in cases {
+        for (case, db_present, pending, external, expected) in cases {
             let sink = MemWriteSink::new();
             sink.set_db_present(db_present);
             let spy = SeamSpy::new(&sink);
@@ -5789,30 +5755,16 @@ mod int {
                 }
                 None => outcome.unwrap_or_else(|e| panic!("{case}: {e}")),
             }
-            let requests = sink.requests();
-            assert_eq!(
-                requests.len(),
-                barriers,
-                "{case}: durable read barrier count"
-            );
-            assert!(
-                requests.iter().all(|r| r.operation == "query" && r.durable),
-                "{case}: the barrier is a durable read"
-            );
             let calls = spy.calls();
             assert_eq!(
                 calls.iter().filter(|c| **c == "refusal_message").count(),
                 usize::from(db_present),
                 "{case}: the stale probe is consulted only when a db exists"
             );
-            if db_present {
-                let barrier_at = calls.iter().position(|c| *c == "request").unwrap();
-                let refusal_at = calls.iter().position(|c| *c == "refusal_message").unwrap();
-                assert!(
-                    barrier_at < refusal_at,
-                    "{case}: the durable read barrier precedes the stale probe"
-                );
-            }
+            assert!(
+                sink.requests().is_empty(),
+                "{case}: the gate sends no session request"
+            );
             assert!(
                 sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
                 "{case}: the gates stage and commit nothing"
@@ -5823,41 +5775,42 @@ mod int {
             );
         }
 
-        // A write following a non-durable write is accepted: the durable read
-        // barrier drains the preceding pending durable step, then the one
-        // non-durable write request is sent — never stale-refused.
+        // A write following a non-durable write is accepted on the content key
+        // with no gate session request: the only request is the one non-durable
+        // write (no durable query request drains the pending durable step).
         let sink = MemWriteSink::new();
         sink.set_db_present(true);
         let spy = SeamSpy::new(&sink);
         spy.set_pending_durable(true);
         write_project_authored_with(&spy, root, std::slice::from_ref(&write), &[], &authored)
             .unwrap();
+        let calls = spy.calls();
         assert_eq!(
-            spy.calls(),
-            vec![
-                "require_project_context",
-                "global_delta_touched",
-                "require_predecessor",
-                "db_present",
-                "request",
-                "refusal_message",
-                "request",
-            ],
-            "guard → gate (barrier drains the pending durable step before the stale probe) → non-durable write"
+            calls.last().copied(),
+            Some("request"),
+            "the non-durable write request is the last seam call: {calls:?}"
         );
         let requests = sink.requests();
-        assert_eq!(requests.len(), 2, "the barrier then the write request");
-        assert_eq!(requests[0].operation, "query");
-        assert!(requests[0].durable, "the gate's barrier is a durable read");
-        assert_eq!(requests[1].operation, "write");
-        assert!(!requests[1].durable, "the write request is non-durable");
+        let last = requests
+            .last()
+            .expect("the non-durable write request is sent");
+        assert_eq!(
+            last.operation, "write",
+            "the last request is the non-durable write"
+        );
+        assert!(!last.durable, "the write request is non-durable");
+        assert_eq!(
+            requests.len(),
+            1,
+            "only the one non-durable write request is sent, with no gate durable query: {requests:?}"
+        );
         assert!(
             sink.writes().is_empty() && sink.deletes().is_empty() && sink.commits().is_empty(),
             "the session-routed write path stages nothing locally"
         );
 
-        // A real external edit still reads stale: the barrier cannot drain it,
-        // and no write request is sent.
+        // A real external edit still reads stale with no gate session request:
+        // the refusal is the last seam call and no request is sent.
         let sink = MemWriteSink::new();
         sink.set_db_present(true);
         let spy = SeamSpy::new(&sink);
@@ -5867,21 +5820,16 @@ mod int {
                 .unwrap_err()
                 .to_string();
         assert!(msg.contains(STALE), "{msg}");
-        let requests = sink.requests();
-        assert_eq!(requests.len(), 1, "only the barrier reaches the session");
-        assert_eq!(requests[0].operation, "query");
-        assert!(requests[0].durable, "the barrier is a durable read");
+        let calls = spy.calls();
         assert_eq!(
-            spy.calls(),
-            vec![
-                "require_project_context",
-                "global_delta_touched",
-                "require_predecessor",
-                "db_present",
-                "request",
-                "refusal_message",
-            ],
-            "the external edit refuses before any write request"
+            calls.last().copied(),
+            Some("refusal_message"),
+            "the external edit refuses before any write request: {calls:?}"
+        );
+        let requests = sink.requests();
+        assert!(
+            requests.is_empty(),
+            "the gate sends no session request: {requests:?}"
         );
     }
 

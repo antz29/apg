@@ -109,6 +109,16 @@
       "kind": "implemented-by",
       "target": "src/review_cmd/tests.rs",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.layers.tests.int.require_write_gates_with_predecessor_then_stale_table",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.git.tests.int.freshness_label_matrix_over_probes",
+      "properties": {}
     }
   ],
   "in": [

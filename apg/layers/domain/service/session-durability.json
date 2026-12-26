@@ -129,6 +129,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.write-after-a-non-durable-write-is-never-stale-drift",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.non-durable-write-leaves-earlier-pending-writes-uncommitted",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-path-freshness-runs-no-tree-authored-ingest",
+      "properties": {}
     }
   ],
   "in": [

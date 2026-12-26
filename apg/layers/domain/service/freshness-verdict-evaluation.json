@@ -64,6 +64,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.write-after-a-non-durable-write-is-never-stale-drift",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-gate-refuses-a-stale-graph-on-the-content-key",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-path-freshness-runs-no-tree-authored-ingest",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-gate-decision-tables-pin-no-ingest-and-no-drain",
+      "properties": {}
     }
   ],
   "in": [

@@ -1666,31 +1666,42 @@ struct GateRefusalCase {
     plan_verify: Option<String>,
 }
 
-/// Run the pure probe freshness snapshot with a caller-supplied tree-authored
-/// digest probe and otherwise agreeing in-memory probes, so a tree-probe error
-/// yields a Stale snapshot whose differing labels include `authored ingest` —
-/// no filesystem, database, git or clock read.
-fn probed_freshness_snapshot_with_tree(
-    current: GitState,
-    recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
-    tree_authored_digest: impl FnMut() -> anyhow::Result<String>,
-) -> FreshnessSnapshot {
-    freshness_snapshot_with_probes(
-        std::path::Path::new("/repo/apg"),
-        current,
-        || Ok(true),
-        recorded_scan,
-        || Ok(false),
-        || Ok(()),
-        || Ok(MATRIX_DIGEST.to_string()),
-        tree_authored_digest,
-    )
-}
-
 /// Build the freshness-gate refusal rows, every snapshot constructed by the
-/// pure probe seam (`freshness_snapshot_with_probes`) from in-memory probes —
-/// no filesystem, database, git or clock read.
+/// shared digest-aware probe gather (`freshness_facts_with_probes` folded by
+/// `classify_freshness`) from in-memory probes — no filesystem, database, git
+/// or clock read.
 fn gate_refusal_cases() -> Vec<GateRefusalCase> {
+    /// Run the digest-aware probe gather over in-memory probes and fold it into
+    /// a snapshot (`classify_freshness`, contention through `contended_snapshot`)
+    /// — no filesystem, database, git or clock read.
+    fn snapshot(
+        current: GitState,
+        presence: impl FnMut() -> Result<bool, FreshnessReadFailure>,
+        recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
+        tree_authored_digest: impl FnMut() -> anyhow::Result<String>,
+    ) -> FreshnessSnapshot {
+        let apg_root = std::path::Path::new("/repo/apg");
+        match freshness_facts_with_probes(
+            apg_root,
+            &current,
+            presence,
+            recorded_scan,
+            || Ok(false),
+            || Ok(()),
+            || Ok(MATRIX_DIGEST.to_string()),
+            tree_authored_digest,
+        ) {
+            Ok((database_present, recorded, differing)) => {
+                classify_freshness(current, recorded, database_present, differing)
+            }
+            Err(err) => contended_snapshot(
+                current,
+                std::path::PathBuf::from("/repo/apg/.trans/db.lbug"),
+                err,
+            ),
+        }
+    }
+
     let project = "demo";
     let current = GitState {
         sha: Some(MATRIX_SHA.to_string()),
@@ -1713,29 +1724,29 @@ fn gate_refusal_cases() -> Vec<GateRefusalCase> {
         "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan. Fix: run `apg scan` in the main checkout, then re-run `apg project start {project}`."
     );
 
-    let fresh = probed_freshness_snapshot(
+    let fresh = snapshot(
         current.clone(),
         || Ok(true),
         || Ok(Some(recorded.clone())),
-        || Ok(()),
+        || Ok(MATRIX_DIGEST.to_string()),
     );
     assert!(
         matches!(&fresh, FreshnessSnapshot::Fresh { .. }),
         "the agreeing probes must yield Fresh"
     );
 
-    let absent = probed_freshness_snapshot(
+    let absent = snapshot(
         current.clone(),
         || Ok(false),
         || Ok(Some(recorded.clone())),
-        || Ok(()),
+        || Ok(MATRIX_DIGEST.to_string()),
     );
     assert!(
         matches!(&absent, FreshnessSnapshot::NotApplicable { .. }),
         "an absent database must yield NotApplicable"
     );
 
-    let unborn = probed_freshness_snapshot(
+    let unborn = snapshot(
         GitState {
             sha: None,
             clean: false,
@@ -1743,26 +1754,27 @@ fn gate_refusal_cases() -> Vec<GateRefusalCase> {
         },
         || Ok(true),
         || Ok(Some(recorded.clone())),
-        || Ok(()),
+        || Ok(MATRIX_DIGEST.to_string()),
     );
     assert!(
         matches!(&unborn, FreshnessSnapshot::NotApplicable { .. }),
         "an unborn checkout must yield NotApplicable"
     );
 
-    let stale = probed_freshness_snapshot(
+    let stale = snapshot(
         current.clone(),
         || Ok(true),
         || Ok(Some(stale_recorded.clone())),
-        || Ok(()),
+        || Ok(MATRIX_DIGEST.to_string()),
     );
     assert!(
         matches!(&stale, FreshnessSnapshot::Stale { .. }),
         "a differing content key must yield Stale"
     );
 
-    let stale_authored_ingest = probed_freshness_snapshot_with_tree(
+    let stale_authored_ingest = snapshot(
         current.clone(),
+        || Ok(true),
         || Ok(Some(recorded.clone())),
         || Err(anyhow::Error::msg("tree read failed")),
     );
@@ -1771,11 +1783,11 @@ fn gate_refusal_cases() -> Vec<GateRefusalCase> {
         "a failing tree-authored probe must yield Stale"
     );
 
-    let contended_terminal = probed_freshness_snapshot(
+    let contended_terminal = snapshot(
         current.clone(),
         || Ok(true),
         || Err(anyhow::Error::msg("not a database")),
-        || Ok(()),
+        || Ok(MATRIX_DIGEST.to_string()),
     );
     assert!(
         matches!(
@@ -1785,7 +1797,7 @@ fn gate_refusal_cases() -> Vec<GateRefusalCase> {
         "a terminal read must yield zero-waited Contended"
     );
 
-    let contended_retried = probed_freshness_snapshot(
+    let contended_retried = snapshot(
         current.clone(),
         || {
             Err(FreshnessReadFailure {
@@ -1797,7 +1809,7 @@ fn gate_refusal_cases() -> Vec<GateRefusalCase> {
             })
         },
         || Ok(Some(recorded.clone())),
-        || Ok(()),
+        || Ok(MATRIX_DIGEST.to_string()),
     );
     assert!(
         matches!(
@@ -2110,14 +2122,18 @@ mod int {
     use std::path::Path;
     use std::time::Duration;
 
-    /// The probe-driven freshness label matrix: every row drives the pure
-    /// `freshness_facts_with_probes` gather over in-memory presence,
+    /// The probe-driven freshness label matrix: every digest-aware row drives
+    /// the pure `freshness_facts_with_probes` gather over in-memory presence,
     /// recorded-scan, pending-state, schema, authored-digest and tree-digest
     /// probes and pins its differing-label set and `classify_freshness`
-    /// verdict — no filesystem, database or repository read. Each differing
-    /// input appears alone, the display-only recorded sha and cleanliness stay
-    /// fresh, the short-circuits report their precondition alone, and the
-    /// combinations report every differing label in the gather's order.
+    /// verdict — no filesystem, database or repository read. The write-path
+    /// rows drive `freshness_snapshot_with_probes` over the same probes with
+    /// disagreeing/erroring digest probes it ignores, pinning the digest-free
+    /// verdict, differing-label set and refusal (never an `authored digest` or
+    /// `authored ingest` label). Each differing input appears alone, the
+    /// display-only recorded sha and cleanliness stay fresh, the short-circuits
+    /// report their precondition alone, and the combinations report every
+    /// differing label in the gather's order.
     #[test]
     fn freshness_label_matrix_over_probes() {
         use FreshnessLabelVerdict::{Fresh, NotApplicable, Stale};
@@ -2320,6 +2336,312 @@ mod int {
             assert!(
                 cases.iter().any(|case| case.differing.contains(&label)),
                 "the matrix must cover the `{label}` label"
+            );
+        }
+
+        // Write-path rows over `freshness_snapshot_with_probes`: the two digest
+        // probes are handed disagreeing/erroring values the snapshot must
+        // ignore, so every row pins the digest-free verdict, differing-label
+        // set and refusal (never an `authored digest` or `authored ingest`
+        // label).
+        let write_fresh = |name: &'static str| FreshnessLabelCase {
+            name,
+            present: true,
+            sha: Some(MATRIX_SHA),
+            clean: true,
+            content_key: Some(MATRIX_KEY),
+            recorded: Some((MATRIX_SHA, true, Some(MATRIX_KEY))),
+            pending: false,
+            schema_broken: false,
+            authored: "db-digest-ignored",
+            tree: Err("tree read failed"),
+            verdict: Fresh,
+            differing: &[],
+        };
+        let write_cases = vec![
+            // The digest probes would differ and error in the digest-aware
+            // gather; the write-path snapshot stays fresh on the content key.
+            write_fresh("write path: digest probes disagree and error, all else agrees"),
+            FreshnessLabelCase {
+                recorded: Some((MATRIX_OTHER_SHA, true, Some(MATRIX_KEY))),
+                ..write_fresh("write path: recorded sha differs, content key matches")
+            },
+            FreshnessLabelCase {
+                recorded: Some((MATRIX_SHA, false, Some(MATRIX_KEY))),
+                ..write_fresh("write path: recorded dirty, current clean, content key matches")
+            },
+            FreshnessLabelCase {
+                clean: false,
+                ..write_fresh("write path: recorded clean, current dirty, content key matches")
+            },
+            FreshnessLabelCase {
+                present: false,
+                verdict: NotApplicable,
+                differing: &["database"],
+                ..write_fresh("write path: database absent")
+            },
+            FreshnessLabelCase {
+                present: false,
+                sha: None,
+                recorded: None,
+                pending: true,
+                schema_broken: true,
+                content_key: Some(MATRIX_OTHER_KEY),
+                verdict: NotApplicable,
+                differing: &["database"],
+                ..write_fresh("write path: database absent wins over every other probe")
+            },
+            FreshnessLabelCase {
+                sha: None,
+                verdict: NotApplicable,
+                differing: &["git sha"],
+                ..write_fresh("write path: git sha absent")
+            },
+            FreshnessLabelCase {
+                recorded: None,
+                verdict: Stale,
+                differing: &["recorded scan"],
+                ..write_fresh("write path: recorded scan absent")
+            },
+            FreshnessLabelCase {
+                recorded: None,
+                pending: true,
+                schema_broken: true,
+                content_key: Some(MATRIX_OTHER_KEY),
+                verdict: Stale,
+                differing: &["recorded scan"],
+                ..write_fresh(
+                    "write path: recorded scan absent short-circuits the remaining probes",
+                )
+            },
+            FreshnessLabelCase {
+                recorded: Some((MATRIX_SHA, true, None)),
+                verdict: Stale,
+                differing: &["content key"],
+                ..write_fresh("write path: recorded scan without a content key")
+            },
+            FreshnessLabelCase {
+                pending: true,
+                verdict: Stale,
+                differing: &["pending state"],
+                ..write_fresh("write path: pending state differs")
+            },
+            FreshnessLabelCase {
+                schema_broken: true,
+                verdict: Stale,
+                differing: &["schema"],
+                ..write_fresh("write path: schema shape differs")
+            },
+            FreshnessLabelCase {
+                content_key: Some(MATRIX_OTHER_KEY),
+                verdict: Stale,
+                differing: &["content key"],
+                ..write_fresh("write path: current content key differs")
+            },
+            FreshnessLabelCase {
+                content_key: None,
+                verdict: Stale,
+                differing: &["content key"],
+                ..write_fresh("write path: current content key absent")
+            },
+            FreshnessLabelCase {
+                pending: true,
+                schema_broken: true,
+                content_key: Some(MATRIX_OTHER_KEY),
+                verdict: Stale,
+                differing: &["pending state", "schema", "content key"],
+                ..write_fresh("write path: pending state, schema and content key all differ")
+            },
+        ];
+
+        for case in &write_cases {
+            let state = GitState {
+                sha: case.sha.map(str::to_string),
+                clean: case.clean,
+                content_key: case.content_key.map(str::to_string),
+            };
+            let recorded = case.recorded.map(|(sha, clean, key)| RecordedScan {
+                sha: sha.to_string(),
+                clean,
+                content_key: key.map(str::to_string),
+            });
+            let snapshot = freshness_snapshot_with_probes(
+                Path::new("/repo/apg"),
+                state.clone(),
+                || Ok(case.present),
+                || Ok(recorded.clone()),
+                || Ok(case.pending),
+                || {
+                    if case.schema_broken {
+                        Err(crate::splice::seed::SeedFallback::IncompatibleSchema(
+                            "missing table Foo".into(),
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                },
+                // The write-path snapshot ignores both digest probes: a
+                // differing authored digest and a failing tree digest must not
+                // move its verdict.
+                || Ok(case.authored.to_string()),
+                || match case.tree {
+                    Ok(digest) => Ok(digest.to_string()),
+                    Err(msg) => Err(anyhow::Error::msg(msg)),
+                },
+            );
+
+            let want_recorded = if case.present && case.sha.is_some() {
+                recorded.clone()
+            } else {
+                None
+            };
+
+            match (case.verdict, &snapshot) {
+                (FreshnessLabelVerdict::Fresh, FreshnessSnapshot::Fresh { current, recorded }) => {
+                    assert!(
+                        case.differing.is_empty(),
+                        "{}: a fresh write-path verdict names no differing input",
+                        case.name
+                    );
+                    assert_eq!(
+                        current, &state,
+                        "{}: write-path Fresh carries the captured state",
+                        case.name
+                    );
+                    assert_eq!(
+                        recorded, &want_recorded,
+                        "{}: write-path Fresh carries the recorded scan",
+                        case.name
+                    );
+                }
+                (
+                    FreshnessLabelVerdict::Stale,
+                    FreshnessSnapshot::Stale {
+                        current,
+                        recorded,
+                        differing,
+                    },
+                ) => {
+                    assert_eq!(
+                        current, &state,
+                        "{}: write-path Stale carries the captured state",
+                        case.name
+                    );
+                    assert_eq!(
+                        recorded, &want_recorded,
+                        "{}: write-path Stale carries the recorded scan",
+                        case.name
+                    );
+                    assert_eq!(
+                        differing, case.differing,
+                        "{}: write-path differing-label set",
+                        case.name
+                    );
+                }
+                (
+                    FreshnessLabelVerdict::NotApplicable,
+                    FreshnessSnapshot::NotApplicable {
+                        current,
+                        recorded,
+                        differing,
+                    },
+                ) => {
+                    assert_eq!(
+                        current, &state,
+                        "{}: write-path NotApplicable carries the captured state",
+                        case.name
+                    );
+                    assert_eq!(
+                        recorded, &want_recorded,
+                        "{}: write-path NotApplicable carries the recorded scan",
+                        case.name
+                    );
+                    assert_eq!(
+                        differing, case.differing,
+                        "{}: write-path NotApplicable names the precondition label",
+                        case.name
+                    );
+                }
+                (want, other) => {
+                    panic!("{}: write path expected {want:?}, got {other:?}", case.name)
+                }
+            }
+
+            assert!(
+                !["authored digest", "authored ingest"]
+                    .iter()
+                    .any(|label| case.differing.contains(label)),
+                "{}: the write-path differing set is digest-free",
+                case.name
+            );
+
+            let refusal = refusal_message_from_snapshot(snapshot);
+            match case.verdict {
+                FreshnessLabelVerdict::Stale => {
+                    let cur = format!(
+                        "{}@{}",
+                        case.sha.expect("a stale row has a current sha"),
+                        case.clean
+                    );
+                    let rec = match &want_recorded {
+                        Some(rec) => format!("{}@{}", rec.sha, rec.clean),
+                        None => "-@-".to_string(),
+                    };
+                    let expected = format!(
+                        "graph is stale (recorded {rec}, current {cur}; differing: {}) — run `apg scan` before mutating",
+                        case.differing.join(", ")
+                    );
+                    assert_eq!(
+                        refusal.as_deref(),
+                        Some(expected.as_str()),
+                        "{}: write-path refusal",
+                        case.name
+                    );
+                }
+                FreshnessLabelVerdict::Fresh | FreshnessLabelVerdict::NotApplicable => {
+                    assert_eq!(
+                        refusal, None,
+                        "{}: a non-stale write-path verdict refuses nothing",
+                        case.name
+                    );
+                }
+            }
+            if let Some(msg) = refusal {
+                for forbidden in ["authored digest", "authored ingest"] {
+                    assert!(
+                        !msg.contains(forbidden),
+                        "{}: write-path refusal omits `{forbidden}`: {msg}",
+                        case.name
+                    );
+                }
+            }
+        }
+
+        // The write-path rows cover the whole digest-free label universe and
+        // never invent one.
+        let write_labels = [
+            "database",
+            "git sha",
+            "recorded scan",
+            "pending state",
+            "schema",
+            "content key",
+        ];
+        for case in &write_cases {
+            for label in case.differing {
+                assert!(
+                    write_labels.contains(label),
+                    "{}: unknown write-path differing label `{label}`",
+                    case.name
+                );
+            }
+        }
+        for label in write_labels {
+            assert!(
+                write_cases
+                    .iter()
+                    .any(|case| case.differing.contains(&label)),
+                "the write-path matrix must cover the `{label}` label"
             );
         }
     }
