@@ -154,11 +154,19 @@ mod unit {
         let parsed = types::BacklogType::parse("feature", merging).unwrap();
         assert_eq!(parsed.stem, "feature");
         assert!(parsed.merge);
+        assert_eq!(parsed.emoji, None);
 
         let non_merging = "---\nmerge: false\n---\n";
         let parsed = types::BacklogType::parse("spike", non_merging).unwrap();
         assert_eq!(parsed.stem, "spike");
         assert!(!parsed.merge);
+        assert_eq!(parsed.emoji, None);
+
+        let themed = "---\nmerge: true\nemoji: 📁\n---\n";
+        let parsed = types::BacklogType::parse("theme", themed).unwrap();
+        assert_eq!(parsed.stem, "theme");
+        assert!(parsed.merge);
+        assert_eq!(parsed.emoji, Some("📁".to_string()));
 
         // A definition with no `merge:` line is refused.
         let absent = "---\nnote: no merge flag\n---\n";

@@ -4082,7 +4082,7 @@ mod e2e {
     /// and lands the healed tree as **exactly one** commit on the default
     /// branch — HEAD one ahead of the pre-upgrade tip, the message naming the
     /// upgrade, and the tree carrying the healed `apg/config.json`,
-    /// `apg/migration-guide.md`, the four seeded `apg/types/<stem>.md`
+    /// `apg/migration-guide.md`, the five seeded `apg/types/<stem>.md`
     /// definitions, `.gitignore` and `.gitattributes`. The working tree is
     /// clean afterwards.
     #[test]
@@ -4147,7 +4147,7 @@ mod e2e {
             Some(older.as_str()),
             "the fixture layout is now provably older"
         );
-        // The fresh init seeded the four default `apg/types/` definitions; drop
+        // The fresh init seeded the five default `apg/types/` definitions; drop
         // them from the pre-upgrade tree so the upgrade genuinely re-seeds them
         // into its one healed commit. They are untracked init writes, so the
         // index is untouched and the committed tree is what lacks them.
@@ -4186,6 +4186,7 @@ mod e2e {
             "apg/types/feature.md",
             "apg/types/defect.md",
             "apg/types/chore.md",
+            "apg/types/theme.md",
             "apg/types/spike.md",
             ".gitignore",
             ".gitattributes",
@@ -4196,6 +4197,11 @@ mod e2e {
                 "the upgraded layout carries {rel}"
             );
         }
+        let theme = std::fs::read_to_string(repo_dir.join("apg/types/theme.md")).unwrap();
+        assert!(
+            theme.contains("merge: true") && theme.contains("emoji: 📁"),
+            "the healed theme definition carries merge: true and emoji: 📁; got:\n{theme}"
+        );
         let gitattributes = std::fs::read_to_string(repo_dir.join(".gitattributes")).unwrap();
         assert!(
             gitattributes.contains("apg/layers/** merge=apg-durable-node"),

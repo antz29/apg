@@ -953,9 +953,10 @@ operation edge.
 A single queue of work items lives on the **main checkout** at `apg/backlog/` —
 one `apg/backlog/<id>.md` file per item (the file name is the id). Every item
 names a **kind** — a stem resolving to a tracked definition file
-`apg/types/<stem>.md`, whose fenced front-matter carries `merge: true|false`;
-`apg init` and `apg upgrade` seed `feature`, `defect` and `chore` with
-`merge: true` and `spike` with `merge: false`. Every item
+`apg/types/<stem>.md`, whose fenced front-matter carries `merge: true|false`
+(and an optional `emoji: <glyph>` line); `apg init` and `apg upgrade` seed
+`feature`, `defect`, `chore` and `theme` with `merge: true` (the `theme`
+definition carrying `emoji: 📁`) and `spike` with `merge: false`. Every item
 holds exactly one of five states, ordered from coldest to terminal — `later`,
 `next`, `now`, `doing`, `done` — plus one integer **rank**; a lower rank is the
 earlier position within its state. `move` slots an item between its destination

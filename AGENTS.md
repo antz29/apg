@@ -223,9 +223,10 @@ through the disposable `apg/.trans/backlog.db` index, which is re-derived from t
 item files on every read (`apg backlog list`/`board` open it fresh, so a pulled or
 hand-edited item appears without a manual rebuild). Every item also names a
 **kind** — a stem resolving to a tracked definition file `apg/types/<stem>.md`,
-whose fenced front-matter carries `merge: true|false`; `apg init` and
-`apg upgrade` seed `feature`, `defect` and `chore` with `merge: true` and
-`spike` with `merge: false`. The item files are the source
+whose fenced front-matter carries `merge: true|false` (and an optional
+`emoji: <glyph>` line); `apg init` and `apg upgrade` seed `feature`, `defect`,
+`chore` and `theme` with `merge: true` (the `theme` definition carrying
+`emoji: 📁`) and `spike` with `merge: false`. The item files are the source
 of truth; the index is derived and disposable. The queue is authored through
 `apg backlog add|move|rm|update|promote|complete|block|unblock|archive|prune`
 (beside `sync`/`rebuild`/`lint`).

@@ -1252,11 +1252,11 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
     // the user commits after init).
     scaffold_backlog_layout(&dir)?;
     // The default item-kind definitions beside the backlog layout (`feature`/
-    // `defect`/`chore` merge, `spike` does not), preserving any existing
-    // definition byte-for-byte and left for the user's post-init commit like
-    // the rest of init's scaffolding. Seeded here, never inside
-    // `scaffold_backlog_layout`: `apg project start`'s self-heal calls that and
-    // seeds no type definitions.
+    // `defect`/`chore`/`theme` merge — `theme` carrying `emoji: 📁` — and
+    // `spike` does not), preserving any existing definition byte-for-byte and
+    // left for the user's post-init commit like the rest of init's scaffolding.
+    // Seeded here, never inside `scaffold_backlog_layout`: `apg project start`'s
+    // self-heal calls that and seeds no type definitions.
     backlog::types::seed_default_types(&dir)?;
 
     let project_opencode = dir.join(".opencode");
@@ -1435,8 +1435,9 @@ pub(crate) fn cmd_upgrade(args: &[String]) -> anyhow::Result<()> {
     // Seed the default item-kind definitions into the same healed layout,
     // preserving any existing definition byte-for-byte. Seeded here, never
     // inside `scaffold_backlog_layout`, so `apg project start`'s self-heal
-    // seeds no type definitions.
-    backlog::types::seed_default_types(&dir)?;
+    // seeds no type definitions. The returned paths are the definitions this
+    // call actually wrote — they join the healed commit below.
+    let seeded_paths = backlog::types::seed_default_types(&dir)?;
     refresh_main_registry(&dir, &apg_dir)?;
     // The binary-managed version is the LAST mutation: it names only a layout
     // whose migration guide, suite install, scaffolds, registry row, and plugin
@@ -1457,13 +1458,9 @@ pub(crate) fn cmd_upgrade(args: &[String]) -> anyhow::Result<()> {
         dir.join(".gitignore"),
         dir.join(".gitattributes"),
     ];
-    // The seeded default definitions join the one healed commit. The seeder
-    // returns no path list, so the four stems are named here beside
-    // `type_dir`; a preserved existing definition stages unchanged.
-    let types_dir = backlog::types::type_dir(&dir);
-    for stem in ["feature", "defect", "chore", "spike"] {
-        healed.push(types_dir.join(format!("{stem}.md")));
-    }
+    // The seeded default definitions join the one healed commit; a preserved
+    // existing definition was not returned and stages unchanged.
+    healed.extend(seeded_paths);
     let writes: Vec<&Path> = healed.iter().map(PathBuf::as_path).collect();
     let msg = format!("apg upgrade: advance the layout to v{binary_version}");
     git::commit_files(&dir, &writes, &[], &msg).with_context(|| {

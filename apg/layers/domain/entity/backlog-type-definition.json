@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "backlog-type-definition",
-  "body": "A backlog kind definition: a committed file at `apg/types/<stem>.md` whose front-matter `merge` boolean governs whether an item of that kind may land through the project merge and may complete with `--merged`.",
+  "body": "A backlog type definition: a committed markdown file at `apg/types/<stem>.md` whose front-matter carries a `merge` boolean and an optional `emoji` glyph, and whose stem is the `kind` an item naming that type carries.",
   "properties": {
     "kind": "entity"
   },
@@ -10,6 +10,11 @@
     {
       "kind": "contains",
       "target": "domain.value.backlog-kind-merge-flag",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.backlog-kind-emoji-glyph",
       "properties": {}
     }
   ],

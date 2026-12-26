@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-type-emoji-empty-value-is-absent",
+  "body": "`BacklogType::parse` trims the optional `emoji:` metadata line and treats a present-but-empty value as absent (`None`), so a definition carrying `emoji:` with no glyph is indistinguishable from one carrying no `emoji:` line. Upgrade to a present-but-empty distinction (or a refusal) when a consumer needs to tell them apart.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.types.BacklogType.parse",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

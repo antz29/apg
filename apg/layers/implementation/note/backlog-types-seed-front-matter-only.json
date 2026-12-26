@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "backlog-types-seed-front-matter-only",
-  "body": "seed_default_types writes front-matter only (`---`, `merge: bool`, `---`) with no body prose; upgrade to include per-type body/title text if the definitions are ever rendered or documented from the file.",
+  "body": "seed_default_types writes front-matter only (`---`, `merge: bool`, an optional `emoji: <glyph>` line, `---`) for the five default types — feature, defect, chore and theme merging (theme carrying `emoji: 📁`), spike non-merging — with no body prose; upgrade to include per-type body/title text if the definitions are ever rendered or documented from the file.",
   "properties": {},
   "out": [
     {

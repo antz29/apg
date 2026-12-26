@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "backlog-kind-emoji-glyph",
+  "body": "The optional `emoji` front-matter glyph of a backlog type definition, carried on the committed `apg/types/<stem>.md` file and absent when the definition names none.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.backlog-type-definition",
+      "properties": {}
+    }
+  ]
+}

@@ -562,13 +562,13 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// `apg init` and `apg upgrade` seed the four default `apg/types/`
-    /// definitions — `feature`/`defect`/`chore` with `merge: true` and `spike`
-    /// with `merge: false` — and never rewrite a definition that already
-    /// exists: a fresh init preserves a definition committed before it
-    /// byte-for-byte, and an upgrade on an older layout re-seeds a removed
-    /// definition into its single healed commit while an edited one survives
-    /// byte-for-byte.
+    /// `apg init` and `apg upgrade` seed the five default `apg/types/`
+    /// definitions — `feature`/`defect`/`chore`/`theme` with `merge: true`
+    /// (`theme` carrying `emoji: 📁`) and `spike` with `merge: false` — and
+    /// never rewrite a definition that already exists: a fresh init preserves
+    /// a definition committed before it byte-for-byte, and an upgrade on an
+    /// older layout re-seeds a removed definition into its single healed
+    /// commit while an edited one survives byte-for-byte.
     #[test]
     #[ignore = "e2e tier: real FS + git + spawned apg init/upgrade; run via cargo test-e2e"]
     fn init_and_upgrade_seed_the_default_types_and_preserve_existing() {
@@ -586,10 +586,17 @@ mod e2e {
         repo.commit_all("a pre-existing spike definition");
         run_init(&repo, &home);
 
-        for stem in ["feature", "defect", "chore"] {
-            assert!(
-                backlog::types::load_type(&repo.root, stem).unwrap().merge,
-                "a fresh init seeds `{stem}` with merge: true"
+        for stem in ["feature", "defect", "chore", "theme"] {
+            let ty = backlog::types::load_type(&repo.root, stem).unwrap();
+            assert!(ty.merge, "a fresh init seeds `{stem}` with merge: true");
+            let emoji = if stem == "theme" {
+                Some("📁".to_string())
+            } else {
+                None
+            };
+            assert_eq!(
+                ty.emoji, emoji,
+                "a fresh init seeds `{stem}` with emoji: {emoji:?}"
             );
         }
         assert_eq!(
@@ -614,17 +621,24 @@ mod e2e {
         let home = init_home("kind-seed-upgrade");
         strip_fixture_config(&repo);
         run_init(&repo, &home);
-        // A fresh init writes all four defaults, `spike` alone not merging.
-        for (stem, merge) in [
-            ("feature", true),
-            ("defect", true),
-            ("chore", true),
-            ("spike", false),
+        // A fresh init writes all five defaults, `spike` alone not merging and
+        // `theme` alone carrying an emoji glyph.
+        for (stem, merge, emoji) in [
+            ("feature", true, None),
+            ("defect", true, None),
+            ("chore", true, None),
+            ("theme", true, Some("📁")),
+            ("spike", false, None),
         ] {
+            let ty = backlog::types::load_type(&repo.root, stem).unwrap();
             assert_eq!(
-                backlog::types::load_type(&repo.root, stem).unwrap().merge,
-                merge,
+                ty.merge, merge,
                 "a fresh init seeds `{stem}` with merge: {merge}"
+            );
+            assert_eq!(
+                ty.emoji.as_deref(),
+                emoji,
+                "a fresh init seeds `{stem}` with emoji: {emoji:?}"
             );
         }
         repo.write("apg/types/feature.md", EDITED_FEATURE);

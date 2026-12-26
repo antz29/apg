@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-type-definitions",
-  "body": "A backlog type definition is one committed markdown file at `apg/types/<stem>.md` whose front-matter carries a boolean `merge`, and its stem is the `kind` an item naming that type carries.",
+  "body": "A backlog type definition is one committed markdown file at `apg/types/<stem>.md` whose front-matter carries a boolean `merge` and an optional `emoji` glyph, and its stem is the `kind` an item naming that type carries.",
   "properties": {
     "feature": "backlog-board"
   },

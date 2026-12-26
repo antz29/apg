@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-item-store",
-  "body": "The backlog item store: the `apg/backlog/<id>.md` files and archived `apg/backlog/archive/<id>.md` copies, each item's state, rank, kind, reason, `depends-on`, doing sub-state, blocked record, kind definitions, and the non-recursive walk.",
+  "body": "The backlog item store: the `apg/backlog/<id>.md` item files and their archived copies, each item's state, rank, kind, reason, `depends-on`, doing sub-state, blocked record, the seeded `apg/types/` kind definitions, and the non-recursive walk.",
   "properties": {},
   "out": [
     {
