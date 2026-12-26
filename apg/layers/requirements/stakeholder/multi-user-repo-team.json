@@ -104,6 +104,11 @@
       "kind": "requires",
       "target": "requirements.requirement.scaffolding-record-replaced-when-incomplete",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.whole-base-delta-matches-the-forced-rebuild",
+      "properties": {}
     }
   ],
   "in": []

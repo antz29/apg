@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "whole-base-delta-takes-the-full-load",
+  "body": "An incremental scan whose re-emitted file scope covers the whole base takes the full-load fallback instead of the splice, rebuilding the database rather than applying the delta's row DML.",
+  "properties": {
+    "feature": "one-file-rescan"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.splice-eligibility",
+      "properties": {}
+    }
+  ]
+}

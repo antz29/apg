@@ -8201,7 +8201,8 @@ mod e2e {
     /// signatures, overloads) from the main checkout's. A cold main scan, then
     /// start, then a one-file commit in the worktree, must make the worktree's
     /// FIRST scan a one-file delta over the copied database — `[scan]
-    /// incremental:` and a `[load] splice: … full load skipped` — instead of
+    /// incremental:` and the whole-base full-load fallback (the re-emitted file
+    /// scope covers the whole small base, so the splice is skipped) — instead of
     /// the cold `no recorded scan/manifest — full scan` the absent per-worktree
     /// rows produce. Fails without the start-time seeding.
     #[test]
@@ -8259,9 +8260,10 @@ mod e2e {
         warm_commit_all(&wt, "edit one file");
 
         // (4) The worktree's first scan must be the delta against the SEEDED
-        // rows — one target file, spliced onto the copied database (no full
-        // load) — proving the per-worktree manifest/scan/deps rows were seeded,
-        // not re-derived from a cold full scan.
+        // rows — one target file, taking the whole-base full-load fallback
+        // (the re-emitted file scope covers the whole small base, so the
+        // splice is skipped) — proving the per-worktree manifest/scan/deps rows
+        // were seeded, not re-derived from a cold full scan.
         let scan = warm_run(&wt, &home, &["scan", "."]);
         let stderr = String::from_utf8_lossy(&scan.stderr);
         assert!(scan.status.success(), "worktree scan: {stderr}");
@@ -8270,8 +8272,17 @@ mod e2e {
             "the worktree's first scan must be a one-file delta: {stderr}"
         );
         assert!(
-            stderr.contains("[load] splice:") && stderr.contains("full load skipped"),
-            "the delta must splice onto the seeded database instead of a full load: {stderr}"
+            stderr.contains(
+                "[load] full-load fallback: re-emitted file scope covers the whole base — \
+                 skipping the splice"
+            ),
+            "the one-file whole-base delta must take the full-load fallback: {stderr}"
+        );
+        assert!(
+            !stderr.contains("[load] splice:")
+                && !stderr.contains("full load skipped")
+                && stderr.contains("[load] writing parquet load files"),
+            "the whole-base delta must full-load, never splice: {stderr}"
         );
         assert!(
             !stderr.contains("no recorded scan/manifest — full scan"),

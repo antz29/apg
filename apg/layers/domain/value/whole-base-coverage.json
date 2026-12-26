@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "whole-base-coverage",
+  "body": "The coverage a delta scan's re-emitted file scope reaches over the base's files — the prepared target set unioned with every File node the delta graph carries — deciding the full load over the splice.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.whole-base-scope-guard",
+      "properties": {}
+    }
+  ]
+}

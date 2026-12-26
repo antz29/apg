@@ -57,6 +57,11 @@
       "kind": "contains",
       "target": "domain.service.splice-eligibility",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.whole-base-scope-guard",
+      "properties": {}
     }
   ],
   "in": []

@@ -667,9 +667,9 @@ impl Parity {
     }
 
     /// One parity step in the worktree: write and commit `files`, run the
-    /// incremental bicep scan (it must splice), check
-    /// `precondition(before, after)` on the bicep graphs, then a `--force`
-    /// rebuild must reproduce the incremental graph.
+    /// incremental whole-base scan (it must take the full-load fallback, never
+    /// the splice), check `precondition(before, after)` on the bicep graphs,
+    /// then a `--force` rebuild must reproduce the incremental graph.
     fn step(&self, files: &[(&str, &str)], precondition: impl FnOnce(&[String], &[String])) {
         let before = bicep_graph(&self.wt);
         for (rel, text) in files {
@@ -680,7 +680,19 @@ impl Parity {
         let rels: Vec<&str> = files.iter().map(|(r, _)| *r).collect();
         wt_commit(&self.wt, &rels, "parity edit");
         let log = self.apg(&self.wt, &["scan", "."]);
-        assert!(spliced(&log), "incremental scan must splice: {log}");
+        assert!(
+            log.contains(
+                "[load] full-load fallback: re-emitted file scope covers the whole base — \
+                 skipping the splice"
+            ),
+            "the whole-base incremental scan must take the full-load fallback: {log}"
+        );
+        assert!(
+            !spliced(&log)
+                && !log.contains("[load] splice:")
+                && log.contains("[load] writing parquet load files"),
+            "the whole-base incremental scan must full-load, never splice: {log}"
+        );
         let incremental = bicep_graph(&self.wt);
         precondition(&before, &incremental);
         let log = self.apg(&self.wt, &["scan", ".", "--force"]);

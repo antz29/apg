@@ -157,9 +157,10 @@ impl Parity {
     }
 
     /// One parity step in the worktree: write and commit `files`, run the
-    /// incremental whole-base scan (it must splice), check
-    /// `precondition(before, after)` on the ps graphs, then a `--force` full
-    /// scan (it must not splice) must reproduce the incremental ps graph.
+    /// incremental whole-base scan (it must take the full-load fallback, never
+    /// the splice), check `precondition(before, after)` on the ps graphs, then
+    /// a `--force` full scan (it must not splice) must reproduce the
+    /// incremental ps graph.
     fn step(&self, files: &[(&str, &str)], precondition: impl FnOnce(&[String], &[String])) {
         let before = ps_graph(&self.wt);
         for (rel, text) in files {
@@ -170,7 +171,19 @@ impl Parity {
         let rels: Vec<&str> = files.iter().map(|(r, _)| *r).collect();
         wt_commit(&self.wt, &rels, "parity edit");
         let log = self.apg(&self.wt, &["scan", "."]);
-        assert!(spliced(&log), "incremental scan must splice: {log}");
+        assert!(
+            log.contains(
+                "[load] full-load fallback: re-emitted file scope covers the whole base — \
+                 skipping the splice"
+            ),
+            "the whole-base incremental scan must take the full-load fallback: {log}"
+        );
+        assert!(
+            !spliced(&log)
+                && !log.contains("[load] splice:")
+                && log.contains("[load] writing parquet load files"),
+            "the whole-base incremental scan must full-load, never splice: {log}"
+        );
         let incremental = ps_graph(&self.wt);
         precondition(&before, &incremental);
         let log = self.apg(&self.wt, &["scan", ".", "--force"]);
@@ -548,8 +561,9 @@ mod e2e {
     /// imports mods/Foo/Foo.psm1 by path and `Foo` by name (manifest
     /// Foo.psd1). Its script Struct's three Struct-to-File Uses (unrooted
     /// File targets, kinds carried) hold after the main full scan, in the
-    /// branch seed, after a spliced ps change, after a spliced md-only change
-    /// (unchanged), and the spliced ps graph equals a `--force` rebuild.
+    /// branch seed, after a whole-base ps change (full-load fallback), after a
+    /// whole-base md-only change (full-load fallback, unchanged), and the
+    /// fallback ps graph equals a `--force` rebuild.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend, db.lbug); run via cargo test-e2e"]
     fn file_dependency_edges_survive_full_and_spliced_builds() {
@@ -577,32 +591,48 @@ mod e2e {
             std::fs::write(p.wt.join(rel), text).unwrap();
             wt_commit(&p.wt, &[rel], "file-deps edit");
         };
+        let assert_fallback = |log: &str, when: &str| {
+            assert!(
+                log.contains(
+                    "[load] full-load fallback: re-emitted file scope covers the whole base — \
+                     skipping the splice"
+                ),
+                "{when} must take the full-load fallback: {log}"
+            );
+            assert!(
+                !spliced(log)
+                    && !log.contains("[load] splice:")
+                    && log.contains("[load] writing parquet load files"),
+                "{when} must full-load, never splice: {log}"
+            );
+        };
 
-        // (1) A ps change: every ps file re-emitted, spliced.
+        // (1) A ps change: every ps file re-emitted, full-load fallback.
         edit("lib/util.ps1", "function Get-Util {\n    'util2'\n}\n");
         let log = scan(&[]);
-        assert!(spliced(&log), "ps change must splice: {log}");
+        assert_fallback(&log, "ps change");
         let after_ps = assert_ps_file_edges(&p.wt, "after the ps change");
 
-        // (2) An md-only change: every ps file reused, spliced, unchanged.
+        // (2) An md-only change: every ps file reused, full-load fallback,
+        // unchanged.
         edit("README.md", "# scratch\n\nmore\n");
         let log = scan(&[]);
-        assert!(spliced(&log), "md change must splice: {log}");
+        assert_fallback(&log, "md change");
         let after_md = assert_ps_file_edges(&p.wt, "after the md change");
         assert_eq!(
             after_ps, after_md,
             "an md-only change leaves the edges unchanged"
         );
-        let spliced_graph = ps_graph(&p.wt);
+        let fallback_graph = ps_graph(&p.wt);
 
-        // (3) A full rebuild reproduces the spliced ps graph.
+        // (3) A full rebuild reproduces the fallback ps graph.
         let log = scan(&["--force"]);
         assert!(!spliced(&log), "--force must full-rebuild: {log}");
         assert_ps_file_edges(&p.wt, "after --force");
         assert_eq!(
-            spliced_graph,
+            fallback_graph,
             ps_graph(&p.wt),
-            "spliced (left) ps graph must equal the --force rebuild (right)"
+            "full-load fallback (left) ps graph must equal the --force rebuild (right)"
         );
     }
 

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "post-commit-incremental-completes-within-budget",
-  "body": "A post-commit incremental scan of this repository completes within fifteen seconds: every installed frontend walks the whole ignore-scoped base tree, while the previous database is seeded and updated rather than rebuilt from scratch.",
+  "body": "A post-commit incremental scan of this repository completes within fifteen seconds: every installed frontend walks the whole ignore-scoped base tree, and the re-emitted scope selects the full load or the splice.",
   "properties": {
     "feature": "scan-performance"
   },

@@ -2385,14 +2385,14 @@ mod e2e {
         );
     }
 
-    /// The splice path END-TO-END: a scratch /tmp git repo
-    /// driven by the CANDIDATE binary only
+    /// The whole-base full-load fallback path END-TO-END: a scratch /tmp git
+    /// repo driven by the CANDIDATE binary only
     /// (global.constraint.no-real-project-test). (1) The DETERMINISTIC
-    /// no-full-DB-rebuild observable: the distinct splice verdict line is
-    /// PRESENT on a localized re-scan and ABSENT on a full rebuild, whose path
-    /// emits the full-load lines instead — a named observable, not the mere
-    /// absence of a frontend spawn. (2) The ENUMERATED equivalence oracle over
-    /// the two `db.lbug` files: spliced vs full rebuild on per-label and
+    /// no-splice observable: the distinct full-load-fallback line is PRESENT
+    /// on a localized re-scan (its re-emitted file scope covers the whole
+    /// base), the splice verdict lines are ABSENT, and the full-load lines are
+    /// PRESENT. (2) The ENUMERATED equivalence oracle over the two `db.lbug`
+    /// files: the full-load fallback vs a `--force` rebuild on per-label and
     /// per-rel-type counts, the four code tables' full row sets, the
     /// UnresolvedTarget set by FQN WITH categories (per-category counts), the
     /// `Scan` row, and a spine query.
@@ -2483,30 +2483,38 @@ mod e2e {
         let inc = run(&["scan", "."]);
         let inc_err = String::from_utf8_lossy(&inc.stderr).into_owned();
         assert!(inc.status.success(), "incremental scan: {inc_err}");
-        // (1) The distinct splice verdict is PRESENT and the full-load lines are
-        // ABSENT — the splice path was genuinely taken (a full rebuild cannot
-        // produce this line).
+        // (1) The distinct full-load-fallback verdict is PRESENT and the splice
+        // verdict is ABSENT — the re-emitted file scope covers the whole base,
+        // so the whole-base gate skips the splice.
         assert!(
-            inc_err.contains("[load] splice:"),
-            "the localized re-scan must take the splice path: {inc_err}"
+            inc_err.contains(
+                "[load] full-load fallback: re-emitted file scope covers the whole base — \
+                 skipping the splice"
+            ),
+            "the localized re-scan must take the full-load fallback: {inc_err}"
         );
         assert!(
-            !inc_err.contains("[load] writing parquet load files"),
-            "the splice path must skip the full load: {inc_err}"
+            inc_err.contains(
+                "[load] full-load fallback: re-assembling the full graph (buffered spool + \
+                 unchanged-file reuse) — the delta graph is never loaded"
+            ),
+            "the whole-base gate must re-assemble the full graph: {inc_err}"
         );
         assert!(
-            inc_err.contains("upserted") && inc_err.contains("full load skipped"),
-            "the splice verdict must name the applied delta and the skipped full load: {inc_err}"
+            !inc_err.contains("[load] splice:")
+                && !inc_err.contains("full load skipped")
+                && inc_err.contains("[load] writing parquet load files"),
+            "the whole-base delta must full-load, never splice: {inc_err}"
         );
 
-        // Snapshot the spliced database, then FORCE a full rebuild of the SAME
-        // tree: clear the DB AND the shared fact cache so neither the fast-path
-        // nor win-B reuse can engage.
+        // Snapshot the fallback database, then FORCE a full rebuild of the SAME
+        // tree: clear the DB AND the shared fact cache and pass `--force` so
+        // neither the fast-path nor win-B reuse can engage.
         //
         // The snapshot lives OUTSIDE the scanned tree: the bundled structural
         // scanner graphs every untracked, non-gitignored file it walks, so a
         // `spliced.lbug` written inside `repo.root` would be graphed by the
-        // full rebuild but not by the splice snapshot that predates it — the
+        // full rebuild but not by the fallback snapshot that predates it — the
         // oracle would then compare two different trees. The parent scratch dir
         // is outside the scan root, so both scans see exactly the same tree.
         let snapshot_dir = repo
@@ -2526,7 +2534,7 @@ mod e2e {
         std::fs::copy(&db_path, &spliced_db).unwrap();
         std::fs::remove_file(&db_path).unwrap();
         clear_shared_fact_store(&repo.root);
-        let full = run(&["scan", "."]);
+        let full = run(&["scan", "--force"]);
         let full_err = String::from_utf8_lossy(&full.stderr).into_owned();
         assert!(full.status.success(), "full rebuild: {full_err}");
         assert!(
@@ -4306,17 +4314,31 @@ mod e2e {
         );
 
         // (3) A localized md body edit in main: the whole-base incremental scan
-        // re-emits md and also runs every other installed frontend, yaml
-        // included, over the whole base — no language is skipped or replayed.
+        // re-emitted file scope covers the whole base, so it takes the full-load
+        // fallback (never the splice), and also runs every other installed
+        // frontend, yaml included, over the whole base — no language is skipped
+        // or replayed.
         repo.write("docs/a.md", "# A\n\nsecond\n");
         let incremental = scan(&repo.root, &["scan", "."]);
         assert!(
-            incremental.contains("[load] splice:"),
-            "the localized rescan must take the splice path: {incremental}"
+            incremental.contains(
+                "[load] full-load fallback: re-emitted file scope covers the whole base — \
+                 skipping the splice"
+            ),
+            "the localized rescan must take the whole-base full-load fallback: {incremental}"
         );
         assert!(
-            !incremental.contains("[load] writing parquet load files"),
-            "the splice path must skip the full load: {incremental}"
+            incremental.contains(
+                "[load] full-load fallback: re-assembling the full graph (buffered spool + \
+                 unchanged-file reuse) — the delta graph is never loaded"
+            ),
+            "the whole-base gate must re-assemble the full graph: {incremental}"
+        );
+        assert!(
+            !incremental.contains("[load] splice:")
+                && !incremental.contains("full load skipped")
+                && incremental.contains("[load] writing parquet load files"),
+            "the whole-base delta must full-load, never splice: {incremental}"
         );
         assert!(
             incremental.contains("[scan] running yaml frontend..."),
@@ -4392,8 +4414,8 @@ mod e2e {
         // (6) POST-COMMIT DELTA ARM: commit a second localized md edit so the
         // tree is CLEAN at a new committed HEAD — a committed change (not the
         // dirty working-tree edit above), so the incremental scan derives its
-        // delta from the recorded commit and splices the seeded previous
-        // database rather than taking the unchanged-tree fast path or a
+        // delta from the recorded commit and takes the whole-base full-load
+        // fallback rather than the unchanged-tree fast path, the splice or a
         // from-scratch load. The other worktree's record is still the most
         // recently written one in the shared store at this point.
         repo.write("docs/a.md", "# A\n\nthird\n");
@@ -4408,16 +4430,24 @@ mod e2e {
             "the committed localized edit must be a one-file delta: {committed}"
         );
         assert!(
-            committed.contains("[load] splice:"),
-            "the committed delta must take the splice path: {committed}"
+            committed.contains(
+                "[load] full-load fallback: re-emitted file scope covers the whole base — \
+                 skipping the splice"
+            ),
+            "the committed delta must take the whole-base full-load fallback: {committed}"
         );
         assert!(
-            committed.contains("full load skipped"),
-            "the splice must publish the seeded previous database plus the applied update: {committed}"
+            committed.contains(
+                "[load] full-load fallback: re-assembling the full graph (buffered spool + \
+                 unchanged-file reuse) — the delta graph is never loaded"
+            ),
+            "the whole-base gate must re-assemble the full graph: {committed}"
         );
         assert!(
-            !committed.contains("[load] writing parquet load files"),
-            "the committed delta's splice path must skip the full load: {committed}"
+            !committed.contains("[load] splice:")
+                && !committed.contains("full load skipped")
+                && committed.contains("[load] writing parquet load files"),
+            "the committed whole-base delta must full-load, never splice: {committed}"
         );
         let committed_db = snapshot.join("committed-incremental.lbug");
         std::fs::copy(db_of(&repo.root), &committed_db).unwrap();

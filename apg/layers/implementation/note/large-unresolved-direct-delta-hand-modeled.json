@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "large-unresolved-direct-delta-hand-modeled",
+  "body": "The direct-path delta graph in splice_is_taken_on_a_large_unresolved_fixture is hand-modeled from the Go frontend's declared FQNs rather than produced by a live Go scan; upgrade if a future fixture needs the real assembled delta graph shape rather than the hand-built one.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.splice_e2e.e2e.splice_is_taken_on_a_large_unresolved_fixture",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

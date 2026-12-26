@@ -1965,11 +1965,12 @@ mod e2e {
     /// tolerance documented on `WALL_BOUND_MS`), and the
     /// `ingest-assembly` phase does not grow with delta width — assembly
     /// consumes the whole emitted (whole-base) stream, so it has no delta term.
-    /// The delta term lives in `db-load`: the post-commit scan dispatches the
-    /// seeded splice/update build (`[load] splice: … full load skipped`), while a
-    /// `--force` scan of the SAME tree runs a from-scratch full load
-    /// (`[load] Database::new`). The measured figures are printed on one stable,
-    /// greppable line for the gate report to quote. Self-contained
+    /// Both committed whole-base deltas take the full-load fallback
+    /// (`[load] full-load fallback: re-emitted file scope covers the whole base
+    /// — skipping the splice`, no splice), while a `--force` scan of the SAME
+    /// tree runs a from-scratch full load (`[load] Database::new`). The
+    /// measured figures are printed on one stable, greppable line for the gate
+    /// report to quote. Self-contained
     /// (`global.constraint.self-contained-tests`): scratch `/tmp` repo only.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/fact store/db.lbug); run via cargo test-e2e"]
@@ -2050,8 +2051,17 @@ mod e2e {
         repo.commit_all("one-file delta");
         let (one_wall_ms, one_asm_ns, one_db_ns, one_err) = scan(&["scan", "."]);
         assert!(
-            one_err.contains("[load] splice:") && one_err.contains("full load skipped"),
-            "a committed one-file delta must take the seeded splice, not a full load: {one_err}"
+            one_err.contains(
+                "[load] full-load fallback: re-emitted file scope covers the whole base — \
+                 skipping the splice"
+            ),
+            "a committed one-file whole-base delta must take the full-load fallback: {one_err}"
+        );
+        assert!(
+            !one_err.contains("[load] splice:")
+                && !one_err.contains("full load skipped")
+                && one_err.contains("[load] writing parquet load files"),
+            "the whole-base delta must full-load, never splice: {one_err}"
         );
 
         // A WIDE committed delta: several files changed in one commit, at the
@@ -2065,8 +2075,17 @@ mod e2e {
         repo.commit_all("wide delta");
         let (wide_wall_ms, wide_asm_ns, wide_db_ns, wide_err) = scan(&["scan", "."]);
         assert!(
-            wide_err.contains("[load] splice:") && wide_err.contains("full load skipped"),
-            "a committed wide delta must also take the seeded splice: {wide_err}"
+            wide_err.contains(
+                "[load] full-load fallback: re-emitted file scope covers the whole base — \
+                 skipping the splice"
+            ),
+            "a committed wide whole-base delta must also take the full-load fallback: {wide_err}"
+        );
+        assert!(
+            !wide_err.contains("[load] splice:")
+                && !wide_err.contains("full load skipped")
+                && wide_err.contains("[load] writing parquet load files"),
+            "the wide whole-base delta must full-load, never splice: {wide_err}"
         );
 
         // A `--force` scan of the SAME tree: discard the index and rebuild from
@@ -2100,13 +2119,13 @@ mod e2e {
             "ingest-assembly must not grow with delta width: one={one_asm_ns}ns wide={wide_asm_ns}ns (cap {assembly_cap_ns}ns)"
         );
 
-        // (3) The delta term is in db-load: both deltas dispatched the splice
-        // (asserted above), the force scan the full load. Print all figures.
+        // (3) Both deltas took the full-load fallback (asserted above), the
+        // force scan the from-scratch full load. Print all figures.
         println!(
             "delta scaling: one_file_wall_ms={one_wall_ms} wide_wall_ms={wide_wall_ms} \
              one_assembly_ns={one_asm_ns} wide_assembly_ns={wide_asm_ns} \
-             splice_db_load_ns={one_db_ns} force_db_load_ns={force_db_ns} \
-             wide_splice_db_load_ns={wide_db_ns}"
+             fallback_db_load_ns={one_db_ns} force_db_load_ns={force_db_ns} \
+             wide_fallback_db_load_ns={wide_db_ns}"
         );
 
         let _ = std::fs::remove_dir_all(&repo.root);

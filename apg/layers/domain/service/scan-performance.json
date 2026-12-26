@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.fact-probes-share-one-read-transaction",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.whole-base-delta-matches-the-forced-rebuild",
+      "properties": {}
     }
   ],
   "in": [

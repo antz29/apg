@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "whole-base-scope-guard",
+  "body": "The eligibility check that declines the splice when a delta scan's re-emitted file scope covers the whole base, taking the full-load fallback instead.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.whole-base-coverage",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "reads",
+      "source": "domain.service.splice-eligibility",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "domain.group.splice-equivalence",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "whole-base-delta-reuses-the-full-load-fallback",
+  "body": "A delta scan that declines the splice for a whole-base re-emitted scope takes the existing full-load fallback over the buffered spool and the unchanged-file reuse plan, adding no new load path or database machinery.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

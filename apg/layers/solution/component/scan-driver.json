@@ -189,6 +189,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.ingest.load_reusable",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.pipeline.run_pipeline_impl",
+      "properties": {}
     }
   ],
   "in": [

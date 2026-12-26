@@ -1089,6 +1089,21 @@
       "kind": "requires",
       "target": "requirements.requirement.fact-probes-share-one-read-transaction",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.whole-base-delta-takes-the-full-load",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.small-scope-delta-takes-the-splice",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.whole-base-delta-matches-the-forced-rebuild",
+      "properties": {}
     }
   ],
   "in": []

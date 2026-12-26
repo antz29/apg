@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "incremental-splice-applies-a-delta-graph",
-  "body": "An incremental scan hands the splice a delta graph — its re-emitted units with the delete scope and the removed-FQN set — and the seeded database supplies every unchanged row.",
+  "body": "An incremental scan that takes the splice hands it a delta graph — its re-emitted units with the delete scope and the removed-FQN set — and the seeded database supplies every unchanged row.",
   "properties": {},
   "out": [],
   "in": [

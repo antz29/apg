@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "splice-equivalence-tests",
-  "body": "The end-to-end equivalence surface: the splice fixture, oracles and publish path, the merge round trip, delta graphs against a full rebuild including a spec-only delta, and the pinned-scale one-file rescan acceptance.",
+  "body": "The end-to-end equivalence surface: the splice fixture, oracles and publish path, merge round trip, delta graphs against a full rebuild including a spec-only delta, a whole-base-scope fallback, and the pinned-scale one-file rescan acceptance.",
   "properties": {},
   "out": [
     {

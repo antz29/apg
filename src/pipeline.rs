@@ -25,6 +25,22 @@ use crate::progress::Progress;
 use crate::scan::temp_dir;
 use crate::{cache, classify, graph, incremental, ingest, load, schema, session, splice, timing};
 
+/// Whether a delta scan's re-emitted file scope covers the whole base, so the
+/// splice would apply its delta graph as row DML for (nearly) every file and
+/// the existing full-load fallback is cheaper.
+///
+/// `scope` is the effective re-emission scope (the prepared target set unioned
+/// with every `File` node the delta graph carries) and `base_file_count` is the
+/// previous database's file count. A non-empty scope at least as large as the
+/// base takes the full load; a smaller scope splices. Pure over its two inputs
+/// — no files, git or database.
+pub(crate) fn whole_base_scope_takes_full_load(
+    scope: &BTreeSet<String>,
+    base_file_count: usize,
+) -> bool {
+    !scope.is_empty() && scope.len() >= base_file_count
+}
+
 /// Consumes the merged scanner JSONL stream, ingests it, and builds the derived
 /// `db.lbug` database (SPEC §6) — a rebuilding scan's splice or full load runs
 /// on the worktree's live session's single connection, the in-process reference
@@ -464,10 +480,34 @@ pub(crate) fn run_pipeline_impl(
     // exactly on the incremental path (it is `None` on every correctness
     // full-scan fallback), and the effective target scope / `removed_fqns` are
     // the SAME sets that drive the fact record.
+    // The whole-base-scope gate: an incremental scan whose re-emitted file scope
+    // covers (nearly) the whole base would apply the delta graph as row DML for
+    // every file, so the existing full-load fallback below is cheaper. The base
+    // file count is the previous database's `File` rows, carried by
+    // `input.previous` (`kinds` maps every code FQN to its label's kind).
+    let whole_base_scope = delta
+        && !force_full_load
+        && input.is_some_and(|input| {
+            let scope = effective_targets.as_ref().unwrap_or(&input.targets_rel);
+            let base_file_count = input.previous.as_ref().map_or(0, |previous| {
+                previous
+                    .kinds
+                    .values()
+                    .filter(|kind| kind.as_str() == "file")
+                    .count()
+            });
+            whole_base_scope_takes_full_load(scope, base_file_count)
+        });
+    if whole_base_scope {
+        log.ln(
+            "[load] full-load fallback: re-emitted file scope covers the whole base — skipping the splice",
+        );
+    }
     let mut splice_report: Option<splice::SpliceReport> = None;
     let mut spliced = false;
     if let (Some(input), Some(apg_root)) = (input, apg_root.as_deref())
         && !force_full_load
+        && !whole_base_scope
     {
         let targets = effective_targets.as_ref().unwrap_or(&input.targets_rel);
         if let Some(client) = session_client.as_ref() {
@@ -940,3 +980,6 @@ fn is_lock_order_refusal(err: &anyhow::Error) -> bool {
         .and_then(|source| source.downcast_ref::<session::LockOrderRefusal>())
         .is_some()
 }
+
+#[cfg(test)]
+mod tests;

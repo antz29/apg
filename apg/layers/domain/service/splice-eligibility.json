@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "splice-eligibility",
-  "body": "The decision of whether to build the database incrementally or from scratch: the splice runs when the seed provably represents the scan's graph in code and authored rows, and the full load runs otherwise.",
+  "body": "The decision of whether to build the database incrementally or from scratch: the splice runs for a seed representing the scan's graph in code and authored rows and a re-emitted file scope below the whole base, and the full load runs otherwise.",
   "properties": {},
   "out": [
     {
@@ -143,6 +143,31 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.project-start-seed-matches-the-tree-authored-sources",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.whole-base-scope-guard",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.whole-base-delta-takes-the-full-load",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.small-scope-delta-takes-the-splice",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.whole-base-scope-decision-is-a-unit-table",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.whole-base-delta-matches-the-forced-rebuild",
       "properties": {}
     }
   ],
