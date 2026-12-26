@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "fact-probe-batching-preserves-store-semantics",
+  "body": "The per-file fact-store probes of a scan loop read one committed snapshot under a shared read transaction, leaving probe keys, rows, matching rules and store format unchanged, so reuse decisions and the assembled graph equal a per-read probe's.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -39,6 +39,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.post-commit-incremental-completes-within-budget",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.fact-probes-share-one-read-transaction",
+      "properties": {}
     }
   ],
   "in": [

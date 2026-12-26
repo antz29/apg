@@ -598,6 +598,7 @@ fn prepare_impl(
     let mut reuse_candidates = Vec::new();
     if let Some(recorded) = &recorded {
         let store = FactStore::at(store_root.clone()).load();
+        let probe = store.probe_batch();
         for (rel, oid) in &manifest.entries {
             // The tool-owned top-level `apg/` layout mirrors
             // `warm::tool_owned_layout` (private): the structural scanner prunes
@@ -616,7 +617,7 @@ fn prepare_impl(
                 continue;
             }
             let lang = language_of(rel);
-            if !store.has_unit(lang, rel, oid, &cache_key) {
+            if !probe.has_unit(lang, rel, oid, &cache_key) {
                 // A unit-less file is only re-emittable by a frontend this scan
                 // runs (`config.languages`): when its language has no running
                 // frontend it is a permanent phantom target exactly like the
@@ -675,9 +676,10 @@ fn prepare_impl(
             .map(|rel| language_of(rel))
             .collect();
         // Every language root a reused unit names as an unresolved target.
+        let probe = store.probe_batch();
         let shadowed: BTreeSet<String> = reuse_candidates
             .iter()
-            .filter_map(|f| store.candidate(&f.lang, &f.rel, &f.oid, &cache_key))
+            .filter_map(|f| probe.candidate(&f.lang, &f.rel, &f.oid, &cache_key))
             .flat_map(|(frag, _)| frag.nodes)
             .filter(|n| n.kind == "unresolved")
             .map(|n| n.fqn)

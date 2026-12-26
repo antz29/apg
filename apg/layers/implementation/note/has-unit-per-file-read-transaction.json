@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "has-unit-per-file-read-transaction",
-  "body": "`has_unit` opens one read transaction per call, and the full-load fallback's reuse-candidate admission calls it once per unchanged file on every incremental scan. The per-file probe is correct but linear in read-transaction overhead; if a large-tree rescan's time budget regresses, add a single-read-transaction batched probe alongside it in `cache::FactStore` and use it from the admission.",
+  "body": "A direct `FactStore.has_unit` or `FactStore.candidate` call opens one read transaction per call (it delegates through a one-shot `probe_batch()`), while the scan's per-file probe loops read through one shared `FactProbe` opened once per loop (`FactStore.probe_batch()`); a caller that has not been converted to a shared `FactProbe` still pays one read transaction per call. Upgrade by converting any remaining or new per-file probe loop to one `probe_batch()` outside its loop.",
   "properties": {},
   "out": [
     {

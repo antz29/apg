@@ -1991,4 +1991,137 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// One `FactProbe` snapshot answers `has_unit`, `candidate` and `is_empty`
+    /// identically to the per-call `FactStore` probes over the same store.
+    #[test]
+    #[ignore = "e2e tier: real I/O (store on disk); run via cargo test-e2e"]
+    fn fact_probe_batch_matches_per_call_probes() {
+        let dir = std::env::temp_dir().join(format!("apg-cache-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache_key = CacheKey::compute(&ScanConfigKey::default());
+        let mut store = FactStore::at(dir.join("facts"));
+
+        let fragment = |abs: &str, rel: &str, oid: &str| {
+            let mut g = Graph::default();
+            g.nodes.insert(
+                abs.to_string(),
+                Node {
+                    kind: NodeKind::File,
+                    location: Some(Location {
+                        path: PathBuf::from(abs),
+                        start: 0,
+                        end: 0,
+                        start_line: 1,
+                        end_line: 3,
+                    }),
+                    ..Node::default()
+                },
+            );
+            FileFragment::from_graph(&g, abs, rel, oid, "go")
+        };
+        let frag_a = fragment("/w/a.go", "a.go", "oid-a");
+        let frag_b = fragment("/w/b.go", "b.go", "oid-b");
+
+        // An empty store: the snapshot and the per-call probes agree.
+        let empty_probe = store.probe_batch();
+        assert_eq!(empty_probe.is_empty(), store.is_empty());
+        assert!(empty_probe.is_empty());
+        assert_eq!(
+            empty_probe.has_unit("go", "a.go", "oid-a", &cache_key),
+            store.has_unit("go", "a.go", "oid-a", &cache_key)
+        );
+        assert_eq!(
+            empty_probe.candidate("go", "a.go", "oid-a", &cache_key),
+            store.candidate("go", "a.go", "oid-a", &cache_key)
+        );
+
+        store.put(&frag_a, "/w", &cache_key).unwrap();
+        store.save_index().unwrap();
+
+        // A write committed after a snapshot is opened stays invisible to it.
+        assert!(empty_probe.is_empty());
+        assert!(!empty_probe.has_unit("go", "a.go", "oid-a", &cache_key));
+        assert!(
+            empty_probe
+                .candidate("go", "a.go", "oid-a", &cache_key)
+                .is_none()
+        );
+
+        // A fresh snapshot agrees with the per-call probes on present, missing
+        // and different-OID units.
+        let probe = store.probe_batch();
+        assert_eq!(probe.is_empty(), store.is_empty());
+        assert!(!probe.is_empty());
+        for (lang, rel, oid) in [
+            ("go", "a.go", "oid-a"),
+            ("go", "missing.go", "oid-x"),
+            ("go", "a.go", "oid-other"),
+        ] {
+            assert_eq!(
+                probe.has_unit(lang, rel, oid, &cache_key),
+                store.has_unit(lang, rel, oid, &cache_key),
+                "has_unit agrees for ({lang}, {rel}, {oid})"
+            );
+            assert_eq!(
+                probe.candidate(lang, rel, oid, &cache_key),
+                store.candidate(lang, rel, oid, &cache_key),
+                "candidate agrees for ({lang}, {rel}, {oid})"
+            );
+        }
+        assert!(probe.has_unit("go", "a.go", "oid-a", &cache_key));
+        assert_eq!(
+            probe.candidate("go", "a.go", "oid-a", &cache_key),
+            Some((frag_a.clone(), "/w".to_string()))
+        );
+
+        // Input drift: `has` rejects the drifted inputs while the candidate
+        // selection (and the batch's has_unit/candidate) ignores them.
+        assert!(!store.has("go", "a.go", "oid-a", "drifted", &cache_key));
+        assert!(probe.has_unit("go", "a.go", "oid-a", &cache_key));
+        assert_eq!(
+            probe.candidate("go", "a.go", "oid-a", &cache_key),
+            store.candidate("go", "a.go", "oid-a", &cache_key)
+        );
+
+        // A later write stays invisible to an already-open non-empty snapshot;
+        // a fresh snapshot sees it.
+        let snap = store.probe_batch();
+        store.put(&frag_b, "/w", &cache_key).unwrap();
+        store.save_index().unwrap();
+        assert!(!snap.has_unit("go", "b.go", "oid-b", &cache_key));
+        assert!(snap.candidate("go", "b.go", "oid-b", &cache_key).is_none());
+        let fresh = store.probe_batch();
+        assert_eq!(
+            fresh.has_unit("go", "b.go", "oid-b", &cache_key),
+            store.has_unit("go", "b.go", "oid-b", &cache_key)
+        );
+        assert!(fresh.has_unit("go", "b.go", "oid-b", &cache_key));
+        assert_eq!(
+            fresh.candidate("go", "b.go", "oid-b", &cache_key),
+            Some((frag_b.clone(), "/w".to_string()))
+        );
+
+        // An unopenable store yields an inert probe, matching the per-call
+        // probes' degradation: every probe misses and is_empty is true.
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "not a directory").unwrap();
+        let bad = FactStore::at(blocked);
+        let inert = bad.probe_batch();
+        assert_eq!(inert.is_empty(), bad.is_empty());
+        assert!(inert.is_empty());
+        assert_eq!(
+            inert.has_unit("go", "a.go", "oid-a", &cache_key),
+            bad.has_unit("go", "a.go", "oid-a", &cache_key)
+        );
+        assert!(!inert.has_unit("go", "a.go", "oid-a", &cache_key));
+        assert_eq!(
+            inert.candidate("go", "a.go", "oid-a", &cache_key),
+            bad.candidate("go", "a.go", "oid-a", &cache_key)
+        );
+        assert!(inert.candidate("go", "a.go", "oid-a", &cache_key).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

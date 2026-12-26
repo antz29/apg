@@ -59,6 +59,16 @@
       "kind": "realises",
       "target": "domain.service.scan-performance",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.factstore.FactStore.has_unit",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.factstore.FactStore.candidate",
+      "properties": {}
     }
   ],
   "in": [

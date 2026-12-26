@@ -459,9 +459,9 @@ fn splice_cached(graph: &mut Graph, reuse: &Reuse, mut progress: Option<&mut Pro
     // language the module was cached under (the FQN alone does not carry it).
     let mut cached_modules: HashMap<String, String> = HashMap::new();
     let mut loaded: Vec<(crate::cache::FileFragment, String, String)> = Vec::new();
+    let probe = reuse.store.probe_batch();
     for (rel, lang, oid) in &reuse.files {
-        let Some((frag, stored_root)) = load_reusable(reuse.store, lang, rel, oid, reuse.cache_key)
-        else {
+        let Some((frag, stored_root)) = probe.candidate(lang, rel, oid, reuse.cache_key) else {
             continue;
         };
         loaded.push((frag, stored_root, lang.clone()));
@@ -796,7 +796,7 @@ fn resolve_unresolved_edges(graph: &mut Graph) {
 /// unit's own recorded inputs are needed; the caller keys reuse on the unit's
 /// recorded inputs, so a unit is returned only when it exists for this exact
 /// content+key. Input drift is checked by the store's index entry.
-fn load_reusable(
+pub fn load_reusable(
     store: &crate::cache::FactStore,
     lang: &str,
     rel: &str,
@@ -805,7 +805,7 @@ fn load_reusable(
 ) -> Option<(crate::cache::FileFragment, String)> {
     // `candidate` returns the unit regardless of input drift; the caller only
     // routes here for units it already accepted, so use it directly.
-    store.candidate(lang, rel, oid, cache_key)
+    store.probe_batch().candidate(lang, rel, oid, cache_key)
 }
 
 /// Admit a module FQN into the first-seen-ordered list, once.

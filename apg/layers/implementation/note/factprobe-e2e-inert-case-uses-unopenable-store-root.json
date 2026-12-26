@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "factprobe-e2e-inert-case-uses-unopenable-store-root",
+  "body": "`tests/cache_e2e.rs::e2e::fact_probe_batch_matches_per_call_probes` exercises the inert-probe case with an unopenable store root (a regular file blocking the lazy open) rather than a missing store path, because `FactStore::at` lazily creates a missing store on first open; upgrade the case if absent-store degradation ever stops being creation-backed.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.cache_e2e.e2e.fact_probe_batch_matches_per_call_probes",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

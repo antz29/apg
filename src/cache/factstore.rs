@@ -156,6 +156,12 @@ impl FactStore {
         self.store().ok()?.read().ok()
     }
 
+    /// Opens one committed read snapshot for a batch of per-file probes; an
+    /// unreadable store yields an inert probe (every probe misses).
+    pub fn probe_batch(&self) -> FactProbe {
+        FactProbe { read: self.read() }
+    }
+
     /// The one write transaction, opened on first use and held until
     /// [`FactStore::save_index`].
     fn write_txn(&self) -> Result<Ref<'_, WriteTxn>> {
@@ -250,25 +256,14 @@ impl FactStore {
         oid: &str,
         cache_key: &CacheKey,
     ) -> Option<(FileFragment, String)> {
-        let read = self.read()?;
-        let row = read
-            .get_unit(&Self::unit_key(lang, rel, oid, cache_key))
-            .ok()??;
-        let bytes = read.get_body(row.body).ok()??;
-        let frag = body::decode::<FileFragment>(&bytes).ok()?;
-        Some((frag, row.writer_root))
+        self.probe_batch().candidate(lang, rel, oid, cache_key)
     }
 
     /// True when the store holds a unit for `(lang, rel, oid)` under
     /// `cache_key`, whatever its inputs digest — [`Self::candidate`]'s
     /// selection without reading the body.
     pub fn has_unit(&self, lang: &str, rel: &str, oid: &str, cache_key: &CacheKey) -> bool {
-        self.read()
-            .map(|read| {
-                read.has_unit(&Self::unit_key(lang, rel, oid, cache_key))
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false)
+        self.probe_batch().has_unit(lang, rel, oid, cache_key)
     }
 
     /// Writes a unit under its key: the encoded body, addressed by
@@ -476,6 +471,59 @@ impl FactStore {
         self.read()
             .and_then(|read| read.iter_intents().ok())
             .unwrap_or_default()
+    }
+}
+
+/// One committed read snapshot over the fact store: many per-file probes
+/// answered from the one `ReadTxn` that `FactStore::probe_batch` opens. A
+/// store that cannot be opened/read leaves an inert probe whose probes all
+/// miss, the same degradation as [`FactStore`]'s one-shot reads.
+pub struct FactProbe {
+    /// The one read transaction, or `None` when the store cannot be read.
+    read: Option<ReadTxn>,
+}
+
+impl FactProbe {
+    /// True when the snapshot holds a unit for `(lang, rel, oid)` under
+    /// `cache_key`, whatever its inputs digest — [`FactStore::has_unit`]'s
+    /// selection over the held read transaction.
+    pub fn has_unit(&self, lang: &str, rel: &str, oid: &str, cache_key: &CacheKey) -> bool {
+        self.read
+            .as_ref()
+            .map(|read| {
+                read.has_unit(&FactStore::unit_key(lang, rel, oid, cache_key))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Reads the stored candidate unit for `(lang, rel, oid)` regardless of
+    /// input drift, with the writing root — [`FactStore::candidate`]'s
+    /// selection over the held read transaction.
+    pub fn candidate(
+        &self,
+        lang: &str,
+        rel: &str,
+        oid: &str,
+        cache_key: &CacheKey,
+    ) -> Option<(FileFragment, String)> {
+        let read = self.read.as_ref()?;
+        let row = read
+            .get_unit(&FactStore::unit_key(lang, rel, oid, cache_key))
+            .ok()??;
+        let bytes = read.get_body(row.body).ok()??;
+        let frag = body::decode::<FileFragment>(&bytes).ok()?;
+        Some((frag, row.writer_root))
+    }
+
+    /// True when the snapshot holds no units (or cannot be read) —
+    /// [`FactStore::is_empty`] over the held read transaction.
+    pub fn is_empty(&self) -> bool {
+        self.read
+            .as_ref()
+            .and_then(|read| read.len().ok())
+            .unwrap_or(0)
+            == 0
     }
 }
 

@@ -60,6 +60,7 @@ pub fn warm_prepared(
     };
     let mut languages: BTreeSet<String> = BTreeSet::new();
     let mut reuse_candidates: Vec<incremental::ReuseFile> = Vec::new();
+    let probe = store.probe_batch();
     for (rel, oid) in &manifest.entries {
         if tool_owned_layout(rel) {
             continue;
@@ -67,7 +68,7 @@ pub fn warm_prepared(
         let lang = incremental::language_of(rel);
         // A source file with no stored unit means the cache is not complete
         // for this tree — fall back (conservative, never a partial assembly).
-        store.candidate(lang, rel, oid, &cache_key)?;
+        probe.candidate(lang, rel, oid, &cache_key)?;
         languages.insert(lang.to_string());
         reuse_candidates.push(incremental::ReuseFile {
             abs: incremental::absolute(project_dir, rel),
@@ -86,7 +87,7 @@ pub fn warm_prepared(
     // forced rebuild materialises. That makes the reused Language set partial
     // for this tree — fall back, so the ordinary path reruns the frontend.
     for f in &reuse_candidates {
-        let Some((frag, _)) = store.candidate(&f.lang, &f.rel, &f.oid, &cache_key) else {
+        let Some((frag, _)) = probe.candidate(&f.lang, &f.rel, &f.oid, &cache_key) else {
             continue;
         };
         if frag
@@ -163,12 +164,13 @@ pub fn warm_universe(
 ) -> BTreeSet<String> {
     let store = cache::FactStore::at(store_root.to_path_buf()).load();
     let mut out: BTreeSet<String> = BTreeSet::new();
+    let probe = store.probe_batch();
     for (rel, oid) in &manifest.entries {
         if tool_owned_layout(rel) {
             continue;
         }
         let lang = incremental::language_of(rel);
-        let Some((frag, stored_root)) = store.candidate(lang, rel, oid, cache_key) else {
+        let Some((frag, stored_root)) = probe.candidate(lang, rel, oid, cache_key) else {
             continue;
         };
         let (modules, nodes, _) = frag.project(&stored_root, "");
@@ -216,11 +218,12 @@ pub fn reuse_universe(
 ) -> BTreeSet<String> {
     let store = cache::FactStore::at(store_root.to_path_buf()).load();
     let mut out: BTreeSet<String> = BTreeSet::new();
+    let probe = store.probe_batch();
     for (rel, lang, oid) in files {
         if tool_owned_layout(rel) {
             continue;
         }
-        let Some((frag, stored_root)) = store.candidate(lang, rel, oid, cache_key) else {
+        let Some((frag, stored_root)) = probe.candidate(lang, rel, oid, cache_key) else {
             continue;
         };
         let (modules, nodes, _) = frag.project(&stored_root, "");
@@ -284,12 +287,13 @@ pub fn record_reproduces_language_modules(
     let mut declared: BTreeSet<String> = BTreeSet::new();
     let mut structs: BTreeSet<String> = BTreeSet::new();
     let mut contains: Vec<(String, String)> = Vec::new();
+    let probe = store.probe_batch();
     for (rel, lang, oid) in files {
         if lang != root || tool_owned_layout(rel) {
             continue;
         }
         // A unit that cannot be read leaves a declaration unaccounted for.
-        let Some((frag, stored_root)) = store.candidate(lang, rel, oid, cache_key) else {
+        let Some((frag, stored_root)) = probe.candidate(lang, rel, oid, cache_key) else {
             return false;
         };
         let (_, nodes, edges) = frag.project(&stored_root, "");

@@ -985,25 +985,25 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                             // out of the universe and falsely trip `spec drift`.
                             // Skipped when the local seed matches the store and every
                             // reused unit is already in the local database (the
-                            // one-file rescan's O(files) decode). The index is loaded
-                            // only once the keys match; an empty (or unreadable)
-                            // index makes every reused file count as having a
-                            // recorded unit, so each one is checked against
-                            // `previous.scanned` and the union runs only if some
-                            // reused file is missing from the local database.
+                            // one-file rescan's O(files) decode). The store and its
+                            // one `FactProbe` batch are loaded eagerly, before
+                            // `reuse_universe_needed` is called, whenever a reuse plan
+                            // exists; an empty (or unreadable) index makes every
+                            // reused file count as having a recorded unit, so each
+                            // one is checked against `previous.scanned` and the union
+                            // runs only if some reused file is missing from the
+                            // local database.
                             if let Some(plan) = reuse_plan {
-                                let store = std::cell::OnceCell::new();
+                                let store = cache::FactStore::at(plan.store_root.clone()).load();
+                                let probe = store.probe_batch();
                                 if incremental::reuse_universe_needed(
                                     previous,
                                     previous.and_then(|p| p.content_key.as_deref()),
                                     recorded_key,
                                     &plan.files,
                                     |lang, rel, oid| {
-                                        let store: &cache::FactStore = store.get_or_init(|| {
-                                            cache::FactStore::at(plan.store_root.clone()).load()
-                                        });
-                                        store.is_empty()
-                                            || store.has_unit(lang, rel, oid, &plan.cache_key)
+                                        probe.is_empty()
+                                            || probe.has_unit(lang, rel, oid, &plan.cache_key)
                                     },
                                 ) {
                                     universe.extend(reuse_universe(
