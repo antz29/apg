@@ -312,9 +312,10 @@ the read-only `apg_review`, make the fix or propose a wont-fix, and return an
   worktree-rooted; main-checkout paths are denied.
 - Durable spec mutations are the spec-tier writers' (`requirements-writer`,
   `domain-writer`, `solution-writer`, `constraints-writer`), not yours — each
-  durable write takes the blocking worktree lock inside its one invocation (node
-  file, one commit, projection; no session to start, save or end). You hold no
-  `apg_node`/`apg_edge` grant. Plan and feedback are transient.
+  durable write is applied at once by the worktree's live session, whose queued
+  durable step writes the node file, makes one commit and refreshes the Scan row
+  (no session to start, save or end). You hold no `apg_node`/`apg_edge` grant.
+  Plan and feedback are transient.
 - Tasks carry a verb (`creates`/`modifies`/`deletes`/`renames`/`moves`) and
   target; read them with `apg_plan_tasks`.
 

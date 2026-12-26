@@ -42,6 +42,10 @@ permissions:
   - { action: edit, resource: "apg/.worktrees/*/src/project_cmd/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/schema/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/splice/**", effect: allow }
+  - { action: edit, resource: "apg/.worktrees/*/src/backlog_cmd/**", effect: allow }
+  - { action: edit, resource: "apg/.worktrees/*/src/session/**", effect: allow }
+  - { action: edit, resource: "apg/.worktrees/*/src/spec_merge/**", effect: allow }
+  - { action: edit, resource: "apg/.worktrees/*/src/testutil/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/timing/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/spec_lint/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/version_gate/**", effect: allow }
@@ -172,6 +176,10 @@ permissions:
   - { action: apg_rm, resource: "apg/.worktrees/*/src/project_cmd/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/schema/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/splice/**", effect: allow }
+  - { action: apg_rm, resource: "apg/.worktrees/*/src/backlog_cmd/**", effect: allow }
+  - { action: apg_rm, resource: "apg/.worktrees/*/src/session/**", effect: allow }
+  - { action: apg_rm, resource: "apg/.worktrees/*/src/spec_merge/**", effect: allow }
+  - { action: apg_rm, resource: "apg/.worktrees/*/src/testutil/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/timing/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/spec_lint/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/version_gate/**", effect: allow }
@@ -201,6 +209,10 @@ permissions:
   - { action: apg_mv, resource: "apg/.worktrees/*/src/project_cmd/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/schema/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/splice/**", effect: allow }
+  - { action: apg_mv, resource: "apg/.worktrees/*/src/backlog_cmd/**", effect: allow }
+  - { action: apg_mv, resource: "apg/.worktrees/*/src/session/**", effect: allow }
+  - { action: apg_mv, resource: "apg/.worktrees/*/src/spec_merge/**", effect: allow }
+  - { action: apg_mv, resource: "apg/.worktrees/*/src/testutil/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/timing/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/spec_lint/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/version_gate/**", effect: allow }
@@ -230,6 +242,10 @@ permissions:
   - { action: apg_cp, resource: "apg/.worktrees/*/src/project_cmd/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/schema/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/splice/**", effect: allow }
+  - { action: apg_cp, resource: "apg/.worktrees/*/src/backlog_cmd/**", effect: allow }
+  - { action: apg_cp, resource: "apg/.worktrees/*/src/session/**", effect: allow }
+  - { action: apg_cp, resource: "apg/.worktrees/*/src/spec_merge/**", effect: allow }
+  - { action: apg_cp, resource: "apg/.worktrees/*/src/testutil/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/timing/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/spec_lint/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/version_gate/**", effect: allow }
@@ -462,9 +478,10 @@ reviewer:    apg_review_reject <f>                               → status = op
   plus **directory modules**: a
   `src/<module>/mod.rs` tree for `artifacts`, `backlog`, `cache`, `git`, `impact`,
   `incremental`, `ingest`, `layers`, `load`, `plan_cmd`, `project_cmd`, and
-  `splice`, and the `src/<module>.rs` + `src/<module>/**` pairs for `classify`,
-  `delta`, `frontends`, `install`, `node_cmd`, `progress`, `review_cmd`,
-  `schema`, `spec_lint`, `timing`, and `version_gate`.
+  `splice`, and the `src/<module>.rs` + `src/<module>/**` pairs for `backlog_cmd`,
+  `classify`, `delta`, `frontends`, `install`, `node_cmd`, `progress`,
+  `review_cmd`, `schema`, `session`, `spec_lint`, `spec_merge`, `testutil`,
+  `timing`, and `version_gate`.
 - **Tests layout**: production stays in `src/*.rs` / `src/<module>/**`; unit/int
   tests live in sibling `src/<module>/tests.rs` files (inner `unit`/`int`
   submodules; `src/tests.rs` at the crate root); e2e integration crates live
@@ -510,9 +527,10 @@ reviewer:    apg_review_reject <f>                               → status = op
 - The **durable spec tiers** are maintained by the **tier writers**
   (`requirements-writer`, `domain-writer`, `solution-writer`,
   `constraints-writer`); durable `node`/`edge` mutations are theirs, not yours —
-  each durable write takes the blocking worktree lock inside its one invocation
-  (node file, one commit, projection; no session to start, save or end). You
-  hold no `apg_node`/`apg_edge` grant. Plan and feedback are transient.
+  each durable write is applied at once by the worktree's live session, whose
+  queued durable step writes the node file, makes one commit and refreshes the
+  Scan row (no session to start, save or end). You hold no `apg_node`/`apg_edge`
+  grant. Plan and feedback are transient.
 - The **plan** and all **feedback** live in transient, branch-local stores.
 - **Plan tasks carry a Task→Implementation verb** and target: `creates` (a
   planned node at the target FQN; a branch scan replaces it once your code

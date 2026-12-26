@@ -236,9 +236,10 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
   and `CHANGELOG.md` are denied.
 - Durable spec mutations are the spec-tier writers' (`requirements-writer`,
   `domain-writer`, `solution-writer`, `constraints-writer`), not yours — each
-  durable write takes the blocking worktree lock inside its one invocation (node
-  file, one commit, projection; no session to start, save or end). You hold no
-  `apg_node`/`apg_edge` grant. Plan and feedback are transient.
+  durable write is applied at once by the worktree's live session, whose queued
+  durable step writes the node file, makes one commit and refreshes the Scan row
+  (no session to start, save or end). You hold no `apg_node`/`apg_edge` grant.
+  Plan and feedback are transient.
 
 ## Shell policy (deny-by-default, no chaining)
 
