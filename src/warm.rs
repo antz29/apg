@@ -59,6 +59,7 @@ pub fn warm_prepared(
         entries: store.refs(row_id),
     };
     let mut observed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut languages_in_play: BTreeSet<String> = BTreeSet::new();
     let mut reuse_candidates: Vec<incremental::ReuseFile> = Vec::new();
     for (rel, oid) in &manifest.entries {
         if tool_owned_layout(rel) {
@@ -69,6 +70,10 @@ pub fn warm_prepared(
             .entry(lang.to_string())
             .or_default()
             .insert(rel.clone(), oid.clone());
+        languages_in_play.insert(lang.to_string());
+        if let Some(manifest) = incremental::manifest_language(rel) {
+            languages_in_play.insert(manifest.to_string());
+        }
         reuse_candidates.push(incremental::ReuseFile {
             abs: incremental::absolute(project_dir, rel),
             rel: rel.clone(),
@@ -78,6 +83,9 @@ pub fn warm_prepared(
     }
     if reuse_candidates.is_empty() {
         return None;
+    }
+    for lang in &languages_in_play {
+        observed.entry(lang.clone()).or_default();
     }
     // Read each language's whole stored fact set under one shared snapshot and
     // judge it complete as a whole against its observed files: an absent or

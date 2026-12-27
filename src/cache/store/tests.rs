@@ -16,20 +16,17 @@ mod unit {
         declared.sort_unstable();
         let expected = vec![
             "bodies",
-            "deps",
             "intents",
             "language_refs",
             "meta",
-            "overloads",
             "refs",
             "scaffolding",
             "scans",
-            "signatures",
             "units",
             "worktrees",
         ];
         assert_eq!(declared, expected);
-        assert_eq!(declared.len(), 12);
+        assert_eq!(declared.len(), 9);
     }
 
     #[test]

@@ -2,13 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::cache::{
-    CacheKey, FactSetView, FactStore, LanguageFactSet, Manifest, ScanConfigKey, worktree_id,
+    CacheKey, FactProbe, FactSetView, FactStore, LanguageFactSet, Manifest, ScanConfigKey,
 };
 use crate::delta::{self, Delta, FullScanReason, ScanRecord};
 use crate::git::{RepoStatusSource, StatusCollection, StatusSource};
-use crate::graph::{Graph, NodeKind};
-use crate::impact::depindex::rel;
-use crate::impact::{DepIndex, OverloadIndex, SignatureMap, signatures_of_graph};
 
 use super::language::language_of;
 
@@ -25,243 +22,6 @@ pub struct ReuseFile {
     pub lang: String,
 }
 
-/// The durable orchestration state persisted under the store root.
-#[derive(Debug, Clone, Default)]
-pub struct State {
-    /// Checkout-relative forward dependency edges `(dependent, dependency)`.
-    pub dep_edges_rel: Vec<(String, String)>,
-    /// Checkout-relative file → exported signature set.
-    pub signatures: SignatureMap,
-    /// Checkout-relative overload groups.
-    pub overloads: OverloadIndex,
-}
-
-/// Postcard-decodes a stored row, falling back to the type's default when the
-/// row is absent or undecodable (a cache miss).
-fn decode_or_default<T: serde::de::DeserializeOwned + Default>(bytes: Option<Vec<u8>>) -> T {
-    bytes
-        .and_then(|b| postcard::from_bytes(&b).ok())
-        .unwrap_or_default()
-}
-
-impl State {
-    /// Loads this worktree's state from the redb deps/signatures/overloads
-    /// rows (empty when absent/unreadable).
-    pub fn load(root: &Path, scan_root: &Path) -> State {
-        let store = FactStore::at(root.to_path_buf()).load();
-        let id = worktree_id(scan_root);
-        State {
-            dep_edges_rel: decode_or_default(store.deps(id)),
-            signatures: decode_or_default(store.signatures(id)),
-            overloads: decode_or_default(store.overloads(id)),
-        }
-    }
-
-    /// Persists this worktree's state into the redb deps/signatures/overloads
-    /// rows in one committed transaction.
-    pub fn save(&self, root: &Path, scan_root: &Path) -> anyhow::Result<()> {
-        let store = FactStore::at(root.to_path_buf()).load();
-        let id = worktree_id(scan_root);
-        store.put_deps(id, &postcard::to_allocvec(&self.dep_edges_rel)?)?;
-        store.put_signatures(id, &postcard::to_allocvec(&self.signatures)?)?;
-        store.put_overloads(id, &postcard::to_allocvec(&self.overloads)?)?;
-        store.save_index()
-    }
-
-    /// Derives the state from a freshly assembled full graph, keyed
-    /// checkout-relative under `root` (the scan root the graph was built for).
-    pub fn from_graph(graph: &Graph, root: &Path) -> State {
-        let index = DepIndex::from_graph(graph);
-        State {
-            dep_edges_rel: index.edges_rel(root),
-            signatures: signatures_of_graph(graph, root),
-            overloads: OverloadIndex::from_graph(graph, root),
-        }
-    }
-
-    /// Merges a target-only `delta_graph` into this persisted state.
-    ///
-    /// The delta graph carries only the target files' re-emitted facts, so each
-    /// target's dependency, signature and overload entries are replaced from
-    /// it, while the unchanged files' entries survive untouched. A
-    /// `(dependent, target)` edge from an unchanged file survives as long as the
-    /// delta graph still carries that target, and is dropped only when the
-    /// dependency file was deleted or renamed away.
-    ///
-    /// A delta edge may target a symbol that lives only in an unchanged file
-    /// (the finalizer deliberately leaves such a cross-cut edge dangling), so
-    /// the edge endpoints resolve through the delta graph's located nodes first
-    /// and then through the pre-merge signatures — that is what keeps a target's
-    /// dependency on the unchanged tree in the merged index.
-    pub fn merge_delta(
-        &mut self,
-        delta_graph: &Graph,
-        root: &Path,
-        targets_rel: &BTreeSet<String>,
-    ) {
-        let delta_signatures = signatures_of_graph(delta_graph, root);
-        let delta_overloads = OverloadIndex::from_graph(delta_graph, root);
-
-        // FQN → declaring file for the delta's edges: the delta graph's located
-        // nodes first, then the PRE-MERGE signatures so an edge whose far
-        // endpoint lives only in an unchanged file still yields its dependency.
-        // A target's declarations are authoritative in the delta graph, so its
-        // stale pre-merge FQNs never resolve — a symbol the delta removed must
-        // not resurrect a dependency through the persisted copy.
-        //
-        // Also the target files the delta graph still carries (a File node): a
-        // target it no longer carries was deleted or renamed away.
-        let mut file_of: BTreeMap<String, String> = BTreeMap::new();
-        let mut carried: BTreeSet<String> = BTreeSet::new();
-        for (fqn, node) in &delta_graph.nodes {
-            match node.kind {
-                NodeKind::File => {
-                    let path = node
-                        .location
-                        .as_ref()
-                        .map(|l| l.path.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| fqn.clone());
-                    let path = rel(root, &path);
-                    file_of.insert(fqn.clone(), path.clone());
-                    carried.insert(path);
-                }
-                NodeKind::Struct | NodeKind::Function => {
-                    if let Some(loc) = &node.location {
-                        file_of.insert(fqn.clone(), rel(root, &loc.path.to_string_lossy()));
-                    }
-                }
-                _ => {}
-            }
-        }
-        for (file, sigs) in &self.signatures {
-            if targets_rel.contains(file) {
-                continue;
-            }
-            for sig in sigs {
-                file_of
-                    .entry(sig.fqn.clone())
-                    .or_insert_with(|| file.clone());
-            }
-        }
-        carried.extend(delta_signatures.keys().cloned());
-        carried.extend(delta_overloads.file_scopes.keys().cloned());
-
-        // The target files' outgoing dependencies, resolved with the augmented
-        // endpoint map above (the rest of the DepIndex rule: both endpoints known,
-        // no self-edge, the dependent is a target).
-        let mut delta_edges: BTreeSet<(String, String)> = BTreeSet::new();
-        let mut add_edge = |from: &str, to: &str| {
-            let (Some(dependent), Some(dependency)) = (file_of.get(from), file_of.get(to)) else {
-                return;
-            };
-            if dependent == dependency
-                || dependent.is_empty()
-                || dependency.is_empty()
-                || !targets_rel.contains(dependent)
-            {
-                return;
-            }
-            delta_edges.insert((dependent.clone(), dependency.clone()));
-        };
-        for (from, to) in &delta_graph.calls {
-            add_edge(from, to);
-        }
-        for (from, to) in &delta_graph.uses {
-            add_edge(from, to);
-        }
-        for (from, to, _) in &delta_graph.unresolved_calls {
-            add_edge(from, to);
-        }
-        for (from, to) in &delta_graph.unresolved_uses {
-            add_edge(from, to);
-        }
-        for (from, to) in &delta_edges {
-            carried.insert(from.clone());
-            carried.insert(to.clone());
-        }
-
-        // Dependency edges: drop each target's own entries and the entries
-        // whose dependency was deleted/renamed away, then add the delta graph's
-        // (sorted, deduped exactly like `DepIndex::edges_rel`).
-        let mut edges: BTreeSet<(String, String)> = self
-            .dep_edges_rel
-            .iter()
-            .filter(|(from, to)| {
-                !targets_rel.contains(from) && !(targets_rel.contains(to) && !carried.contains(to))
-            })
-            .cloned()
-            .collect();
-        edges.extend(delta_edges.iter().cloned());
-        self.dep_edges_rel = edges.into_iter().collect();
-
-        // The touched overload scopes and the retired target FQNs (the
-        // pre-merge declarations the delta no longer makes), read before the
-        // signature map is replaced.
-        let mut touched: BTreeSet<String> = BTreeSet::new();
-        let mut retired: BTreeSet<String> = BTreeSet::new();
-        for target in targets_rel {
-            if let Some(scopes) = self.overloads.file_scopes.get(target) {
-                touched.extend(scopes.iter().cloned());
-            }
-            if let Some(old) = self.signatures.get(target) {
-                let new = delta_signatures.get(target);
-                for sig in old {
-                    if sig.kind == "function" && new.is_none_or(|n| !n.contains(sig)) {
-                        retired.insert(sig.fqn.clone());
-                    }
-                }
-            }
-            if let Some(scopes) = delta_overloads.file_scopes.get(target) {
-                touched.extend(scopes.iter().cloned());
-            }
-        }
-
-        // Signatures: replace each target's entry. A still-existing target with
-        // no declarations contributes none, exactly like `signatures_of_graph`.
-        self.signatures
-            .retain(|path, _| !targets_rel.contains(path));
-        for (path, sigs) in &delta_signatures {
-            if targets_rel.contains(path) {
-                self.signatures.insert(path.clone(), sigs.clone());
-            }
-        }
-
-        // Overload scopes: keep every non-target member, drop the target files'
-        // retired FQNs, add the delta's — sorted, so a repeated merge is
-        // idempotent.
-        for scope in &touched {
-            let mut members: BTreeSet<String> = self
-                .overloads
-                .scopes
-                .get(scope)
-                .map(|fqns| fqns.iter().cloned().collect())
-                .unwrap_or_default();
-            members.retain(|fqn| !retired.contains(fqn));
-            if let Some(new) = delta_overloads.scopes.get(scope) {
-                members.extend(new.iter().cloned());
-            }
-            if members.is_empty() {
-                self.overloads.scopes.remove(scope);
-            } else {
-                self.overloads
-                    .scopes
-                    .insert(scope.clone(), members.into_iter().collect());
-            }
-        }
-
-        // File → scopes: replace each target's entry (again, an empty set is not
-        // a `from_graph` entry, so only a delta-carried file installs one).
-        for target in targets_rel {
-            self.overloads.file_scopes.remove(target);
-            if let Some(scopes) = delta_overloads.file_scopes.get(target) {
-                self.overloads
-                    .file_scopes
-                    .insert(target.clone(), scopes.clone());
-            }
-        }
-    }
-}
-
 /// The per-scan incremental preparation. `full_scan: Some(reason)` means the
 /// caller MUST run the full pipeline and ignore `targets`/`reuse` — the
 /// correctness fallbacks fire.
@@ -270,8 +30,9 @@ pub struct Prepared {
     pub store_root: PathBuf,
     pub cache_key: CacheKey,
     pub full_scan: Option<FullScanReason>,
-    /// The re-emission target set (checkout-relative): changed files ∪ the
-    /// reverse-dependency closure over the cached dep index ∪ overload peers.
+    /// The re-emission target set (checkout-relative): the changed files
+    /// (added, modified, removed) plus every observed file of a targeted
+    /// language.
     pub targets_rel: BTreeSet<String>,
     /// The changed files (checkout-relative).
     pub changed_rel: BTreeSet<String>,
@@ -368,11 +129,15 @@ pub struct PipelineInput {
     /// by the caller and carried here so `ingest_delta`, `finalize_delta_graph`,
     /// the universe-aware cleanup and the digest never re-open `db.lbug`.
     pub previous: Option<crate::artifacts::PreviousScan>,
-    /// The FINAL re-emission target set (checkout-relative): changed
-    /// files ∪ the signature-cascade reverse-dependency closure ∪ overload
-    /// peers. This is the splice's delete scope — it is threaded
-    /// through, never re-derived. Empty on a full-scan fallback.
+    /// The FINAL re-emission target set (checkout-relative): the changed files
+    /// plus every observed file of a targeted language. This is the splice's
+    /// delete scope — it is threaded through, never re-derived. Empty on a
+    /// full-scan fallback.
     pub targets_rel: BTreeSet<String>,
+    /// The changed/added/removed paths the delta was derived from (checkout-
+    /// relative) — the manifest-claim input of the spawn selection. Empty on a
+    /// full-scan fallback.
+    pub changed_rel: BTreeSet<String>,
     /// The code FQNs that disappeared with the delta (the subtraction half of
     /// the full-universe seam). The splice detaches them even when
     /// their file path lies outside `targets_rel`. Empty on a full-scan
@@ -393,13 +158,35 @@ fn scan_root_is_identity_base(scan_root: &Path) -> bool {
     std::fs::canonicalize(scan_root).is_ok_and(|root| root == crate::git::repo_rel(scan_root))
 }
 
+/// Every struct/function FQN the stored file unit for `rel` declares, when the
+/// recorded manifest names its OID and the store holds the unit.
+fn stored_code_fqns(
+    recorded: &Manifest,
+    probe: &FactProbe,
+    cache_key: &CacheKey,
+    rel: &str,
+) -> BTreeSet<String> {
+    let Some(oid) = recorded.oid(rel) else {
+        return BTreeSet::new();
+    };
+    let Some((frag, _)) = probe.candidate(language_of(rel), rel, oid, cache_key) else {
+        return BTreeSet::new();
+    };
+    frag.nodes
+        .into_iter()
+        .filter(|n| matches!(n.kind.as_str(), "struct" | "function"))
+        .map(|n| n.fqn)
+        .collect()
+}
+
 /// The departure set the feedback prune consumes, derived from a recorded
-/// baseline: every FQN the recorded signature map attributes to a recorded path
-/// the current manifest no longer carries, plus that path as a `File` FQN when
-/// [`scan_root_is_identity_base`].
+/// baseline: every struct/function FQN the stored file unit of a recorded path
+/// the current manifest no longer carries declares, plus that path as a `File`
+/// FQN when [`scan_root_is_identity_base`].
 fn departed_against(
     recorded: Option<&Manifest>,
-    state: &State,
+    probe: &FactProbe,
+    cache_key: &CacheKey,
     current: &Manifest,
     scan_root: &Path,
 ) -> BTreeSet<String> {
@@ -415,9 +202,7 @@ fn departed_against(
         if file_fqn {
             departed.insert(rel.clone());
         }
-        if let Some(sigs) = state.signatures.get(rel) {
-            departed.extend(sigs.iter().map(|s| s.fqn.clone()));
-        }
+        departed.extend(stored_code_fqns(recorded, probe, cache_key, rel));
     }
     departed
 }
@@ -432,12 +217,8 @@ fn departed_against(
 /// decision (the recorded scan record and the delta are not read). The store
 /// root is still resolved (the completed rebuild records a fresh baseline
 /// there) and the current manifest is still built; the recorded manifest and
-/// signature map are read only to populate [`Prepared::departed_fqns`], the
-/// feedback prune's departure set — never a reuse decision.
-///
-/// The signature early cutoff uses the persisted signature map: a changed file
-/// whose byte edit did not alter its exported signature does **not** pull its
-/// reverse dependencies; its own facts are still re-emitted.
+/// the stored file units are read only to populate [`Prepared::departed_fqns`],
+/// the feedback prune's departure set — never a reuse decision.
 ///
 /// This is the standalone reference: it captures its own [`StatusCollection`]
 /// through the scan's one status walk, then delegates to
@@ -520,11 +301,13 @@ fn prepare_impl(
             };
         }
     };
+    let store = FactStore::at(store_root.clone()).load();
     if force {
         let manifest = manifest_of(scan_root);
         let recorded = Manifest::load(&store_root, scan_root);
-        let state = State::load(&store_root, scan_root);
-        let departed_fqns = departed_against(recorded.as_ref(), &state, &manifest, scan_root);
+        let probe = store.probe_batch();
+        let departed_fqns =
+            departed_against(recorded.as_ref(), &probe, &cache_key, &manifest, scan_root);
         return Prepared {
             store_root,
             cache_key,
@@ -556,11 +339,12 @@ fn prepare_impl(
     if let Some(reason) = plan.full_scan {
         // A full scan still records its manifest/facts on completion (the cold
         // baseline the next scan diffs against); only reuse is disabled. The
-        // recorded manifest/signature map are read only for the prune's
+        // recorded manifest and stored file units are read only for the prune's
         // departure set.
         let recorded = Manifest::load(&store_root, scan_root);
-        let state = State::load(&store_root, scan_root);
-        let departed_fqns = departed_against(recorded.as_ref(), &state, &manifest, scan_root);
+        let probe = store.probe_batch();
+        let departed_fqns =
+            departed_against(recorded.as_ref(), &probe, &cache_key, &manifest, scan_root);
         return Prepared {
             store_root,
             cache_key,
@@ -601,23 +385,19 @@ fn prepare_impl(
         .cloned()
         .collect();
 
-    let state = State::load(&store_root, scan_root);
-
-    // Stage-1 target set: the changed files ∪ their overload peers. The
-    // reverse-dependency closure is computed AFTER phase 1 by
-    // [`extra_cascade_targets`], driven by the phase-1 stream's exported
-    // signature delta — the signature early cutoff. This
-    // function does NOT cascade on bytes alone.
+    // The re-emission target set starts as the changed files (adds, modifies
+    // and removes). A targeted language's observed files are promoted into it
+    // below; there is no reverse-dependency cascade.
     let mut targets_rel = changed_rel.clone();
-    for f in &changed_rel {
-        targets_rel.extend(state.overloads.peer_files(f));
-    }
 
-    // The per-language fact-set view: each language's observed files (the
-    // current manifest entries, repo-relative path -> blob OID, outside the
-    // tool-owned layout and `.terraform` trees) beside its whole stored fact
-    // set read under one probe snapshot (absent when the store holds none).
+    // The per-language fact-set view over every language in play: each
+    // language's observed files (the current manifest entries, repo-relative
+    // path -> blob OID, outside the tool-owned layout and `.terraform` trees),
+    // plus an empty observed map for a manifest-claimed language owning none
+    // (`manifest_language`), beside its whole stored fact set read under one
+    // probe snapshot (absent when the store holds none).
     let mut observed_files: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut languages_in_play: BTreeSet<String> = BTreeSet::new();
     for (rel, oid) in &manifest.entries {
         // The tool-owned top-level `apg/` layout mirrors
         // `warm::tool_owned_layout` (private): the structural scanner prunes
@@ -626,16 +406,23 @@ fn prepare_impl(
         if pruned_path(rel) {
             continue;
         }
+        let lang = language_of(rel);
         observed_files
-            .entry(language_of(rel).to_string())
+            .entry(lang.to_string())
             .or_default()
             .insert(rel.clone(), oid.clone());
+        languages_in_play.insert(lang.to_string());
+        if let Some(manifest) = crate::incremental::manifest_language(rel) {
+            languages_in_play.insert(manifest.to_string());
+        }
     }
-    let store = FactStore::at(store_root.clone()).load();
+    for lang in &languages_in_play {
+        observed_files.entry(lang.clone()).or_default();
+    }
     let fact_sets: BTreeMap<String, LanguageFactSet> = {
         let probe = store.probe_batch();
-        observed_files
-            .keys()
+        languages_in_play
+            .iter()
             .filter_map(|lang| {
                 probe
                     .language_fact_set(lang, &cache_key)
@@ -656,8 +443,8 @@ fn prepare_impl(
     // re-emits it — the whole-language completeness `warm::warm_prepared`
     // enforces. A language with no running frontend (`config.languages`) is a
     // permanent phantom target exactly like the tool-owned layout, so its files
-    // enter neither set. The promotion lands BEFORE the whole-language sql
-    // target extension and the full-scan decision so both see it.
+    // enter neither set. The promotion lands BEFORE the full-scan decision so
+    // it sees it.
     let mut reuse_candidates = Vec::new();
     if let Some(recorded) = &recorded {
         for (rel, oid) in &manifest.entries {
@@ -691,12 +478,6 @@ fn prepare_impl(
         }
     }
 
-    // The sql stream is whole-project: any .sql/.sqlproj change re-targets
-    // every tracked .sql file (a removed one stays here as delete scope).
-    let sql_targets =
-        crate::frontends::whole_language_targets(&targets_rel, manifest.entries.keys());
-    targets_rel.extend(sql_targets);
-
     // A language whose scaffolding record cannot reconstruct exactly its
     // observed input set cannot be replayed when its frontend is skipped: a
     // missing record leaves pass 2b inserting a `Language` root and modules
@@ -711,9 +492,11 @@ fn prepare_impl(
     // re-records) that language — the prepare-side analog of
     // `warm::warm_prepared`'s record fallback. Only a language the per-language
     // spawn verdict (`should_spawn_language`) skips is checked/replayed; the
-    // target and observed language sets map through `language_of` plus
-    // `manifest_language`, bucketed, exactly like the verdict, so the replay and
-    // the spawn skip never disagree. The `inputs_digest` file-set spelling
+    // target-language set is the changed/removed paths' `changed_languages`
+    // (with their manifest claims) plus each target file's own `language_of`
+    // bucket, and the observed set maps through `language_of` plus
+    // `manifest_language`, bucketed, so the replay and the spawn skip never
+    // disagree. The `inputs_digest` file-set spelling
     // (language bucket, tool-owned layout pruned) matches pass 2b's read. A
     // record attesting no root (a legacy row) keeps the existing contract.
     {
@@ -722,7 +505,18 @@ fn prepare_impl(
             .iter()
             .map(|l| crate::frontends::language_bucket(l))
             .collect();
-        let target_languages = crate::frontends::changed_languages(&targets_rel);
+        // The spawn rule: the changed/removed languages' manifest claims plus
+        // each target file's own `language_of` bucket — a promoted target file
+        // never contributes a manifest claim.
+        let target_languages = {
+            let mut languages = crate::frontends::changed_languages(&changed_rel);
+            languages.extend(
+                targets_rel
+                    .iter()
+                    .map(|rel| crate::frontends::language_bucket(language_of(rel)).to_string()),
+            );
+            languages
+        };
         let observed = crate::frontends::present_languages(
             manifest.entries.keys().filter(|rel| !pruned_path(rel)),
         );
@@ -823,6 +617,9 @@ fn prepare_impl(
     if !targets_rel.is_empty()
         && (!previous_db.exists() || crate::artifacts::db::db_has_pending_state(apg_root))
     {
+        let probe = store.probe_batch();
+        let departed_fqns =
+            departed_against(recorded.as_ref(), &probe, &cache_key, &manifest, scan_root);
         return Prepared {
             store_root,
             cache_key,
@@ -830,7 +627,7 @@ fn prepare_impl(
             targets_rel: BTreeSet::new(),
             changed_rel: BTreeSet::new(),
             removed_fqns: BTreeSet::new(),
-            departed_fqns: departed_against(recorded.as_ref(), &state, &manifest, scan_root),
+            departed_fqns,
             reuse_candidates: Vec::new(),
             manifest,
             recorded_content_key: None,
@@ -838,27 +635,23 @@ fn prepare_impl(
         };
     }
 
-    // The whole-language sql target extension above only EXTENDS `targets_rel`,
-    // so a sql file that the store reports complete would stay a reuse candidate
-    // as well as a target. Restore the invariant the driver relies on: a target
-    // is re-emitted, never spliced.
+    // A language whose scaffolding record could not reconstruct was promoted
+    // into `targets_rel` above after the reuse candidates were collected.
+    // Restore the invariant the driver relies on: a target is re-emitted, never
+    // spliced.
     reuse_candidates.retain(|f| !targets_rel.contains(&f.rel));
 
-    // Removed FQNs: every FQN the recorded signature map attributes to a
-    // removed/renamed-away file (the full-universe subtraction half).
+    // Removed FQNs: every struct/function FQN the stored unit of a
+    // removed/renamed-away file declares (the full-universe subtraction half),
+    // derived from the recorded manifest's OID and the stored file units.
     let mut removed_fqns: BTreeSet<String> = BTreeSet::new();
-    for rel in &deleted {
-        if let Some(sigs) = state.signatures.get(rel) {
-            for s in sigs {
-                removed_fqns.insert(s.fqn.clone());
-            }
-        }
-    }
-    for (old, _new) in &git_delta.renamed {
-        if let Some(sigs) = state.signatures.get(old) {
-            for s in sigs {
-                removed_fqns.insert(s.fqn.clone());
-            }
+    if let Some(recorded) = &recorded {
+        let probe = store.probe_batch();
+        for rel in deleted
+            .iter()
+            .chain(git_delta.renamed.iter().map(|(old, _)| old))
+        {
+            removed_fqns.extend(stored_code_fqns(recorded, &probe, &cache_key, rel));
         }
     }
 
@@ -885,53 +678,6 @@ fn prepare_impl(
         recorded_content_key,
         previous: None,
     }
-}
-
-/// The signature early cutoff, applied after the phase-1
-/// re-emission: given the phase-1 assembled graph and the stage-1 target set,
-/// return the **additional** files the reverse-dependency closure must pull in.
-///
-/// A stage-1 file whose exported signature changed (compared to the stored
-/// signature map) seeds the cascade; a body-only change does not. Returns
-/// checkout-relative paths outside `stage1` that depend (transitively) on a
-/// signature-changed file.
-pub fn extra_cascade_targets(
-    store_root: &Path,
-    scan_root: &Path,
-    phase1_graph: &Graph,
-    stage1: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let state = State::load(store_root, scan_root);
-    // The phase-1 graph's signatures, keyed checkout-relative.
-    let new_sigs = signatures_of_graph(phase1_graph, scan_root);
-    // Signature-changed stage-1 files: compare only the stage-1 entries (files
-    // outside the stage-1 set were not re-emitted, so their signatures are
-    // unchanged by definition).
-    let mut changed: BTreeSet<String> = BTreeSet::new();
-    for rel in stage1 {
-        match (state.signatures.get(rel), new_sigs.get(rel)) {
-            (None, Some(_)) => {
-                changed.insert(rel.clone());
-            }
-            (Some(old), Some(new)) if old != new => {
-                changed.insert(rel.clone());
-            }
-            (Some(_), None) => {
-                // The file's units vanished (removed/renamed away).
-                changed.insert(rel.clone());
-            }
-            _ => {}
-        }
-    }
-    if changed.is_empty() {
-        return BTreeSet::new();
-    }
-    let index = crate::impact::dep_index_rel(&state.dep_edges_rel);
-    let closure = index.reverse_closure(&changed);
-    closure
-        .into_iter()
-        .filter(|f| !stage1.contains(f))
-        .collect()
 }
 
 /// The full-universe seam: the complete code-FQN universe

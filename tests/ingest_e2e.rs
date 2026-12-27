@@ -4320,17 +4320,20 @@ mod e2e {
         );
     }
 
-    /// The shared fact store holds every worktree's scaffolding records side by
-    /// side, addressed only by the digest of the file set each writer observed.
-    /// An incremental scan of one tree must therefore assemble exactly the
-    /// nodes and containment a FORCED full scan of that same tree assembles —
-    /// even when another worktree's record for a different observed file set is
-    /// the most recently written one. Under the per-language spawn rule the
-    /// md-only edit spawns only the md frontend (sh, yaml and misc are skipped,
-    /// their facts and scaffolding reused) and splices on the small base instead
-    /// of taking the whole-base full-load fallback; the forced rebuild spawns the
-    /// present-file languages and full-loads, and the other worktree's yaml
-    /// record is never replayed.
+    /// The shared fact store holds one current fact set per language (its file
+    /// units, refs and module scaffolding), replaced wholesale by the scanner
+    /// run that last emitted that language. An incremental scan of one tree must
+    /// therefore assemble exactly the nodes and containment a FORCED full scan
+    /// of that same tree assembles — even when another worktree's cold scan has
+    /// replaced a shared language's fact set with its own observed files. After
+    /// the other worktree's yaml replacement, main's yaml fact set is incomplete
+    /// for main, so the md-only edit targets md (changed) plus yaml (incomplete
+    /// for main), spawns both the md and yaml frontends, re-emits md+yaml
+    /// replacing the yaml fact set back with main's, and splices on the small
+    /// base instead of taking the whole-base full-load fallback; the other
+    /// worktree's yaml record is never replayed. Once main's yaml fact set is
+    /// restored, the later committed md-only edit spawns only md; the forced
+    /// rebuild spawns the present-file languages and full-loads.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/two worktrees/spawned apg/db.lbug); run via cargo test-e2e"]
     fn incremental_scan_equals_a_forced_full_scan_across_a_shared_store() {
@@ -4391,7 +4394,8 @@ mod e2e {
         };
 
         // (1) The main checkout's cold scan spawns the present-file languages
-        // and records every stream's scaffolding under the file set it observed.
+        // and records one current fact set per language (file units, refs and
+        // module scaffolding) in the shared store.
         let cold = scan(&repo.root, &["scan", "."]);
         assert!(
             cold.contains("[load] writing parquet load files"),
@@ -4399,10 +4403,11 @@ mod e2e {
         );
 
         // (2) A second worktree of the SAME checkout observes a DIFFERENT yaml
-        // file set, so its cold scan (present-file languages only) writes a
-        // second yaml record — the most recent write — into the one shared store
-        // (`<git-common-dir>/apg`). Main is registered and live, so the collector
-        // keeps both records.
+        // file set, so its cold scan (present-file languages only) replaces the
+        // shared yaml fact set with its own observed files in the one shared
+        // store (`<git-common-dir>/apg`) — the store holds one current fact set
+        // per language — leaving main's yaml fact set incomplete for main's
+        // observed files.
         let wt = repo.start_project("other");
         std::fs::create_dir_all(wt.join("other")).unwrap();
         std::fs::write(wt.join("other/extra.yaml"), "app: two\n").unwrap();
@@ -4423,18 +4428,27 @@ mod e2e {
             );
         }
 
-        // (3) A localized md body edit in main: the changed-tree scan spawns
-        // ONLY the md frontend (sh, yaml and misc are skipped and their facts
-        // and scaffolding reused), so the re-emitted scope is the md stream
-        // alone — not the whole base — and the scan takes the splice path,
-        // never the whole-base full-load fallback.
+        // (3) A localized md body edit in main: the other worktree's cold scan
+        // replaced the shared yaml fact set with its own observed files, so
+        // main's yaml fact set is incomplete for main's observed files. The
+        // changed-tree scan therefore targets md (changed) plus yaml
+        // (incomplete for main) and spawns both the md and yaml frontends,
+        // re-emitting md+yaml — replacing the yaml fact set back with main's —
+        // while sh and misc stay skipped with their facts and scaffolding
+        // reused. The re-emitted scope is a small part of the base, so the scan
+        // takes the splice path, never the whole-base full-load fallback, and
+        // replays nothing from the other worktree's yaml set.
         repo.write("docs/a.md", "# A\n\nsecond\n");
         let incremental = scan(&repo.root, &["scan", "."]);
+        assert!(
+            incremental.contains("[scan] incremental: 2 target file(s), 2 reusable file(s)"),
+            "the md edit must target md plus the incomplete yaml fact set: {incremental}"
+        );
         let incremental_spawns = spawns_of(&incremental);
         assert_eq!(
             incremental_spawns,
-            vec!["md"],
-            "an md-only edit must spawn only the md frontend: {incremental}"
+            vec!["md", "yaml"],
+            "an md-only edit must spawn md plus the incomplete yaml fact set: {incremental}"
         );
         assert!(
             incremental.contains("[load] splice:") && incremental.contains("full load skipped"),
@@ -4451,8 +4465,8 @@ mod e2e {
         std::fs::copy(db_of(&repo.root), &incremental_db).unwrap();
 
         // (4) FORCE a full rebuild of the SAME tree without clearing the store,
-        // so the other worktree's records are still beside main's. The forced
-        // rebuild spawns the present-file languages and full-loads (no splice).
+        // so the shared per-language fact sets stay in place. The forced rebuild
+        // spawns the present-file languages and full-loads (no splice).
         let forced = scan(&repo.root, &["scan", ".", "--force"]);
         assert!(
             forced.contains("[load] writing parquet load files"),
@@ -4464,9 +4478,10 @@ mod e2e {
         );
 
         // (5) The oracle: identical code-node rows (identity, location,
-        // code_type, status), identical Language roots and identical
-        // containment — with nothing leaked from the other worktree's yaml
-        // record.
+        // code_type, status), identical table counts and unresolved rows,
+        // identical Language roots and identical containment — with the yaml
+        // fact set replaced back with main's and nothing leaked from the other
+        // worktree's yaml set.
         let code = db_code_rows(&incremental_db);
         for label in ["Module", "File", "Struct"] {
             assert!(
@@ -4478,6 +4493,16 @@ mod e2e {
             code,
             db_code_rows(&db_of(&repo.root)),
             "every Module/File/Struct/Function row must equal the forced full rebuild's"
+        );
+        assert_eq!(
+            db_table_counts(&incremental_db),
+            db_table_counts(&db_of(&repo.root)),
+            "every table's row count must equal the forced full rebuild's"
+        );
+        assert_eq!(
+            db_unresolved_rows(&incremental_db),
+            db_unresolved_rows(&db_of(&repo.root)),
+            "every UnresolvedTarget row must equal the forced full rebuild's"
         );
         let languages = db_language_rows(&incremental_db);
         assert_eq!(
@@ -4502,6 +4527,11 @@ mod e2e {
             "every containment edge must equal the forced full rebuild's"
         );
         assert!(
+            code["File"].iter().any(|r| r[0] == "conf/app.yaml"),
+            "the re-emitted yaml stream must restore main's own yaml file: {:?}",
+            code["File"]
+        );
+        assert!(
             !code["Module"].iter().any(|r| r[0] == "yaml.other"),
             "the other worktree's yaml scaffolding must not be replayed: {:?}",
             code["Module"]
@@ -4515,11 +4545,11 @@ mod e2e {
         // (6) POST-COMMIT DELTA ARM: commit a second localized md edit so the
         // tree is CLEAN at a new committed HEAD — a committed change (not the
         // dirty working-tree edit above), so the incremental scan derives its
-        // delta from the recorded commit, spawns only the md frontend and takes
-        // the splice path rather than the unchanged-tree fast path, a
-        // from-scratch load or the whole-base full-load fallback. The other
-        // worktree's record is still the most recently written one in the
-        // shared store at this point.
+        // delta from the recorded commit and spawns only the md frontend: arm
+        // (3) replaced the shared yaml fact set back with main's, so yaml is now
+        // complete for main and no longer targeted. The scan takes the splice
+        // path rather than the unchanged-tree fast path, a from-scratch load or
+        // the whole-base full-load fallback.
         repo.write("docs/a.md", "# A\n\nthird\n");
         repo.commit_all("third");
         assert!(
@@ -4549,8 +4579,7 @@ mod e2e {
         std::fs::copy(db_of(&repo.root), &committed_db).unwrap();
 
         // The correctness reference: a --force full rebuild of the SAME
-        // committed tree, with the sibling worktree's records still beside
-        // main's in the shared store.
+        // committed tree, with the shared per-language fact sets in place.
         let committed_forced = scan(&repo.root, &["scan", ".", "--force"]);
         assert!(
             committed_forced.contains("[load] writing parquet load files"),
@@ -4562,9 +4591,9 @@ mod e2e {
         );
 
         // The post-commit oracle: identical code-node rows (identity, location,
-        // code_type, status), identical Language roots and identical
-        // containment — with nothing replayed from the other worktree's yaml
-        // record.
+        // code_type, status), identical table counts and unresolved rows,
+        // identical Language roots and identical containment — with nothing
+        // replayed from the other worktree's yaml set.
         let committed_code = db_code_rows(&committed_db);
         for label in ["Module", "File", "Struct"] {
             assert!(
@@ -4576,6 +4605,16 @@ mod e2e {
             committed_code,
             db_code_rows(&db_of(&repo.root)),
             "the committed delta's every Module/File/Struct/Function row must equal the forced full rebuild's"
+        );
+        assert_eq!(
+            db_table_counts(&committed_db),
+            db_table_counts(&db_of(&repo.root)),
+            "the committed delta's every table row count must equal the forced full rebuild's"
+        );
+        assert_eq!(
+            db_unresolved_rows(&committed_db),
+            db_unresolved_rows(&db_of(&repo.root)),
+            "the committed delta's every UnresolvedTarget row must equal the forced full rebuild's"
         );
         let committed_languages = db_language_rows(&committed_db);
         assert_eq!(

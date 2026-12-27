@@ -9566,11 +9566,11 @@ mod e2e {
     /// A non-warm full scan REPLACES a present-but-poisoned module
     /// scaffolding record instead of keeping it.
     ///
-    /// The store's full-scan `record` guard (`is_none()`) exists to protect a
-    /// warm replay, not a present record from a genuine full rebuild; the
-    /// non-warm full-scan gate (`warm == false`, empty target set) therefore
-    /// calls `replace_scaffolding` immediately before `record`, whose guard then
-    /// keeps the fresh row. This test seeds a deliberately poisoned record under
+    /// The store's full-scan fact-set replacement in `record` skips a language
+    /// only when its stored fact set already equals the emitted extraction, so a
+    /// warm replay persists nothing while the non-warm full scan replaces a
+    /// present record even when it is structurally complete but poisoned. This
+    /// test seeds a deliberately poisoned record under
     /// exactly the digest the scan will compute, runs the candidate binary's real
     /// `apg scan . --force`, and asserts the record now holds the complete
     /// module set again — then replays it through the warm/reuse assembly.
@@ -10185,8 +10185,9 @@ mod e2e {
     /// The cold scan fixes the store's recorded content key; the synthetic seed
     /// then replaces the local `db.lbug` (same key, no `File` row and no
     /// Function/Struct row for the FQNs the delta will declare). The CLI delta
-    /// re-emits only the new `decl/targets.go`, whose scope covers the whole
-    /// base (0 `File` rows), so the scan takes the full-load fallback instead of
+    /// promotes every observed go file (`a/a.go` + the new `decl/targets.go`)
+    /// into the target set, whose scope covers the whole base (0 `File` rows),
+    /// so the scan takes the full-load fallback instead of
     /// the splice (`pipeline::whole_base_scope_takes_full_load`): asserted on
     /// the CLI scan's log and on the published DB (the synthetic seed rows are
     /// gone, the delta's declarations are real).
@@ -10372,8 +10373,9 @@ mod e2e {
         let inc_err = String::from_utf8_lossy(&apg_ok(&repo.root, home_s, &["scan", "."]).stderr)
             .into_owned();
         assert!(
-            inc_err.contains("[scan] incremental: 1 target file(s),"),
-            "the committed new file must take the delta path with one target: {inc_err}"
+            inc_err.contains("[scan] incremental: 2 target file(s),"),
+            "the committed new file must take the delta path with the whole go target set \
+             (a/a.go + decl/targets.go): {inc_err}"
         );
         assert!(
             !inc_err.contains("unresolved re-resolution failed")
@@ -10889,13 +10891,13 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A one-file committed incremental scan of a markdown edit spawns only the
-    /// `md` stream frontend (the misc `.gitignore` stream is skipped and its
-    /// facts reused). The structural `md` stream self-walks and re-emits the
-    /// whole Markdown set, but its two files no longer cover the whole base
-    /// count (the base also holds the misc `.gitignore`), so the scan takes the
-    /// splice path (`[load] splice:` / `full load skipped`) — never the
-    /// whole-base full-load fallback — and publishes a database equal to a
+    /// A committed incremental scan of a markdown edit promotes both observed
+    /// `md` files (`README.md` + `docs/guide.md`) into the target set and spawns
+    /// only the `md` stream frontend (the misc `.gitignore` stream is skipped
+    /// and its facts reused). The re-emitted Markdown set no longer covers the
+    /// whole base count (the base also holds the misc `.gitignore`), so the scan
+    /// takes the splice path (`[load] splice:` / `full load skipped`) — never
+    /// the whole-base full-load fallback — and publishes a database equal to a
     /// `--force` full rebuild of the same tree on every table, completing no
     /// slower than that rebuild. A previous database whose `File` rows outnumber
     /// the re-emitted scope keeps the small-scope decision and still splices.
@@ -10995,14 +10997,14 @@ mod e2e {
         repo.commit_all("whole-base delta: edit one markdown file");
         let (committed_wall, committed_log) = scan(&[]);
         assert!(
-            committed_log.contains("[scan] incremental: 1 target file(s),"),
-            "the committed one-file edit must take the delta path with exactly one target: \
-             {committed_log}"
+            committed_log.contains("[scan] incremental: 2 target file(s),"),
+            "the committed markdown edit must take the delta path with the whole md target set \
+             (README.md + docs/guide.md): {committed_log}"
         );
         assert!(
             committed_log.contains("[scan] running md frontend")
                 && !committed_log.contains("[scan] running misc frontend"),
-            "the one-file markdown edit must spawn only the md frontend; the misc stream is \
+            "the markdown edit must spawn only the md frontend; the misc stream is \
              skipped and reused: {committed_log}"
         );
         assert!(
@@ -11111,8 +11113,9 @@ mod e2e {
         let inc = apg_ok(&small.root, small_home_s, &["scan", "."]);
         let inc_log = String::from_utf8_lossy(&inc.stderr);
         assert!(
-            inc_log.contains("[scan] incremental: 1 target file(s),"),
-            "the committed one-file edit must take the delta path: {inc_log}"
+            inc_log.contains("[scan] incremental: 2 target file(s),"),
+            "the committed markdown edit must take the delta path with the whole md target \
+             set: {inc_log}"
         );
         assert!(
             inc_log.contains("[load] splice:") && inc_log.contains("full load skipped"),

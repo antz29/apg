@@ -568,8 +568,8 @@ pub fn frontend_batches(languages: &[String], bound: usize) -> Vec<Vec<String>> 
 /// materialisation ([`OrderedSpools::streams`]) yields at most one stream per
 /// language **in `languages` order** regardless of the order the pooled batch
 /// workers completed in. [`OrderedSpools::set`] writes a language's slot **in
-/// place**: a stage-2 re-spawn replaces the language's stage-1 slot rather than
-/// appending a second copy, so a language can never contribute two streams.
+/// place**: a re-set replaces the language's slot rather than appending a
+/// second copy, so a language can never contribute two streams.
 #[derive(Debug)]
 pub struct OrderedSpools {
     slots: Vec<(String, Option<PathBuf>)>,
@@ -632,28 +632,6 @@ impl FrontendHandoff {
             child.arg("--cache-dir").arg(dir);
         }
     }
-}
-
-/// The whole-stream sql widening: every tracked path whose `language_of` is
-/// `"sql"` when any changed path's extension is `sql` or `sqlproj` (any letter
-/// case), else empty. Pure — no I/O; relative paths in, relative paths out.
-pub fn whole_language_targets<'a>(
-    changed_rel: &std::collections::BTreeSet<String>,
-    tracked_rel: impl IntoIterator<Item = &'a String>,
-) -> std::collections::BTreeSet<String> {
-    let touches_sql = changed_rel.iter().any(|rel| {
-        Path::new(rel)
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("sql") || e.eq_ignore_ascii_case("sqlproj"))
-    });
-    if !touches_sql {
-        return std::collections::BTreeSet::new();
-    }
-    tracked_rel
-        .into_iter()
-        .filter(|rel| incremental::language_of(rel) == "sql")
-        .cloned()
-        .collect()
 }
 
 /// The scan-time tools a selected language's frontend requires on `PATH` when

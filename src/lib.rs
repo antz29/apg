@@ -18,7 +18,6 @@ pub mod delta;
 pub mod frontends;
 pub mod git;
 pub mod graph;
-pub mod impact;
 pub mod incremental;
 pub mod ingest;
 pub mod install;
@@ -279,9 +278,10 @@ USAGE:
 
 SCAN OPTIONS:
   Each scan spawns per language: a changed-tree scan spawns only the installed
-  frontends whose language owns a changed, added or removed file (plus the
-  stage-2 cascade and whole-language targets); a first or forced scan spawns
-  the present-file languages; a warm-complete hit spawns none.
+  frontends whose language owns a changed, added or removed file — the
+  changed-language target set plus removed files, in one spawn round;
+  a first or forced scan spawns the present-file languages;
+  a warm-complete hit spawns none.
   Every installed frontend, once spawned, scans the whole base tree its
   declared globs claim; the only exclusions are the built-in prunes (.git,
   target, node_modules, .worktrees) and the apg/config.json `ignore` list.

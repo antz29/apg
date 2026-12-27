@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cache::{CacheKey, FileFragment, FragEdge, FragNode, Manifest, ModuleScaffolding};
 use crate::delta::ScanRecord;
-use crate::impact::{OverloadIndex, Signature};
 
 use super::*;
 
@@ -87,43 +86,6 @@ fn sample_scan_record() -> ScanRecord {
     }
 }
 
-fn sample_signature_map() -> BTreeMap<String, Vec<Signature>> {
-    BTreeMap::from([(
-        "src/lib.rs".to_string(),
-        vec![
-            Signature {
-                kind: "function".into(),
-                fqn: "rust.apg.f".into(),
-                params: vec!["u32".into()],
-                parent: "rust.apg".into(),
-            },
-            Signature {
-                kind: "struct".into(),
-                fqn: "rust.apg.S".into(),
-                params: Vec::new(),
-                parent: "rust.apg.S".into(),
-            },
-        ],
-    )])
-}
-
-fn sample_overload_index() -> OverloadIndex {
-    OverloadIndex {
-        scopes: BTreeMap::from([("rust.apg".to_string(), vec!["rust.apg.f".to_string()])]),
-        file_scopes: BTreeMap::from([(
-            "src/lib.rs".to_string(),
-            BTreeSet::from(["rust.apg".to_string()]),
-        )]),
-    }
-}
-
-fn sample_dep_edges() -> Vec<(String, String)> {
-    vec![
-        ("src/a.rs".to_string(), "src/b.rs".to_string()),
-        ("src/b.rs".to_string(), "src/c.rs".to_string()),
-    ]
-}
-
 /// Encodes, decodes and re-encodes `value`, requiring a byte-identical
 /// round-trip and agreeing ids. Comparing the re-encoded bytes proves the
 /// decode is the inverse of the canonical encoding even where a type has no
@@ -161,9 +123,6 @@ mod unit {
         assert_roundtrips(&sample_scan_record());
         assert_roundtrips(&sample_manifest());
         assert_roundtrips(&sample_cache_key());
-        assert_roundtrips(&sample_signature_map());
-        assert_roundtrips(&sample_overload_index());
-        assert_roundtrips(&sample_dep_edges());
     }
 
     #[test]

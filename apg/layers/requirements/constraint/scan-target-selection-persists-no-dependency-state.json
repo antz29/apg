@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "scan-target-selection-persists-no-dependency-state",
+  "body": "The scan's target selection persists no dependency, signature or overload state and runs no signature-cascade phase-2 round: the changed-language set plus the removed files is the target set.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

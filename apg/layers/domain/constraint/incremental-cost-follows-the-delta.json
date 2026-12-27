@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "constraint",
   "name": "incremental-cost-follows-the-delta",
-  "body": "A changed-tree scan spawns only the frontends of languages with a changed, added or removed file and those owning a phase's targets, while a first or forced scan spawns present-file languages.",
+  "body": "A changed-tree scan spawns the frontends whose language owns a changed, added or removed path, and a first or forced scan spawns present-file languages; no dependency, signature or overload state persists and no signature-cascade round runs.",
   "properties": {},
   "out": [],
   "in": []

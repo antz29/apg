@@ -189,38 +189,6 @@ mod unit {
         assert!(scan_time_tools("ps").is_empty());
     }
 
-    /// Any `.sql`/`.sqlproj` change (any case) widens to every tracked `.sql`
-    /// path; a non-sql change widens to nothing.
-    #[test]
-    fn sql_whole_language_widening_covers_the_whole_stream() {
-        use std::collections::BTreeSet;
-        let set =
-            |paths: &[&str]| -> BTreeSet<String> { paths.iter().map(|p| p.to_string()).collect() };
-        let tracked = set(&[
-            "Db/Tables/A.sql",
-            "Db/Views/B.SQL",
-            "scripts/c.Sql",
-            "Db/Db.sqlproj",
-            "main.go",
-            "App/App.cs",
-            "pom.xml",
-        ]);
-        let all_sql = set(&["Db/Tables/A.sql", "Db/Views/B.SQL", "scripts/c.Sql"]);
-        for changed in [
-            set(&["Db/Views/B.SQL"]),
-            set(&["Db/Db.sqlproj"]),
-            set(&["Other/Other.SQLPROJ"]),
-        ] {
-            assert_eq!(
-                whole_language_targets(&changed, &tracked),
-                all_sql,
-                "{changed:?}"
-            );
-        }
-        let non_sql = set(&["main.go", "App/App.cs", "pom.xml"]);
-        assert!(whole_language_targets(&non_sql, &tracked).is_empty());
-    }
-
     /// The agent frontend is self-contained
     /// (it reads `.opencode/agents/` itself), so its scan-time preflight set is
     /// empty through the explicit tool-less `agent` arm beside the structural
@@ -626,7 +594,7 @@ mod unit {
         );
     }
 
-    /// A stage-2 re-set of one language replaces that slot in place: the yield
+    /// A re-set of one language replaces that slot in place: the yield
     /// still holds exactly one entry for it, carrying the newer spool, with the
     /// count and the other languages unchanged — never an appended second copy.
     #[test]

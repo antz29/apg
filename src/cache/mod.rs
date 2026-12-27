@@ -19,7 +19,7 @@
 //!    alone. A unit is keyed by the [`UnitKey`] — `(facts format, JSONL schema,
 //!    projection, config digest, language, repo-relative path, blob OID)` — with its resolution
 //!    `inputs` recorded as a diagnostic column, never as part of the reuse
-//!    predicate. The refs, scans and delta rows are per-worktree: every such
+//!    predicate. The refs, scans and intents rows are per-worktree: every such
 //!    row is scoped by the reading worktree's [`WorktreeId`], so a fresh
 //!    worktree of the same repository reads the shared content units and
 //!    re-bases them onto its own absolute root. Opening the store takes the
@@ -36,9 +36,9 @@
 //!    every worktree keeps its own.
 //!
 //! Every fact a scan records lives in the redb tables alone: the content bodies
-//! and units, the module scaffolding, and the per-worktree `refs`, `scans`,
-//! `deps`, `signatures` and `overloads` rows, beside the `worktrees` registry and
-//! the `meta` format row. There are no `manifest.json`, `scan.json` or
+//! and units, the module scaffolding and language refs, and the per-worktree
+//! `refs`, `scans` and `intents` rows, beside the `worktrees` registry and the
+//! `meta` format row. There are no `manifest.json`, `scan.json` or
 //! `index/*.json` files beside `facts.db` — the store carries everything.
 //!
 //! A scan only ever writes; the store's one deleting pass is [`gc`]. It runs in

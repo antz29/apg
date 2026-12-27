@@ -9,7 +9,6 @@ use crate::delta::ScanRecord;
 use crate::graph::Graph;
 
 use super::language::language_of;
-use super::prepare::State;
 
 /// Records the just-completed scan into the shared store: replaces each
 /// emitted language's fact set wholesale (file units, module scaffolding and
@@ -21,9 +20,7 @@ use super::prepare::State;
 /// re-derived. `delta` is the explicit delta-mode discriminator, chosen
 /// independently of `targets_rel.is_empty()`: on the delta path each emitted
 /// language's stored fact set is replaced wholesale from the target-only graph
-/// while a skipped language's stored set is left untouched, and the stored
-/// state is merged — with an empty target set the merge is a no-op that keeps
-/// the stored `deps`/`signatures`/`overloads` untouched; on a full scan each
+/// while a skipped language's stored set is left untouched; on a full scan each
 /// emitted language's fact set is replaced wholesale from the complete graph.
 /// A path the assembled graph does not carry is skipped — a stale unit would be
 /// a correctness bug, not a saving.
@@ -49,14 +46,6 @@ pub fn record(
     let writer_root = scan_root.to_string_lossy().into_owned();
     let mut store = FactStore::at(store_root.to_path_buf()).load();
     let id = manifest.worktree_id();
-    // The delta path merges the target-only graph into the stored baseline
-    // state, so read that baseline BEFORE the first write holds the store gate:
-    // a second store open would contend on `facts.lock`.
-    let mut delta_state = if delta {
-        Some(State::load(store_root, scan_root))
-    } else {
-        None
-    };
     // The delta path writes only the changed refs rows, so it diffs against the
     // stored refs — read here too, before the first write holds the gate.
     let stored_refs = if delta {
@@ -113,24 +102,8 @@ pub fn record(
     };
     store.put_scan(id, &postcard::to_allocvec(&record)?)?;
 
-    // The portable delta state. On the delta path the graph carries only the
-    // target files' re-emitted facts, so the persisted state is merged with the
-    // delta instead of re-derived from it — an unchanged file's entries
-    // survive. A full scan (or the full-load fallback's re-assembled graph)
-    // derives the whole state from the graph.
-    let state = if full_scan {
-        State::from_graph(graph, scan_root)
-    } else {
-        let mut state = delta_state.take().unwrap_or_default();
-        state.merge_delta(graph, scan_root, targets_rel);
-        state
-    };
-    store.put_deps(id, &postcard::to_allocvec(&state.dep_edges_rel)?)?;
-    store.put_signatures(id, &postcard::to_allocvec(&state.signatures)?)?;
-    store.put_overloads(id, &postcard::to_allocvec(&state.overloads)?)?;
-
-    // ONE commit: the replaced language fact sets, refs/registry, the scan row
-    // and the delta rows land together. The scan driver clears the intent and
+    // ONE commit: the replaced language fact sets, refs/registry and the scan
+    // row land together. The scan driver clears the intent and
     // runs the collector after `run_pipeline` returns (the hand-off stays out of
     // this commit and out of the measured ingest-assembly window).
     store.save_index()?;
@@ -141,11 +114,12 @@ pub fn record(
 /// language this run emitted facts for: its file units, module scaffolding and
 /// language refs are dropped and rewritten from the emitted facts wholesale, so
 /// no superseded entry survives, while every other language's fact set is left
-/// untouched. A language whose stored fact set is already complete against its
-/// emitted observed files is skipped (a warm replay persists nothing), and one
-/// targeted on the delta path whose files all departed has its stored set
-/// dropped. Nothing commits here — the writes join [`record`]'s one transaction,
-/// committed by [`FactStore::save_index`].
+/// untouched. On a full scan a language whose stored fact set already equals the
+/// emitted one is skipped (a warm replay persists nothing), while a present but
+/// poisoned record is replaced from the complete graph; a language targeted on
+/// the delta path whose files all departed has its stored set dropped. Nothing
+/// commits here — the writes join [`record`]'s one transaction, committed by
+/// [`FactStore::save_index`].
 #[allow(clippy::too_many_arguments)]
 fn replace_language_fact_sets(
     store: &mut FactStore,
@@ -167,10 +141,25 @@ fn replace_language_fact_sets(
             files.insert(loc.path.to_string_lossy().into_owned());
         }
     }
+    // The graph's located-file identity is repo-relative while the manifest keys
+    // are scan-root-relative: on a restricted scan root (`scan a`) strip the scan
+    // root's repo-relative prefix (`a/`) before looking the file up, falling back
+    // to the checkout-relative path when the prefix does not apply.
+    let scan_prefix = std::fs::canonicalize(scan_root).ok().and_then(|root| {
+        let base = crate::git::repo_rel(scan_root);
+        root.strip_prefix(&base)
+            .ok()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+    });
     let mut fragments: BTreeMap<String, Vec<FileFragment>> = BTreeMap::new();
     let mut units: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for abs in &files {
-        let rel = crate::cache::rel_path_of(scan_root, abs);
+        let rel = scan_prefix
+            .as_deref()
+            .and_then(|prefix| Path::new(abs).strip_prefix(prefix).ok())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| crate::cache::rel_path_of(scan_root, abs));
         let Some(oid) = manifest.oid(&rel) else {
             continue;
         };
@@ -254,9 +243,30 @@ fn replace_language_fact_sets(
 
     // Wholesale replacement per target language: the language's whole stored set
     // is dropped first (every superseded unit, scaffolding and ref), then the
-    // emitted set is written in its place; a language already complete against
-    // its observed files is left as it is.
-    for lang in target_languages(&view) {
+    // emitted set is written in its place. On a full scan a language whose
+    // stored fact set already equals the emitted one is skipped (a warm replay
+    // emits the stored facts, so it persists nothing), while a genuine full
+    // rebuild replaces a present record even when it is structurally complete
+    // but poisoned; on the delta path the decision table judges completeness
+    // against the observed files.
+    let targets: BTreeSet<String> = if full_scan {
+        languages
+            .iter()
+            .filter(|lang| {
+                let emitted = LanguageFactSet {
+                    lang: (*lang).clone(),
+                    units: units.get(*lang).cloned().unwrap_or_default(),
+                    scaffolding: scaffolding.get(*lang).cloned(),
+                    refs: view.observed.get(*lang).cloned().unwrap_or_default(),
+                };
+                view.fact_sets.get(*lang) != Some(&emitted)
+            })
+            .cloned()
+            .collect()
+    } else {
+        target_languages(&view)
+    };
+    for lang in targets {
         let emitted = LanguageFactSet {
             lang: lang.clone(),
             units: units.get(&lang).cloned().unwrap_or_default(),

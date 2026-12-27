@@ -862,14 +862,17 @@ mod e2e {
     /// projection seam (`reingest_layers_on`) while the live session is closed
     /// under the rebuild guard; the durable file write lands FIRST
     /// (commit-then-project), so the committed JSONL holds the new state while
-    /// the projection stays prior — the DB is deliberately behind the tree,
-    /// which the staleness model refuses through the session-routed funnel until
-    /// the DB is resynced; once level again, the committed state is
-    /// reproducible.
+    /// the projection stays prior — the DB is deliberately behind the tree.
+    /// The write gate compares the tree's content key against the recorded
+    /// `Scan` row (never the DB's authored digest), so a `.trans`-only
+    /// divergence does not stale the graph; a tracked-file edit moves the
+    /// content key and the session-routed funnel refuses the next write until
+    /// the edit is reverted and the DB is resynced; once level again, the
+    /// committed state is reproducible.
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn projection_apply_failure_rolls_back_and_reports() {
-        let (apg_root, repo, _wt) = project_fixture("projection-rollback");
+        let (apg_root, repo, wt) = project_fixture("projection-rollback");
         let path = specs::plan_jsonl_path(&apg_root, "foo");
         let baseline = baseline_records();
         write_jsonl_and_reingest(&apg_root, &path, "foo", &baseline).unwrap();
@@ -921,15 +924,20 @@ mod e2e {
         }
 
         // Commit-then-project deliberately leaves the DB behind the committed
-        // JSONL after the rollback, and the staleness model now REFUSES the next
-        // session-routed write-through: `is_fresh` compares the DB's actual
-        // authored/transient digest to `tree_authored_identity` (the independent
-        // source of truth), so the behind-the-tree DB can never be reused.
+        // JSONL after the rollback. The write gate is content-key-only: it
+        // compares the tree's content key to the recorded `Scan` row, so a
+        // `.trans`-only divergence stays fresh and is not refused. A tracked-
+        // file edit moves the content key, and the session-routed funnel then
+        // REFUSES the next write-through with a stale refusal.
+        let tracked = wt.join(".gitignore");
+        let original = std::fs::read_to_string(&tracked).unwrap();
+        std::fs::write(&tracked, format!("{original}# content-key move\n")).unwrap();
         let err = write_jsonl_and_reingest(&apg_root, &path, "foo", &mutated).unwrap_err();
         assert!(
             format!("{err:#}").contains("stale"),
-            "the behind-the-tree DB must refuse the next write: {err:#}"
+            "a moved content key must refuse the next write: {err:#}"
         );
+        std::fs::write(&tracked, original).unwrap();
 
         // Resync the fixture DB to the committed JSONL — the projection the
         // rolled-back attempt would have applied — so the tree and DB agree

@@ -1338,7 +1338,7 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// One redb store holds each worktree's OWN `refs`/scan/delta rows, and a
+    /// One redb store holds each worktree's OWN `refs` and scan rows, and a
     /// unit is selected on its five-part `(format, config, language,
     /// repo-relative path, blob OID)` identity alone — the recorded `inputs`
     /// diagnostic never gates the OID-only `candidate`/`has_unit` selection,
@@ -1453,30 +1453,6 @@ mod e2e {
             "exactly one scan row per worktree"
         );
 
-        // The delta rows: each worktree's own file-dependency index, matching
-        // its tree (the worktree's b/b.go → a/a.go edge only exists in its row).
-        let main_deps: Vec<(String, String)> =
-            postcard::from_bytes(&store.deps(main_id).expect("the main worktree delta row"))
-                .unwrap();
-        let wt_deps: Vec<(String, String)> =
-            postcard::from_bytes(&store.deps(wt_id).expect("the worktree delta row")).unwrap();
-        assert!(
-            main_deps.is_empty(),
-            "the main tree has no cross-file dependency: {main_deps:?}"
-        );
-        assert_eq!(
-            wt_deps,
-            vec![("b/b.go".to_string(), "a/a.go".to_string())],
-            "the worktree's delta rows are its own"
-        );
-        for (label, row) in [
-            ("signatures", store.signatures(main_id)),
-            ("overloads", store.overloads(main_id)),
-            ("signatures", store.signatures(wt_id)),
-            ("overloads", store.overloads(wt_id)),
-        ] {
-            assert!(row.is_some(), "each worktree keeps its own {label} row");
-        }
         drop(store);
 
         // (2) The OID-only selection: a unit recorded with one `inputs`

@@ -564,8 +564,12 @@ mod e2e {
         let wt_apg = wt.join("apg");
         let gated = |args: &[&str]| {
             issue_plan_stamps(&wt_apg, "demo").unwrap();
+            // `--durable` waits for the node file's durable step, so the plan
+            // task add below reads the spine off disk rather than racing it.
+            let mut full: Vec<&str> = args.to_vec();
+            full.push("--durable");
             assert_ok(
-                &ApgCommand::new(args).cwd(&wt).output(),
+                &ApgCommand::new(&full).cwd(&wt).output(),
                 &format!("{args:?}"),
             );
         };

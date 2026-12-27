@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "departed-fqns-path-set-not-identity-diff",
-  "body": "`Prepared.departed_fqns` is derived from the recorded path set (the previous manifest minus the current one) plus the recorded signature map, not from a per-identity comparison: an identity change that keeps its source path — a struct or function renamed in place — is not a departure, so a Feedback reviewing the old identity is retained. Upgrade when a same-path identity change must prune, by diffing the recorded and current signature maps per path.",
+  "body": "`Prepared.departed_fqns` is derived from the recorded manifest's path set (the previous manifest minus the current one), not from a per-identity comparison: each departed path contributes the struct/function FQNs its stored file unit declares — resolved through the recorded OID and the probe's candidate under the current cache key (`stored_code_fqns`) — plus its `File` FQN when the scan root is the repository identity base. An identity change that keeps its source path — a struct or function renamed in place — is therefore not a departure, so a Feedback reviewing the old identity is retained. Upgrade when a same-path identity change must prune, by comparing the recorded and current stored units per path.",
   "properties": {},
   "out": [
     {

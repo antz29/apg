@@ -18,13 +18,12 @@
 //! held while a frontend runs.
 //!
 //! The row shapes are fixed here because the phases 4 and 5 consumers may not
-//! change them: every `refs`, `scans`, `deps`, `signatures` and `overloads` row
-//! is scoped by [`WorktreeId`]; the units key is the [`UnitKey`] (facts format,
-//! JSONL schema and projection versions, config digest, language,
-//! repo-relative path, blob OID) with `inputs` carried as a diagnostic column,
-//! never as part of the reuse predicate; and
-//! the body tables move raw encoded bytes addressed by [`BodyId`], leaving the
-//! body codec to [`crate::cache::body`].
+//! change them: every `refs` and `scans` row is scoped by [`WorktreeId`]; the
+//! units key is the [`UnitKey`] (facts format, JSONL schema and projection
+//! versions, config digest, language, repo-relative path, blob OID) with
+//! `inputs` carried as a diagnostic column, never as part of the reuse
+//! predicate; and the body tables move raw encoded bytes addressed by
+//! [`BodyId`], leaving the body codec to [`crate::cache::body`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -44,11 +43,12 @@ use crate::cache::body::BodyId;
 /// generation carries the per-language fact set: the digest-addressed unit,
 /// scaffolding and language-refs keys — the JSONL schema and projection
 /// versions folded into each key beside the config digest, and the scaffolding
-/// key further addressed by its observed file-set digest — so a store written at
-/// format 3 is dropped and rebuilt on open. [`crate::cache::CacheKey`] folds
-/// this constant in its `format` field, so no pre-change scan row or refs set is
-/// ever mixed with the new encoding.
-pub const FACTS_FORMAT_VERSION: u32 = 4;
+/// key further addressed by its observed file-set digest — and drops the retired
+/// `deps`, `signatures` and `overloads` tables, so a store written at format 4 or
+/// earlier is dropped and rebuilt on open without those tables.
+/// [`crate::cache::CacheKey`] folds this constant in its `format` field, so no
+/// pre-change scan row or refs set is ever mixed with the new encoding.
+pub const FACTS_FORMAT_VERSION: u32 = 5;
 
 /// How long [`Store::begin_write`] waits for a competing writer before failing
 /// with [`contention_error`].
@@ -140,9 +140,6 @@ const REFS: TableDefinition<&[u8], &str> = TableDefinition::new("refs");
 const SCANS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("scans");
 const SCAFFOLDING: TableDefinition<&[u8], &[u8]> = TableDefinition::new("scaffolding");
 const LANGUAGE_REFS: TableDefinition<&[u8], &str> = TableDefinition::new("language_refs");
-const DEPS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("deps");
-const SIGNATURES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("signatures");
-const OVERLOADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("overloads");
 const WORKTREES: TableDefinition<&[u8], &str> = TableDefinition::new("worktrees");
 const INTENTS: TableDefinition<&[u8], u64> = TableDefinition::new("intents");
 
@@ -158,9 +155,6 @@ pub fn table_names() -> Vec<&'static str> {
         SCANS.name(),
         SCAFFOLDING.name(),
         LANGUAGE_REFS.name(),
-        DEPS.name(),
-        SIGNATURES.name(),
-        OVERLOADS.name(),
         WORKTREES.name(),
         INTENTS.name(),
     ]
@@ -709,52 +703,6 @@ impl WriteTxn {
         Ok(())
     }
 
-    /// Persists one worktree's file-dependency rows (opaque encoded bytes).
-    pub fn put_deps(&self, worktree: WorktreeId, bytes: &[u8]) -> Result<()> {
-        self.txn
-            .open_table(DEPS)?
-            .insert(worktree.as_slice(), bytes)?;
-        Ok(())
-    }
-
-    /// Removes one worktree's file-dependency row.
-    pub fn delete_deps(&self, worktree: WorktreeId) -> Result<()> {
-        self.txn.open_table(DEPS)?.remove(worktree.as_slice())?;
-        Ok(())
-    }
-
-    /// Persists one worktree's signature rows (opaque encoded bytes).
-    pub fn put_signatures(&self, worktree: WorktreeId, bytes: &[u8]) -> Result<()> {
-        self.txn
-            .open_table(SIGNATURES)?
-            .insert(worktree.as_slice(), bytes)?;
-        Ok(())
-    }
-
-    /// Removes one worktree's signature row.
-    pub fn delete_signatures(&self, worktree: WorktreeId) -> Result<()> {
-        self.txn
-            .open_table(SIGNATURES)?
-            .remove(worktree.as_slice())?;
-        Ok(())
-    }
-
-    /// Persists one worktree's overload index (opaque encoded bytes).
-    pub fn put_overloads(&self, worktree: WorktreeId, bytes: &[u8]) -> Result<()> {
-        self.txn
-            .open_table(OVERLOADS)?
-            .insert(worktree.as_slice(), bytes)?;
-        Ok(())
-    }
-
-    /// Removes one worktree's overload row.
-    pub fn delete_overloads(&self, worktree: WorktreeId) -> Result<()> {
-        self.txn
-            .open_table(OVERLOADS)?
-            .remove(worktree.as_slice())?;
-        Ok(())
-    }
-
     /// Registers a worktree's canonical checkout root.
     pub fn register_worktree(&self, worktree: WorktreeId, root: &str) -> Result<()> {
         self.txn
@@ -768,9 +716,6 @@ impl WriteTxn {
         self.txn
             .open_table(WORKTREES)?
             .remove(worktree.as_slice())?;
-        self.delete_deps(worktree)?;
-        self.delete_signatures(worktree)?;
-        self.delete_overloads(worktree)?;
         self.txn.open_table(SCANS)?.remove(worktree.as_slice())?;
         let refs = self.ref_keys(worktree)?;
         if !refs.is_empty() {
@@ -994,36 +939,6 @@ impl ReadTxn {
             rows.push((from_bytes(key.value())?, decode_body(body.value())?));
         }
         Ok(rows)
-    }
-
-    /// One worktree's encoded file-dependency bytes.
-    pub fn get_deps(&self, worktree: WorktreeId) -> Result<Option<Vec<u8>>> {
-        let Some(table) = read_table(&self.txn, DEPS)? else {
-            return Ok(None);
-        };
-        Ok(table
-            .get(worktree.as_slice())?
-            .map(|guard| guard.value().to_vec()))
-    }
-
-    /// One worktree's encoded signature bytes.
-    pub fn get_signatures(&self, worktree: WorktreeId) -> Result<Option<Vec<u8>>> {
-        let Some(table) = read_table(&self.txn, SIGNATURES)? else {
-            return Ok(None);
-        };
-        Ok(table
-            .get(worktree.as_slice())?
-            .map(|guard| guard.value().to_vec()))
-    }
-
-    /// One worktree's encoded overload-index bytes.
-    pub fn get_overloads(&self, worktree: WorktreeId) -> Result<Option<Vec<u8>>> {
-        let Some(table) = read_table(&self.txn, OVERLOADS)? else {
-            return Ok(None);
-        };
-        Ok(table
-            .get(worktree.as_slice())?
-            .map(|guard| guard.value().to_vec()))
     }
 
     /// One worktree's canonical checkout root.

@@ -8197,16 +8197,18 @@ mod e2e {
     }
 
     /// `apg project start` seeds the new worktree's
-    /// per-worktree fact-store rows (refs/manifest, scan record, deps,
-    /// signatures, overloads) from the main checkout's. A cold main scan, then
+    /// per-worktree fact-store rows (refs/manifest, scan record) from the main
+    /// checkout's. A cold main scan, then
     /// start, then a one-file commit in the worktree, must make the worktree's
-    /// FIRST scan a one-file delta over the copied database — `[scan]
-    /// incremental: 1 target file(s),`, spawning only the changed language's go
-    /// frontend (go.mod and .gitignore skipped, their facts reused) and taking
-    /// the splice path against the seeded database (`[load] splice:` / `full
-    /// load skipped`, never a full load) — instead of the cold `no recorded
-    /// scan/manifest — full scan` the absent per-worktree rows produce. Fails
-    /// without the start-time seeding.
+    /// FIRST scan a delta over the copied database — the whole-language target
+    /// set promotes all three observed go files (a/a.go, b/b.go, c/c.go), so
+    /// the log shows `[scan] incremental: 3 target file(s), 3 reusable file(s)`,
+    /// spawning only the changed language's go frontend (go.mod and .gitignore
+    /// skipped, their facts reused) and taking the splice path against the
+    /// seeded database (`[load] splice:` — 10 nodes upserted, 17 rels
+    /// re-inserted, `full load skipped`, never a full load) — instead of the
+    /// cold `no recorded scan/manifest — full scan` the absent per-worktree
+    /// rows produce. Fails without the start-time seeding.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/worktree/spawned apg/db.lbug); run via cargo test-e2e"]
     fn project_start_seeds_fact_rows_so_the_worktree_first_scan_is_incremental() {
@@ -8225,9 +8227,8 @@ mod e2e {
         // nothing and the seeded scan's content key still matches the branch HEAD.
         seed_start_item_ignored_at(&repo_dir, "demo");
 
-        // (1) Cold full scan of main: records main's refs/manifest, scan record
-        // and deps/signatures/overloads rows — and lands the `db.lbug` the
-        // worktree's start copies.
+        // (1) Cold full scan of main: records main's refs/manifest and scan
+        // record — and lands the `db.lbug` the worktree's start copies.
         let main_scan = warm_run(&repo_dir, &home, &["scan", "."]);
         let main_err = String::from_utf8_lossy(&main_scan.stderr);
         assert!(main_scan.status.success(), "main scan: {main_err}");
@@ -8262,21 +8263,21 @@ mod e2e {
         warm_commit_all(&wt, "edit one file");
 
         // (4) The worktree's first scan must be the delta against the SEEDED
-        // rows — one target file, spawning only the changed language's go
+        // rows — the whole-language target set of three observed go files
+        // (a/a.go, b/b.go, c/c.go), spawning only the changed language's go
         // frontend (go.mod and .gitignore skipped, their facts reused) and
         // splicing against the seeded database — proving the per-worktree
-        // manifest/scan/deps rows were seeded, not re-derived from a cold full
-        // scan.
+        // manifest/scan rows were seeded, not re-derived from a cold full scan.
         let scan = warm_run(&wt, &home, &["scan", "."]);
         let stderr = String::from_utf8_lossy(&scan.stderr);
         assert!(scan.status.success(), "worktree scan: {stderr}");
         assert!(
-            stderr.contains("[scan] incremental: 1 target file(s),"),
-            "the worktree's first scan must be a one-file delta: {stderr}"
+            stderr.contains("[scan] incremental: 3 target file(s),"),
+            "the worktree's first scan must target the whole go language (3 files): {stderr}"
         );
         assert!(
             stderr.contains("[scan] running go frontend"),
-            "the one-file Go delta must spawn the go frontend: {stderr}"
+            "the whole-language Go delta must spawn the go frontend: {stderr}"
         );
         assert!(
             !stderr.contains("[scan] running toml frontend")
@@ -8285,7 +8286,7 @@ mod e2e {
         );
         assert!(
             stderr.contains("[load] splice:") && stderr.contains("full load skipped"),
-            "the one-file Go delta must splice against the seeded database: {stderr}"
+            "the whole-language Go delta must splice against the seeded database: {stderr}"
         );
         assert!(
             !stderr.contains("[load] full-load fallback")

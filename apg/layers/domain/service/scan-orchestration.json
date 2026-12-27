@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "scan-orchestration",
-  "body": "The capability that reuses recorded state with zero frontend spawns or spawns the languages its spawn verdict selects, each frontend exposing globs via `--list-globs` and self-walking the ignore-scoped tree, with zero runtime source filters.",
+  "body": "The capability that reuses a warm-complete scan with zero frontend spawns or spawns the languages its target set selects, each frontend exposing globs via `--list-globs` and self-walking the ignore-scoped tree, with no runtime source filters.",
   "properties": {},
   "out": [
     {

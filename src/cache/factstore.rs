@@ -7,8 +7,7 @@
 //! main checkout's units. [`FactStore::root`] is the store *directory*
 //! (`<git-common-dir>/apg`) holding `facts.db` and its `facts.lock` sibling:
 //! every recorded fact lives in the database's redb tables — the units, bodies
-//! and scaffolding, plus the per-worktree
-//! `refs`/`scans`/`deps`/`signatures`/`overloads` rows — and there are no
+//! and scaffolding, plus the per-worktree `refs`/`scans` rows — and there are no
 //! `manifest.json`, `scan.json` or `index/*.json` files. Every call site
 //! (`pipeline`, `record`, `warm`, `prepare`) passes that directory around.
 //!
@@ -445,45 +444,6 @@ impl FactStore {
         self.read()
             .and_then(|read| read.iter_scans().ok())
             .unwrap_or_default()
-    }
-
-    /// Persists one worktree's opaque file-dependency bytes. It joins the one
-    /// held write transaction, committed by [`Self::save_index`]; the row is
-    /// scoped by `worktree`.
-    pub fn put_deps(&self, worktree: WorktreeId, bytes: &[u8]) -> Result<()> {
-        self.write_txn()?.put_deps(worktree, bytes)
-    }
-
-    /// One worktree's opaque file-dependency bytes; `None` when none was
-    /// recorded or the store cannot be read.
-    pub fn deps(&self, worktree: WorktreeId) -> Option<Vec<u8>> {
-        self.read()?.get_deps(worktree).ok()?
-    }
-
-    /// Persists one worktree's opaque signature bytes. It joins the one held
-    /// write transaction, committed by [`Self::save_index`]; the row is scoped
-    /// by `worktree`.
-    pub fn put_signatures(&self, worktree: WorktreeId, bytes: &[u8]) -> Result<()> {
-        self.write_txn()?.put_signatures(worktree, bytes)
-    }
-
-    /// One worktree's opaque signature bytes; `None` when none was recorded or
-    /// the store cannot be read.
-    pub fn signatures(&self, worktree: WorktreeId) -> Option<Vec<u8>> {
-        self.read()?.get_signatures(worktree).ok()?
-    }
-
-    /// Persists one worktree's opaque overload-index bytes. It joins the one
-    /// held write transaction, committed by [`Self::save_index`]; the row is
-    /// scoped by `worktree`.
-    pub fn put_overloads(&self, worktree: WorktreeId, bytes: &[u8]) -> Result<()> {
-        self.write_txn()?.put_overloads(worktree, bytes)
-    }
-
-    /// One worktree's opaque overload-index bytes; `None` when none was
-    /// recorded or the store cannot be read.
-    pub fn overloads(&self, worktree: WorktreeId) -> Option<Vec<u8>> {
-        self.read()?.get_overloads(worktree).ok()?
     }
 
     /// Registers one worktree's canonical checkout root. It joins the one held

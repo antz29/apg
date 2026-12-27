@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "language-registry",
-  "body": "The scan driver's per-language registration tables: the opaque-id prefixes, the scan-time tool map, the impact granularity, and the whole-language target set.",
+  "body": "The scan driver's per-language registration tables: the opaque-id prefixes and the scan-time tool map.",
   "properties": {},
   "out": [
     {
@@ -13,16 +13,6 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.frontends.scan_time_tools",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.frontends.whole_language_targets",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.impact.signature.granularity",
       "properties": {}
     },
     {

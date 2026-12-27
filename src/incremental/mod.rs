@@ -1,7 +1,6 @@
 //! Incremental-scan orchestration: the glue that turns
-//! the content-addressed manifest ([`crate::cache`]), the git delta + fallbacks
-//! ([`crate::delta`]), and the impact closure ([`crate::impact`]) into the
-//! per-scan state `apg scan` needs.
+//! the content-addressed manifest ([`crate::cache`]) and the git delta +
+//! fallbacks ([`crate::delta`]) into the per-scan state `apg scan` needs.
 //!
 //! The persisted state lives under the shared store root
 //! (`<git-common-dir>/apg`, [`crate::cache::FactStore`]) so it is shared across
@@ -15,10 +14,7 @@
 //!
 //! * `scans` — this worktree's scan record (commit sha, global cache key and
 //!   content key),
-//! * `refs` — the last scan's content manifest (path → blob OID),
-//! * `deps` — the file-level dependency index (checkout-relative),
-//! * `signatures` — each file's exported signature set,
-//! * `overloads` — overload groups (checkout-relative).
+//! * `refs` — the last scan's content manifest (path → blob OID).
 //!
 //! There are no `manifest.json`, `scan.json` or `index/*.json` files beside
 //! `facts.db` — the store carries every row.
@@ -44,13 +40,8 @@ pub use language::*;
 pub use prepare::*;
 pub use record::*;
 
-// The unit tests reach `Graph`/`signatures_of_graph`/`Path` through
-// `use super::*`; keep them reachable in test builds only, so a non-test build
-// carries no unused import.
-#[cfg(test)]
-use crate::graph::Graph;
-#[cfg(test)]
-use crate::impact::signatures_of_graph;
+// The unit tests reach `Path` through `use super::*`; keep it reachable in
+// test builds only, so a non-test build carries no unused import.
 #[cfg(test)]
 use std::path::Path;
 

@@ -314,8 +314,8 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         }
 
         // The valid implementation-phase stamp evidence, read once for this
-        // worktree: every ingest below (the signature-cascade probe and the
-        // pipeline's own, warm/delta/full alike) folds its `PlanPhase.completion`
+        // worktree: every ingest below (the pipeline's own, warm/delta/full alike)
+        // folds its `PlanPhase.completion`
         // column over it — the verdict is derived from a non-empty task set, every
         // task `done` or `cancelled`, this valid stamp and zero open Feedback — so
         // a re-scan publishes the stamp-derived verdict on every path.
@@ -506,8 +506,8 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         }
 
         // Incremental preparation: the content manifest,
-        // git delta + correctness fallbacks, the impact target set, and the
-        // fact-reuse candidates. `full_scan: Some(reason)` falls through to the
+        // git delta + correctness fallbacks, the changed/removed target set, and
+        // the fact-reuse candidates. `full_scan: Some(reason)` falls through to the
         // full pipeline (the correctness reference). The target set drives the fact
         // splice in `run_pipeline`; the per-language spawn verdict
         // (`should_spawn_language`) selects which installed frontends run — only
@@ -635,133 +635,71 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         // The pool's concurrency bound, resolved once for both passes.
         let frontend_bound = frontend_pool_bound_from_env();
 
-        // Stage 1 selects the installed frontends whose language has a target in
-        // the phase's target-language set (`should_spawn_language`): the changed
+        // One spawn round selects the installed frontends whose language has a
+        // target in the target-language set (`should_spawn_language`): the changed
         // languages on a changed-tree scan, the present-file languages on a first
         // or forced scan, and none on a warm-complete hit (a pure reuse of the
-        // recorded row). Stage 2 selects only the cascade and whole-language
-        // target languages. The signature early-cutoff is applied AFTER stage 1:
-        // the stage-1 stream yields the changed files' new exported signatures,
-        // and only a genuine signature change pulls the reverse-dependency closure
-        // into stage 2. A body-only change ends after stage 1.
-        let mut phase = 1u32;
-        let mut targets_rel = incremental.targets_rel.clone();
-        // The current phase's target-language set: stage 1 is the changed-tree
-        // target set (present-file languages on a first or forced scan), stage 2
-        // only the languages of the targets that entered on the cascade (the
-        // cascade targets and the whole-language widening).
-        let mut phase_targets = if incremental.full_scan.is_some() {
+        // recorded row). A skipped language's facts and scaffolding survive from
+        // the fact store.
+        let targets_rel = incremental.targets_rel.clone();
+        let target_languages = if incremental.full_scan.is_some() {
             crate::frontends::present_languages(base_set.iter())
         } else {
-            crate::frontends::changed_languages(&targets_rel)
+            // The spawn rule: the changed/removed languages' manifest claims
+            // plus each target file's own `language_of` bucket — a promoted
+            // target file never contributes a manifest claim.
+            let mut languages = crate::frontends::changed_languages(&incremental.changed_rel);
+            languages.extend(targets_rel.iter().map(|rel| {
+                crate::frontends::language_bucket(incremental::language_of(rel)).to_string()
+            }));
+            languages
         };
-        loop {
-            let selected: Vec<String> = languages
-                .iter()
-                .filter(|lang| {
-                    crate::frontends::should_spawn_language(lang, &phase_targets, warm_complete)
-                })
-                .cloned()
-                .collect();
-            if !selected.is_empty() {
-                // Run only the selected target-language frontends through the pool.
-                // `run_frontend_batches` returns its per-language outcomes in
-                // `selected` order (worker completion order never leaks), so the
-                // timing entries and the failure list are recorded in canonical
-                // order; each `FrontendRun` carries the spawn's own elapsed time,
-                // measured inside its worker.
-                let runs = run_frontend_batches(
-                    &selected,
-                    frontend_bound,
-                    &project_dir,
-                    &ignore_paths,
-                    multi,
-                    &handoff,
-                    &tmp,
-                    phase,
-                    config.as_ref().map(|c| &c.frontends),
-                    &mut log,
-                )?;
-                for (lang, run) in runs {
-                    timing.frontend_entries.push((lang.clone(), run.elapsed));
-                    match run.spool {
-                        // A stage-2 re-run replaces the language's stage-1 spool in
-                        // place, so each language contributes exactly one stream (no
-                        // duplicate emission / FQN collision).
-                        Some(spool) => spools.set(&lang, Some(spool)),
-                        // A failed re-spawn never erases that language's good
-                        // stage-1 spool: keep it and record the failure.
-                        None => failed.push(lang),
-                    }
-                }
-            } else if phase == 1 && warm_complete {
-                // Warm-complete hit: a pure reuse of the recorded row, so the pool
-                // is driven with ZERO spawns (never a per-language subset).
-                for lang in &languages {
-                    log.ln(&format!(
-                        "[scan] {lang}: recorded scan at HEAD — frontend skipped (warm cache)"
-                    ));
+        let selected: Vec<String> = languages
+            .iter()
+            .filter(|lang| {
+                crate::frontends::should_spawn_language(lang, &target_languages, warm_complete)
+            })
+            .cloned()
+            .collect();
+        if !selected.is_empty() {
+            // Run only the selected target-language frontends through the pool.
+            // `run_frontend_batches` returns its per-language outcomes in
+            // `selected` order (worker completion order never leaks), so the
+            // timing entries and the failure list are recorded in canonical
+            // order; each `FrontendRun` carries the spawn's own elapsed time,
+            // measured inside its worker.
+            let runs = run_frontend_batches(
+                &selected,
+                frontend_bound,
+                &project_dir,
+                &ignore_paths,
+                multi,
+                &handoff,
+                &tmp,
+                1,
+                config.as_ref().map(|c| &c.frontends),
+                &mut log,
+            )?;
+            for (lang, run) in runs {
+                timing.frontend_entries.push((lang.clone(), run.elapsed));
+                match run.spool {
+                    Some(spool) => spools.set(&lang, Some(spool)),
+                    None => failed.push(lang),
                 }
             }
-            if phase == 2 || incremental.full_scan.is_some() {
-                break;
+        } else if warm_complete {
+            // Warm-complete hit: a pure reuse of the recorded row, so the pool
+            // is driven with ZERO spawns (never a per-language subset).
+            for lang in &languages {
+                log.ln(&format!(
+                    "[scan] {lang}: recorded scan at HEAD — frontend skipped (warm cache)"
+                ));
             }
-            // Apply the signature early-cutoff using the stage-1 stream.
-            let extra = {
-                let phase1_lang = if languages.len() == 1 {
-                    languages[0].clone()
-                } else {
-                    languages.join(",")
-                };
-                let phase1_spools = spools.streams_owned();
-                let (phase1_graph, _) = ingest::ingest(
-                    scanner_records(&phase1_spools, &git_state),
-                    &ingest::IngestOptions {
-                        blacklist: &[],
-                        language: &phase1_lang,
-                        config: config.as_ref(),
-                        base: Some(&identity_base),
-                        ignore: ignore.as_ref(),
-                        stamps: Some(&stamps),
-                    },
-                    None,
-                );
-                incremental::extra_cascade_targets(
-                    &incremental.store_root,
-                    &project_dir,
-                    &phase1_graph,
-                    &targets_rel,
-                )
-            };
-            if extra.is_empty() {
-                break;
-            }
-            log.ln(&format!(
-                "[scan] signature change cascades to {} dependent file(s)",
-                extra.len()
-            ));
-            let cascade = extra;
-            targets_rel.extend(cascade.iter().cloned());
-            let whole_sql = crate::frontends::whole_language_targets(
-                &targets_rel,
-                incremental.manifest.entries.keys(),
-            );
-            // Stage 2 re-spawns only the languages of the cascade targets and the
-            // whole-language widening; a stage-1 language with no new target keeps
-            // its stage-1 spool.
-            let mut stage2_targets = cascade;
-            stage2_targets.extend(whole_sql.iter().cloned());
-            phase_targets = crate::frontends::changed_languages(&stage2_targets);
-            targets_rel.extend(whole_sql);
-            phase = 2;
         }
-        // The frontend phase covers the whole spawn loop — both the stage-1 pass
-        // and any signature-cascade stage-2 re-runs.
+        // The frontend phase covers the whole spawn round.
         timing.record(timing::Phase::Frontend, frontend_start.elapsed());
-        // The final re-emission target set (stage 1 ∪ the signature cascade).
-        let targets_rel = targets_rel;
-        // Rebuild the reuse plan against the FULL target set, so a cascaded
-        // dependent is re-emitted rather than reused from stale facts.
+        // Rebuild the reuse plan against the target set, so a changed file is
+        // re-emitted rather than reused from stale facts.
         if incremental.full_scan.is_none() {
             let files: Vec<(String, String, String)> = incremental
                 .reuse_candidates
@@ -771,30 +709,42 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 .collect();
             // The languages whose frontend was skipped this scan: every reused
             // language whose frontend the per-language spawn verdict
-            // (`should_spawn_language`) does not spawn. Derived from the SAME final
+            // (`should_spawn_language`) does not spawn. Derived from the SAME
             // target-language set that drove the spawn selection, so the
             // scaffolding replay and the spawn skip can never disagree; a language
             // with any target is spawned and emits its own (fresh) scaffolding.
             //
-            // Warm-cache completeness: every configured language
-            // was skipped, so EVERY language's scaffolding must be replayed from the
-            // store.
+            // Warm-cache completeness: every configured language was skipped, so
+            // EVERY language's scaffolding must be replayed from the store.
             let skipped_langs: BTreeSet<String> = if warm_complete {
                 languages.iter().cloned().collect()
             } else {
-                let target_languages = crate::frontends::changed_languages(&targets_rel);
-                files
-                    .iter()
-                    .map(|(_, lang, _)| lang)
-                    .filter(|lang| {
-                        !crate::frontends::should_spawn_language(
-                            lang,
-                            &target_languages,
-                            warm_complete,
-                        )
-                    })
-                    .cloned()
-                    .collect()
+                // Every language in play — the `language_of` buckets plus the
+                // `manifest_language` claims over the non-pruned manifest
+                // entries (the tool-owned top-level `apg/` layout and any
+                // `.terraform` segment never carry a fact unit) — minus the
+                // spawned languages, so a skipped manifest-claimed language
+                // reaches ingest pass 2b and replays its Language root and
+                // module scaffolding.
+                let mut in_play: BTreeSet<String> = BTreeSet::new();
+                for rel in incremental.manifest.entries.keys() {
+                    if rel == "apg"
+                        || rel.starts_with("apg/")
+                        || rel
+                            .split('/')
+                            .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
+                    {
+                        continue;
+                    }
+                    in_play.insert(incremental::language_of(rel).to_string());
+                    if let Some(manifest) = incremental::manifest_language(rel) {
+                        in_play.insert(manifest.to_string());
+                    }
+                }
+                in_play.retain(|lang| {
+                    !crate::frontends::should_spawn_language(lang, &target_languages, warm_complete)
+                });
+                in_play
             };
             reuse_plan = Some(incremental::ReusePlan {
                 store_root: incremental.store_root.clone(),
@@ -812,16 +762,14 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         // into the DB's `Scan` row.
         //
         // The scanner stream is built by a helper (borrowing the spool paths) so it
-        // can be read twice: once for the stage-1 signature pass and once for the
-        // real pipeline.
+        // can be consumed by the real pipeline.
         // Ingest-assembly starts at the universe work below and continues through
         // `run_pipeline`'s own ingestion; the DB build after that in `run_pipeline`
         // is the db-load phase.
         let assembly_start = std::time::Instant::now();
 
-        // The final ordered spool set (stage 2 where it ran), one stream per
-        // language in `languages` order. Bound once so the pipeline consumes the
-        // same borrowed stream list.
+        // The ordered spool set, one stream per language in `languages` order.
+        // Bound once so the pipeline consumes the same borrowed stream list.
         let spool_streams = spools.streams_owned();
         let records = scanner_records(&spool_streams, &git_state);
 
@@ -965,10 +913,10 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 warm: warm_complete,
                 previous: incremental.previous,
                 // The splice's delete scope and subtraction set are the SAME
-                // state that drove the frontend target hand-off: the FINAL
-                // target set (stage-1 ∪ the signature cascade) and the delta's
-                // removed FQNs. Threaded, never re-derived.
+                // state that drove the frontend target hand-off: the target set
+                // and the delta's removed FQNs. Threaded, never re-derived.
                 targets_rel: targets_rel.clone(),
+                changed_rel: incremental.changed_rel.clone(),
                 removed_fqns: incremental.removed_fqns.clone(),
                 // The shared recorded content identity the delta was derived from,
                 // captured before the completed scan replaced THIS worktree's store

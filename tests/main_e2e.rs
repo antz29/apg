@@ -828,6 +828,7 @@ fn win_c_input(base: &Path, scan_root: &Path, targets_rel: &[&str]) -> increment
             content_key: None,
         }),
         targets_rel: targets_rel.iter().map(|s| s.to_string()).collect(),
+        changed_rel: BTreeSet::new(),
         removed_fqns: BTreeSet::new(),
         recorded_content_key: Some("key-old".to_string()),
     }
@@ -8930,7 +8931,7 @@ mod e2e {
                 .unwrap();
             }),
             ("signature-change", |repo: &Path| {
-                // Change the leaf's signature (params) — dependents cascade.
+                // Change the leaf's signature (params).
                 std::fs::write(
                     repo.join("a/a.go"),
                     "package a\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf takes a param now.\nfunc Leaf(n int) int { return n }\n",
@@ -9005,22 +9006,6 @@ mod e2e {
                 inc_err.contains("incremental:"),
                 "{tag}: the incremental verdict must be printed: {inc_err}"
             );
-
-            // Signature early cutoff: a body-only change does NOT cascade to
-            // dependents; a signature change DOES. `b` depends on `a` and `c` on
-            // `b`, so the cascade marker's presence is a direct observable.
-            let cascaded = inc_err.contains("signature change cascades");
-            match *tag {
-                "body-only-edit" => assert!(
-                    !cascaded,
-                    "{tag}: a body-only change must not cascade: {inc_err}"
-                ),
-                "signature-change" => assert!(
-                    cascaded,
-                    "{tag}: a signature change must cascade: {inc_err}"
-                ),
-                _ => {}
-            }
 
             let _ = std::fs::remove_dir_all(&base);
         }
@@ -10272,11 +10257,13 @@ mod e2e {
     ///
     /// (b)(i) A spec-only durable delta — a node file written between scans by a
     /// durable `apg node --durable` session write, beside a one-file Go body
-    /// edit — spawns only the `go` and `json` frontends (`json` emits nothing
-    /// because the `apg/` layout is pruned from the walk/manifest; go.mod toml
-    /// and the misc `.gitignore`/`.gitattributes` are skipped and reused), so
-    /// the re-emitted scope is the Go stream (a/a.go, b/b.go, c/c.go) and the
-    /// whole-base scope gate does not fire. The new authored Constraint row
+    /// edit — promotes the whole-language target set: the one-file Go edit
+    /// promotes every observed Go file (a/a.go, b/b.go, c/c.go) plus the
+    /// spec-only json node file (4 targets, 3 reused — go.mod toml and the
+    /// misc `.gitignore`/`.gitattributes` are skipped and reused), and spawns
+    /// only the `go` and `json` frontends (`json` emits nothing because the
+    /// `apg/` layout is pruned from the walk/manifest), so the whole-base scope
+    /// gate does not fire. The new authored Constraint row
     /// leaves the seed's authored digest unrepresented, so `seed_checked`
     /// refuses (`UnrepresentedAuthored`) and the scan still takes the full-load
     /// fallback re-assembly: the `[load] full-load fallback: re-assembling the
@@ -10449,21 +10436,23 @@ mod e2e {
             "the cold scan must run the go frontend"
         );
 
-        // A one-fact (body-only) edit of the leaf: the signature is unchanged,
-        // so the prepared target set is exactly a/a.go while b/b.go and c/c.go
-        // stay in the reuse plan; the spawned go frontend self-walks and
-        // re-emits all three Go files.
+        // A one-fact (body-only) edit of the leaf: the edited Go file promotes
+        // the whole go language into the target set, so the spawned go
+        // frontend re-emits a/a.go, b/b.go and c/c.go (go.mod and the misc
+        // files stay in the reuse plan).
         std::fs::write(
             stale_repo.join("a/a.go"),
             "package a\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf is the leaf function.\nfunc Leaf() int { return 7 }\n",
         )
         .unwrap();
         // A spec-only durable delta written between scans beside the one-file
-        // Go edit: only the go and json frontends spawn (json emits nothing —
-        // the apg/ layout is pruned), so the re-emitted scope is the Go stream
-        // and the whole-base gate does not fire; the new authored Constraint
-        // row makes seed_checked refuse (UnrepresentedAuthored), so the
-        // full-load fallback re-assembles and must project the authored row.
+        // Go edit: the targets are the whole go language plus the spec-only
+        // json node file (4 target files, 3 reusable), and only the go and
+        // json frontends spawn (json emits nothing — the apg/ layout is
+        // pruned), so the whole-base gate does not fire; the new authored
+        // Constraint row makes seed_checked refuse (UnrepresentedAuthored), so
+        // the full-load fallback re-assembles and must project the authored
+        // row.
         let stale_layers = stale_repo.join("apg/layers/global/constraint");
         std::fs::create_dir_all(&stale_layers).unwrap();
         std::fs::write(
@@ -10474,7 +10463,7 @@ mod e2e {
 
         let inc_err = stale_run(&["scan", "."]);
         assert!(
-            inc_err.contains("[scan] incremental: 2 target file(s),"),
+            inc_err.contains("[scan] incremental: 4 target file(s),"),
             "the one-file edit plus the spec-only node file must take the delta path: {inc_err}"
         );
         assert!(
@@ -12517,50 +12506,33 @@ mod e2e {
     /// scenarios. A targeted re-scan of an edited CALLER whose call target
     /// lives in an unchanged, un-emitted module must NOT drop the caller:
     /// the changed file and its resolved `Calls` edge survive. Editing the
-    /// TARGET (a signature change) re-emits its dependents. In every case
-    /// the incremental Python graph equals a fresh full scan exactly (node
-    /// set, edge set, unresolved-target set).
+    /// TARGET (a signature change) is handled in the same single round, with
+    /// no cascade to its dependents. In every case the incremental Python
+    /// graph equals a fresh full scan exactly (node set, edge set,
+    /// unresolved-target set).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary); run via cargo test-e2e"]
     #[allow(clippy::type_complexity)]
     fn acceptance_python_incremental_graph_equivalence() {
-        // (tag, mutate, verdict assertion)
-        let scenarios: Vec<(&str, fn(&Path), fn(&str))> = vec![
-            (
-                "caller-edit",
-                |repo| {
-                    std::fs::write(
-                            repo.join("pkg/a.py"),
-                            "from pkg.b import helper\n\n\ndef call() -> int:\n    return helper() + 1\n",
-                        )
-                        .unwrap();
-                },
-                |err| {
-                    assert!(
-                        !err.contains("signature change cascades"),
-                        "a body-only caller edit must not cascade: {err}"
-                    )
-                },
-            ),
-            (
-                "target-signature",
-                |repo| {
-                    std::fs::write(
-                            repo.join("pkg/b.py"),
-                            "def helper() -> int:\n    return 1\n\n\ndef helper2() -> int:\n    return 2\n",
-                        )
-                        .unwrap();
-                },
-                |err| {
-                    assert!(
-                        err.contains("signature change cascades"),
-                        "a target signature change must re-emit its dependents: {err}"
-                    )
-                },
-            ),
+        // (tag, mutate)
+        let scenarios: Vec<(&str, fn(&Path))> = vec![
+            ("caller-edit", |repo| {
+                std::fs::write(
+                    repo.join("pkg/a.py"),
+                    "from pkg.b import helper\n\n\ndef call() -> int:\n    return helper() + 1\n",
+                )
+                .unwrap();
+            }),
+            ("target-signature", |repo| {
+                std::fs::write(
+                    repo.join("pkg/b.py"),
+                    "def helper() -> int:\n    return 1\n\n\ndef helper2() -> int:\n    return 2\n",
+                )
+                .unwrap();
+            }),
         ];
 
-        for (tag, mutate, check) in scenarios {
+        for (tag, mutate) in scenarios {
             let (base, repo_dir) = py_incremental_scratch(tag, &py_incremental_fixture());
             let home = base.join("home");
             let init = winb_run(&repo_dir, &home, &["init", "."]);
@@ -12587,7 +12559,6 @@ mod e2e {
                 inc_err.contains("incremental:"),
                 "{tag}: the incremental verdict must be printed: {inc_err}"
             );
-            check(&inc_err);
 
             // The changed caller must not vanish: its resolved `Calls` edge
             // into the unchanged, un-emitted module survives.
@@ -13030,12 +13001,14 @@ mod e2e {
     /// double-emitting the roster. Under the content-key freshness model an
     /// empty commit no longer stales the graph (its tree is unchanged, so the
     /// content key matches); staleness is driven here by a real non-source
-    /// content change (an untracked file). The scan takes the incremental path
-    /// with a single `misc` target file, so the per-language spawn rule spawns
-    /// only the `misc` stream frontend — the agent frontend is skipped and the
-    /// cached roster re-emits exactly one Agent row (the single-emitter
-    /// invariant the `run_pipeline` guard preserves, pinned here alongside the
-    /// plan task's `--assigned-to` row).
+    /// content change (an untracked file). The whole-language target set
+    /// promotes every observed misc file (`.gitattributes`, `.gitignore`,
+    /// `go.mod`, `notes.txt`) — four targets — so the per-language spawn rule
+    /// spawns only the `misc` stream frontend (the promoted `go.mod` does not
+    /// map to `go`: the manifest claim applies only to changed/removed paths)
+    /// — the agent frontend is skipped and the cached roster re-emits exactly
+    /// one Agent row (the single-emitter invariant the `run_pipeline` guard
+    /// preserves, pinned here alongside the plan task's `--assigned-to` row).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary); run via cargo test-e2e"]
     fn zero_target_incremental_scan_keeps_the_agent_roster_without_duplicates() {
@@ -13159,8 +13132,8 @@ mod e2e {
 
         let scan_stderr = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
-            scan_stderr.contains("[scan] incremental: 1 target file(s),"),
-            "the non-source content change must drive the single-target incremental path: {scan_stderr}"
+            scan_stderr.contains("[scan] incremental: 4 target file(s),"),
+            "the non-source content change must promote the four whole-language misc targets: {scan_stderr}"
         );
         assert!(
             scan_stderr.contains("[scan] running misc frontend"),
@@ -15162,9 +15135,10 @@ mod e2e {
     /// The CLI regression shape for the cached-fact
     /// assembly. A planned `Function` authored at its rooted FQN realizes on
     /// the scan that lands its code; a later UNRELATED commit (a different
-    /// source file) leaves `src/lib.rs` byte-identical, so the follow-on scan's
-    /// prepare target set is only `src/other.rs` (`[scan] incremental: 1 target
-    /// file(s)` is the prepare target set, not the emitted scope). The
+    /// source file) leaves `src/lib.rs` byte-identical, but the follow-on scan's
+    /// prepared target set is the whole rust language's observed files
+    /// (`src/lib.rs` + `src/other.rs`, `[scan] incremental: 2 target file(s)`),
+    /// not `src/other.rs` alone. The
     /// per-language spawn rule spawns only the rust frontend (`Cargo.toml` and
     /// the misc `.gitignore` are skipped and reused); the spawned rust frontend
     /// self-walks and re-emits both `src/lib.rs` and `src/other.rs`, whose
@@ -15380,9 +15354,9 @@ mod e2e {
         let mut failures = Vec::new();
         let landing_span = assert_real_db(&wt, "landing/incremental", &mut evidence, &mut failures);
 
-        // The UNRELATED commit: only `src/other.rs` changes (its body, so the
-        // signature early cutoff pulls no dependents). The prepare target set
-        // holds only `src/other.rs`, but the spawn rule spawns only the rust
+        // The UNRELATED commit: only `src/other.rs` changes (its body), but the
+        // prepared target set is the whole rust language's observed files
+        // (`src/lib.rs` + `src/other.rs`). The spawn rule spawns only the rust
         // frontend (`Cargo.toml` and the misc `.gitignore` are skipped and
         // reused), and the spawned rust frontend self-walks and re-emits BOTH
         // `src/lib.rs` and `src/other.rs` — a two-file stream that does not
@@ -15397,8 +15371,8 @@ mod e2e {
         scratch_commit_all(&wt, "unrelated change warming src/lib.rs's facts");
         let reused = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
-            reused.contains("[scan] incremental: 1 target file(s)"),
-            "the prepare target set must hold only the unrelated file: {reused}"
+            reused.contains("[scan] incremental: 2 target file(s)"),
+            "the prepared target set must hold the rust language's observed files: {reused}"
         );
         let spawns: Vec<&str> = reused
             .lines()
@@ -15880,8 +15854,9 @@ mod e2e {
     ///    sole named evidence for the one-file-rescan requirement;
     /// 3. committing that same one-file edit leaves the tree CLEAN at the new
     ///    content, and the committed rescan (again spawning only the misc
-    ///    stream, which re-emits the whole misc base) dispatches the delta
-    ///    (`[scan] incremental: 1 target file(s)`), where the whole-base
+    ///    stream, whose whole-language re-emission makes the whole misc base
+    ///    the target set — the log's `[scan] incremental:` target count is the
+    ///    whole misc base) dispatches the delta, where the whole-base
     ///    full-load fallback runs (`[load] full-load fallback: re-emitted file
     ///    scope covers the whole base — skipping the splice`) and
     ///    `full load skipped` never appears — under the same **120 s** bound,
@@ -16101,17 +16076,25 @@ mod e2e {
         let cold_assembly_ns = timing_ns(&cold, "ingest_assembly_ns");
 
         // ---- (2) ONE-file edit → incremental rescan, under 120 s ----------
-        // Body-only edit of one tiny source. It stays uncommitted so the git
-        // status / manifest diff both report exactly one target file; the warm
-        // fast path misses on the recorded content key and the delta path is
-        // chosen.
+        // Body-only edit of one tiny source. It stays uncommitted; the misc
+        // frontend re-emits its whole language, so the target set becomes the
+        // whole misc base; the warm fast path misses on the recorded content
+        // key and the delta path is chosen.
         std::fs::write(repo_dir.join("d000/f00000.txt"), "note 0 edited\n").unwrap();
         let inc_start = std::time::Instant::now();
         let inc = stderr_of(&run_in(&repo_dir, &["scan", "."]));
         let inc_wall = inc_start.elapsed();
         assert!(
-            inc.contains("[scan] incremental: 1 target file(s),"),
-            "the one-file edit must take the delta path with exactly one target: {inc}"
+            inc.contains("[scan] incremental:"),
+            "the one-file edit must take the delta path: {inc}"
+        );
+        assert!(
+            inc.contains("[scan] running misc frontend")
+                && inc
+                    .lines()
+                    .filter(|l| l.starts_with("[scan] running "))
+                    .all(|l| l == "[scan] running misc frontend..."),
+            "the one-file misc edit must spawn the misc frontend only: {inc}"
         );
         assert!(
             inc.contains(
@@ -16288,8 +16271,16 @@ mod e2e {
         let committed = stderr_of(&run_in(&repo_dir, &["scan", "."]));
         let committed_wall = committed_start.elapsed();
         assert!(
-            committed.contains("[scan] incremental: 1 target file(s),"),
-            "the committed one-file edit must take the delta path with exactly one target: {committed}"
+            committed.contains("[scan] incremental:"),
+            "the committed one-file edit must take the delta path: {committed}"
+        );
+        assert!(
+            committed.contains("[scan] running misc frontend")
+                && committed
+                    .lines()
+                    .filter(|l| l.starts_with("[scan] running "))
+                    .all(|l| l == "[scan] running misc frontend..."),
+            "the committed one-file misc edit must spawn the misc frontend only: {committed}"
         );
         assert!(
             committed.contains(

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "scan-driver",
-  "body": "The scan orchestrator: chooses full or incremental work, selects each phase's language spawn set and skipped-language reuse, and drives the frontends, delta graph to the splice, warm assembly, seeded copy, and cache-key classification identity.",
+  "body": "The scan driver: chooses full or incremental work, selects targeted languages in one spawn round with skipped-language reuse, and drives the frontends, delta to the splice, warm assembly, seeded copy, and cache-key classification identity.",
   "properties": {},
   "out": [
     {

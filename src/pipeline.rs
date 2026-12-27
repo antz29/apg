@@ -317,8 +317,8 @@ pub(crate) fn run_pipeline_impl(
         cleanup_report.span_violations_removed,
     ));
 
-    // The effective re-emission scope on the delta path: the prepared target set
-    // (changed ∪ cascade ∪ removed) kept only for the languages the
+    // The effective re-emission scope on the delta path: the one-round prepared
+    // target set (changed ∪ removed, no cascade) kept only for the languages the
     // per-language spawn verdict (`should_spawn_language` — the SAME verdict that
     // drove the frontend spawns and `skipped_langs`) spawns, UNION every file
     // the delta graph carries (each spawned language's emitted File scope).
@@ -769,7 +769,7 @@ pub fn try_splice_build(
         return Ok(None);
     };
     // The delete scope is the effective re-emission set the caller threaded in:
-    // the prepared targets (changed ∪ cascade ∪ removed) UNION every file the
+    // the prepared targets (changed ∪ removed, no cascade) UNION every file the
     // delta graph carries (each spawned self-walking language emits its whole
     // stream — see `run_pipeline_with`). The delta graph carries repo-relative
     // File identities; the absolute spelling is also included so a graph built

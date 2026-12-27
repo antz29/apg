@@ -247,8 +247,8 @@ mod e2e {
         repo.write("Caller.cs", &caller.replace("}\n}", "}\n    // edited\n}"));
         let log = scan_csharp(&repo, "g5", &[]);
         assert!(
-            log.contains("[scan] incremental: 1 target file(s)"),
-            "re-scan not target-filtered to Caller.cs: {log}"
+            log.contains("[scan] incremental: 2 target file(s)"),
+            "re-scan not targeted to the whole csharp language: {log}"
         );
         let inc_calls = query_col(&repo, calls, "a.fqn");
         let inc_uses = query_col(&repo, uses, "a.fqn");

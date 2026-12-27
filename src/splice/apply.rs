@@ -316,10 +316,10 @@ pub fn apply(conn: &Connection, delta: &SpliceDelta<'_>) -> anyhow::Result<Splic
     //
     // The delete scope is the WHOLE re-emission target set, never just the
     // changed+removed files: an overload re-suffix retires the old FQN of a
-    // unit in an *unchanged* peer file, and a cascaded dependent's new facts
-    // can retire FQNs too. A seeded code unit whose location path is a target
-    // path (or whose FQN directly names one, for a File) is therefore in scope;
-    // it disappears iff the assembled graph does not re-emit it.
+    // unit in an *unchanged* peer file. A seeded code unit whose location path
+    // is a target path (or whose FQN directly names one, for a File) is
+    // therefore in scope; it disappears iff the assembled graph does not
+    // re-emit it.
     // Keyed by (FQN, label): an FQN that moves to a node of another label (a
     // Function yielding to a Struct, a Struct to a Module) leaves the old-label
     // seed row in scope beside the new one, so it is detach-deleted below.

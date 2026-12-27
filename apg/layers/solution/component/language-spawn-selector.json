@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "language-spawn-selector",
-  "body": "The per-language spawn selector: derives changed languages from the manifest diff union git delta via the claim map, selects present-file languages on a first or forced scan, and decides each phase's spawn verdict as a pure decision table.",
+  "body": "The per-language spawn selector: derives changed languages from the manifest diff union git delta via the claim map, selects present-file languages on a first or forced scan, and decides the target set's spawn verdict as a pure decision table.",
   "properties": {},
   "out": [
     {

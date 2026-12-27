@@ -46,89 +46,6 @@ mod e2e {
     use super::*;
 
     #[test]
-    #[ignore = "e2e tier: real I/O (temp dir/state files/git); run via cargo test-e2e"]
-    fn state_round_trips_and_is_checkout_relative() {
-        let dir = std::env::temp_dir().join(format!("apg-inc-state-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let root = dir.join("wt");
-        std::fs::create_dir_all(root.join("src")).unwrap();
-
-        let mut g = Graph::default();
-        g.nodes.insert(
-            "m.A".into(),
-            located(NodeKind::Struct, &root.join("src/a.go").to_string_lossy()),
-        );
-        g.nodes.insert(
-            "m.B".into(),
-            located(NodeKind::Struct, &root.join("src/b.go").to_string_lossy()),
-        );
-        g.uses.insert(("m.B".into(), "m.A".into()));
-        let state = State::from_graph(&g, &root);
-        assert_eq!(
-            state.dep_edges_rel,
-            vec![("src/b.go".to_string(), "src/a.go".to_string())]
-        );
-        assert!(state.signatures.contains_key("src/a.go"));
-        state.save(&dir, &root).unwrap();
-
-        let loaded = State::load(&dir, &root);
-        assert_eq!(loaded.dep_edges_rel, state.dep_edges_rel);
-        assert_eq!(loaded.signatures, state.signatures);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    #[ignore = "e2e tier: real I/O (temp dir/state files/git); run via cargo test-e2e"]
-    fn cascade_targets_only_on_a_signature_change() {
-        let dir = std::env::temp_dir().join(format!("apg-cascade-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let root = dir.join("wt");
-        std::fs::create_dir_all(root.join("a")).unwrap();
-        std::fs::create_dir_all(root.join("b")).unwrap();
-        std::fs::create_dir_all(root.join("c")).unwrap();
-        let apath = root.join("a/a.go").to_string_lossy().into_owned();
-        let bpath = root.join("b/b.go").to_string_lossy().into_owned();
-        let cpath = root.join("c/c.go").to_string_lossy().into_owned();
-
-        // The stored baseline: a.Leaf() — no params; b calls a; c calls b.
-        let mut old = Graph::default();
-        let mut fa = located(NodeKind::Function, &apath);
-        fa.params = vec![];
-        old.nodes.insert("scratch/a.Leaf".into(), fa);
-        let mut fb = located(NodeKind::Function, &bpath);
-        fb.params = vec![];
-        old.nodes.insert("scratch/b.Foo".into(), fb);
-        let mut fc = located(NodeKind::Function, &cpath);
-        fc.params = vec![];
-        old.nodes.insert("scratch/c.Bar".into(), fc);
-        old.calls
-            .insert(("scratch/b.Foo".into(), "scratch/a.Leaf".into()));
-        old.calls
-            .insert(("scratch/c.Bar".into(), "scratch/b.Foo".into()));
-        State::from_graph(&old, &root).save(&dir, &root).unwrap();
-
-        // Body-only: a.Leaf keeps its (empty) params ⇒ no cascade.
-        let body = old.clone();
-        let stage1 = BTreeSet::from(["a/a.go".to_string()]);
-        assert!(
-            extra_cascade_targets(&dir, &root, &body, &stage1).is_empty(),
-            "a body-only change must not cascade"
-        );
-
-        // Signature change: a.Leaf gains a param ⇒ b and c cascade.
-        let mut sig = old.clone();
-        sig.nodes.get_mut("scratch/a.Leaf").unwrap().params = vec!["int".into()];
-        let extra = extra_cascade_targets(&dir, &root, &sig, &stage1);
-        assert!(extra.contains("b/b.go"), "{extra:?}");
-        assert!(extra.contains("c/c.go"), "{extra:?}");
-        assert!(!extra.contains("a/a.go"), "the seed is already stage-1");
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     #[ignore = "e2e tier: real I/O (temp dir/state files/git/database); run via cargo test-e2e"]
     fn no_previous_export_forces_full_scan_only_when_filtering() {
         // Eligibility is the previous DATABASE rule (feedback-92), asserted
@@ -552,15 +469,11 @@ mod e2e {
         // (c) the baseline rows still land after the runs, and re-running with a
         // target set replaces the go fact set with an identical whole-language
         // set — a reused unit's fragment/inputs digest stay unchanged.
-        let id = worktree_id(&scan_root);
         assert!(
             Manifest::load(&store_b, &scan_root).is_some(),
             "manifest row"
         );
         assert!(ScanRecord::load(&store_b, &scan_root).is_some(), "scan row");
-        assert!(b.deps(id).is_some(), "deps row");
-        assert!(b.signatures(id).is_some(), "signatures row");
-        assert!(b.overloads(id).is_some(), "overloads row");
         let digest_a = digest_of("src/a.go");
         let (before, before_root) = b
             .reuse(
@@ -627,12 +540,9 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An incremental `record` merges the target-only delta
-    /// graph into the full baseline's persisted index — the merged
-    /// `deps.json`/`signatures.json`/`overloads.json` reproduce a full-graph
-    /// `State::from_graph` rebuild — and replaces each TOUCHED language's stored
-    /// fact set wholesale from the delta graph (units, refs and scaffolding, so
-    /// the pre-delta scaffolding row under the old digest is dropped and the new
+    /// An incremental `record` replaces each TOUCHED language's stored fact set
+    /// wholesale from the delta graph (units, refs and scaffolding, so the
+    /// pre-delta scaffolding row under the old digest is dropped and the new
     /// scaffolding is keyed under the moved input digest) while a SKIPPED
     /// language's whole fact set (units, refs, scaffolding) stays byte-identical.
     /// Real temp-dir FactStore — e2e by the boundaries law.
@@ -828,92 +738,6 @@ mod e2e {
         )
         .unwrap();
 
-        let id = worktree_id(&scan_root);
-        let persisted = FactStore::at(store_root.clone()).load();
-        assert!(persisted.deps(id).is_some(), "deps row");
-        assert!(persisted.signatures(id).is_some(), "signatures row");
-        assert!(persisted.overloads(id).is_some(), "overloads row");
-
-        // The full NEW graph the delta is a target-only slice of: the same tree
-        // with `src/old.go` gone and the two targets re-declared.
-        let mut full = Graph::default();
-        let mut a = located(NodeKind::Function, &abs("src/a.go"));
-        a.params = vec!["int".into()];
-        full.nodes.insert("go.svc.A".into(), a);
-        full.nodes.insert(
-            "go.svc.B".into(),
-            located(NodeKind::Function, &abs("src/b.go")),
-        );
-        let mut c = located(NodeKind::Function, &abs("src/c.go"));
-        c.params = vec!["string".into()];
-        full.nodes.insert("go.mixed.C".into(), c);
-        full.nodes.insert(
-            "go.mixed.D".into(),
-            located(NodeKind::Function, &abs("src/d.go")),
-        );
-        full.nodes.insert(
-            "java.core.J".into(),
-            located(NodeKind::Function, &abs("src/J.java")),
-        );
-        full.calls.insert(("go.svc.A".into(), "go.svc.B".into()));
-        full.calls.insert(("go.svc.B".into(), "go.svc.A".into()));
-        full.calls
-            .insert(("go.mixed.C".into(), "go.mixed.D".into()));
-        full.calls
-            .insert(("go.mixed.D".into(), "go.mixed.C".into()));
-        let truth = State::from_graph(&full, &scan_root);
-
-        // The merged index reproduces the full-graph rebuild. Dep edges and
-        // signatures compare directly; overload scopes are sorted on the merge
-        // path, so compare their members as SETS.
-        let merged = State::load(&store_root, &scan_root);
-        assert_eq!(merged.dep_edges_rel, truth.dep_edges_rel);
-        assert_eq!(merged.signatures, truth.signatures);
-        assert_eq!(merged.overloads.file_scopes, truth.overloads.file_scopes);
-        let scopes_as_sets = |index: &apg::impact::OverloadIndex| {
-            index
-                .scopes
-                .iter()
-                .map(|(scope, members)| {
-                    (
-                        scope.clone(),
-                        members.iter().cloned().collect::<BTreeSet<String>>(),
-                    )
-                })
-                .collect::<std::collections::BTreeMap<String, BTreeSet<String>>>()
-        };
-        assert_eq!(
-            scopes_as_sets(&merged.overloads),
-            scopes_as_sets(&truth.overloads)
-        );
-
-        // The target's own dependency entries are dropped and replaced from the
-        // delta (`src/a.go` no longer reaches the retired `old.go`, it now
-        // reaches `b.go` through the unchanged file's signature).
-        assert!(
-            merged
-                .dep_edges_rel
-                .contains(&("src/a.go".to_string(), "src/b.go".to_string()))
-        );
-        assert!(
-            !merged
-                .dep_edges_rel
-                .contains(&("src/a.go".to_string(), "src/old.go".to_string()))
-        );
-        // A surviving target's second-half entry (non-target `d.go` depend on
-        // target `c.go`) is kept.
-        assert!(
-            merged
-                .dep_edges_rel
-                .contains(&("src/d.go".to_string(), "src/c.go".to_string()))
-        );
-        // A dependency on the deleted/renamed-away file is gone.
-        assert!(
-            !merged
-                .dep_edges_rel
-                .contains(&("src/b.go".to_string(), "src/old.go".to_string()))
-        );
-
         // The touched `go` fact set is replaced wholesale from the delta graph:
         // its scaffolding is exactly the delta's extraction — `go.root` (no
         // delta file) and `go.retired` (gone with its file) are absent, and each
@@ -1016,10 +840,8 @@ mod e2e {
         );
 
         // An empty-target delta scan (no frontend spawned, authored-only delta
-        // graph) still takes the delta-merge arm: the stored deps/signatures/
-        // overloads and the scaffolding survive instead of being wiped by a
-        // full-scan `State::from_graph` over the empty graph.
-        let state_before = State::load(&store_root, &scan_root);
+        // graph) still keeps the touched language's scaffolding and the skipped
+        // language's fact set instead of wiping them.
         record(
             &store_root,
             &cache_key,
@@ -1031,20 +853,6 @@ mod e2e {
             true,
         )
         .unwrap();
-        let state_after = State::load(&store_root, &scan_root);
-        assert_eq!(
-            state_after.dep_edges_rel, state_before.dep_edges_rel,
-            "an empty-target delta keeps the stored dep edges"
-        );
-        assert_eq!(
-            state_after.signatures, state_before.signatures,
-            "an empty-target delta keeps the stored signatures"
-        );
-        assert_eq!(
-            scopes_as_sets(&state_after.overloads),
-            scopes_as_sets(&state_before.overloads),
-            "an empty-target delta keeps the stored overloads"
-        );
         let after_empty = FactStore::at(store_root.clone()).load();
         assert_eq!(
             after_empty
@@ -1169,7 +977,6 @@ mod e2e {
         // set, so the whole ps language re-emits, while a non-ps change leaves
         // the ps fact set complete and pulls in no ps file.
         use apg::cache::{CacheKey, Manifest, ModuleScaffolding, ScanConfigKey};
-        use apg::impact::OverloadIndex;
         use std::collections::BTreeMap;
 
         let config = ScanConfigKey {
@@ -1197,8 +1004,7 @@ mod e2e {
                 .to_string()
         };
         // A fresh scratch repo per case: the committed tree, its recorded
-        // manifest + ScanRecord, the persisted overload state and a clean
-        // previous database.
+        // manifest + ScanRecord and a clean previous database.
         let fixture = |tag: &str| {
             let dir =
                 std::env::temp_dir().join(format!("apg-ps-widen-{}-{tag}", std::process::id()));
@@ -1312,24 +1118,6 @@ mod e2e {
             .save(&store)
             .unwrap();
 
-            let mut g = Graph::default();
-            g.nodes.insert(
-                "ps.a.ps1.F".into(),
-                located(
-                    NodeKind::Function,
-                    &repo_dir.join("a.ps1").to_string_lossy(),
-                ),
-            );
-            g.nodes.insert(
-                "go.x.X".into(),
-                located(NodeKind::Function, &repo_dir.join("x.go").to_string_lossy()),
-            );
-            State {
-                overloads: OverloadIndex::from_graph(&g, &repo_dir),
-                ..Default::default()
-            }
-            .save(&store, &repo_dir)
-            .unwrap();
             apg::testutil::touch_db(&apg_root);
             (dir, repo_dir, apg_root, repo)
         };
@@ -2820,31 +2608,29 @@ mod e2e {
     }
 
     /// The changed-tree per-language spawn selection: a scan spawns only the
-    /// installed frontends whose language owns a stage-1 target — the
-    /// changed/removed paths mapped through `language_of` plus the manifest claim
-    /// selector (`manifest_language`), bucketed by `language_bucket` — then only
-    /// the cascade and whole-language target languages in stage 2; a skipped
-    /// language's facts and module scaffolding survive from the fact store, and
-    /// each targeted scan's database equals a `--force` rebuild on every table.
+    /// installed frontends whose language owns a changed/added/removed file — the
+    /// changed paths mapped through `language_of` plus the manifest claim selector
+    /// (`manifest_language`), bucketed by `language_bucket` — in a single spawn
+    /// round (no signature-cascade round and no whole-language widening); a
+    /// skipped language's facts and module scaffolding survive from the fact
+    /// store, and each targeted scan's database equals a `--force` rebuild on
+    /// every table.
     ///
     /// A scratch `/tmp` Go + SQL tree (plus the fixture's `README.md` and
     /// `.gitignore`) has four installed present-file languages — `go`, `sql`,
-    /// `md`, `misc` — and a Go reverse-dependency cut (`b/b.go` calls `a/a.go`'s
-    /// untouched `Keep`, so `a/a.go`'s `Leaf` signature change cascades to
-    /// `b/b.go`). Four changed-tree arms:
+    /// `md`, `misc`. Four changed-tree arms:
     ///
     /// 1. a `README.md` edit — the plain changed-path mapping: only `md` spawns,
     ///    while the skipped `go`/`sql`/`misc` facts and module scaffolding
     ///    survive from the store;
     /// 2. a `go.mod` edit — the manifest claim selector: `misc` from `language_of`
     ///    plus `go` from `manifest_language`, so only `go` and `misc` spawn;
-    /// 3. a Go `Leaf` signature change — stage 1 spawns only `go`, the signature
-    ///    early cutoff cascades to `b/b.go`, and stage 2 re-spawns only `go`;
-    /// 4. a Go `Leaf` signature change beside a removed `Db/Other.sql` — stage 1
-    ///    spawns `go` and `sql`; the cascade pulls `b/b.go` and the SQL
-    ///    whole-language widening pulls the tracked `.sql` files, so stage 2
-    ///    re-spawns only `go` and `sql` (never `md`/`misc`), and the deleted
-    ///    file's rows are gone.
+    /// 3. a Go `Leaf` signature change — only `go` spawns, once (no cascade round
+    ///    re-spawns the language);
+    /// 4. a Go `Leaf` signature change beside a removed `Db/Other.sql` — `go`
+    ///    (the changed language) and `sql` (the removed file's language) spawn
+    ///    once each in a single round (never `md`/`misc`, and no whole-language
+    ///    SQL widening round), and the deleted file's rows are gone.
     ///
     /// Every targeted scan's database must equal a `--force` rebuild of the same
     /// tree row for row across every node and rel table. Scratch `/tmp` repo +
@@ -2971,29 +2757,6 @@ mod e2e {
                         .map(str::to_string)
                 })
                 .collect()
-        };
-        // The spawns split at the signature-cascade line: stage 1 before it,
-        // stage 2 after it (and whether the cascade line appeared at all).
-        let cascade_spawns = |log: &str| -> (Vec<String>, Vec<String>, bool) {
-            let (mut before, mut after) = (Vec::new(), Vec::new());
-            let mut cascaded = false;
-            for line in log.lines() {
-                if line.contains("signature change cascades to") {
-                    cascaded = true;
-                    continue;
-                }
-                if let Some(lang) = line
-                    .strip_prefix("[scan] running ")
-                    .and_then(|rest| rest.strip_suffix(" frontend..."))
-                {
-                    if cascaded {
-                        after.push(lang.to_string());
-                    } else {
-                        before.push(lang.to_string());
-                    }
-                }
-            }
-            (before, after, cascaded)
         };
         let db_fqns = |query: &str| -> BTreeSet<String> {
             let db =
@@ -3125,10 +2888,6 @@ mod e2e {
             vec!["md".to_string()],
             "a README.md edit must spawn only the md frontend; go, sql and misc are skipped: {log}"
         );
-        assert!(
-            !log.contains("signature change cascades to"),
-            "a README.md edit must not cascade: {log}"
-        );
         let languages = db_fqns("MATCH (n:Language) RETURN n.fqn");
         for lang in ["go", "sql", "md", "misc"] {
             assert!(
@@ -3211,27 +2970,22 @@ mod e2e {
         );
         assert_force_equal("go.mod edit");
 
-        // ---- (3) The signature cascade: stage 1 go, stage 2 go ------------
+        // ---- (3) A signature change: one go spawn, no cascade round --------
         repo.write(
             "a/a.go",
             "package a\n\nfunc Leaf(x, y int) int { return x + y }\n\nfunc Keep() int { return 42 }\n",
         );
         repo.commit_all("change the Leaf signature");
         let log = scan(&["scan", "."]);
-        let (stage1, stage2, cascaded) = cascade_spawns(&log);
         assert!(
-            cascaded && log.contains("[scan] signature change cascades to 1 dependent file(s)"),
-            "the Leaf signature change must cascade to the one dependent file b/b.go: {log}"
+            log.contains("[scan] incremental:"),
+            "the Leaf signature edit must take the delta path: {log}"
         );
         assert_eq!(
-            stage1,
+            spawns(&log),
             vec!["go".to_string()],
-            "stage 1 must spawn only the changed language go: {log}"
-        );
-        assert_eq!(
-            stage2,
-            vec!["go".to_string()],
-            "stage 2 must re-spawn only the cascade language go: {log}"
+            "a Go signature edit must spawn only the changed language go, in one round (no \
+             cascade re-spawn): {log}"
         );
         let languages = db_fqns("MATCH (n:Language) RETURN n.fqn");
         assert!(
@@ -3252,9 +3006,9 @@ mod e2e {
             fact_unit_present("sql", "Db/Orders.sql"),
             "the skipped sql fact unit must survive in the store"
         );
-        assert_force_equal("signature change cascade");
+        assert_force_equal("signature change");
 
-        // ---- (4) Cascade + whole-language sql widening + removed path ------
+        // ---- (4) Changed language + removed file: one go+sql round ----------
         repo.write(
             "a/a.go",
             "package a\n\nfunc Leaf(x, y, z int) int { return x + y + z }\n\nfunc Keep() int { return 42 }\n",
@@ -3268,31 +3022,23 @@ mod e2e {
         }
         repo.commit_all("change the Leaf signature and delete Other.sql");
         let log = scan(&["scan", "."]);
-        let (stage1, stage2, cascaded) = cascade_spawns(&log);
         assert!(
-            cascaded && log.contains("[scan] signature change cascades to 1 dependent file(s)"),
-            "the Leaf signature change must cascade to b/b.go: {log}"
+            log.contains("[scan] incremental:"),
+            "the signature+delete edit must take the delta path: {log}"
         );
         assert_eq!(
-            stage1,
+            spawns(&log),
             vec!["go".to_string(), "sql".to_string()],
-            "stage 1 must spawn go (changed signature) and sql (the removed .sql path): {log}"
-        );
-        assert_eq!(
-            stage2,
-            vec!["go".to_string(), "sql".to_string()],
-            "stage 2 must re-spawn only the cascade language go and the whole-language sql \
-             target language, never md/misc: {log}"
-        );
-        assert!(
-            !spawns(&log)
-                .iter()
-                .any(|lang| lang == "md" || lang == "misc"),
-            "the skipped md and misc frontends must never spawn: {log}"
+            "go (the changed language) and sql (the removed file's language) must spawn once \
+             each in a single round, never md/misc: {log}"
         );
         assert!(
             db_fqns("MATCH (f:File {fqn: 'Db/Other.sql'}) RETURN f.fqn").is_empty(),
             "the deleted Db/Other.sql rows must be gone from the database"
+        );
+        assert!(
+            db_fqns("MATCH (f:File {fqn: 'Db/Orders.sql'}) RETURN f.fqn").contains("Db/Orders.sql"),
+            "the surviving Db/Orders.sql must remain in the database"
         );
         let languages = db_fqns("MATCH (n:Language) RETURN n.fqn");
         assert!(
@@ -3308,7 +3054,7 @@ mod e2e {
             fact_unit_present("md", "README.md"),
             "the skipped md fact unit must survive in the store"
         );
-        assert_force_equal("cascade + whole-language sql");
+        assert_force_equal("signature change + removed file");
 
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
@@ -3804,13 +3550,15 @@ mod e2e {
     /// skipped languages' reused facts and module scaffolding.
     ///
     /// A scratch `/tmp` Go + Markdown tree (plus the fixture's `.gitignore`
-    /// misc stream) is cold-scanned, then one Go file is edited, one Go file
-    /// removed and one Go file added. The non-force changed-tree scan must take
-    /// the incremental path and spawn only the Go frontend; its published
-    /// `db.lbug` is copied aside, then a `--force` scan of the same tree into the
-    /// repo's own `db.lbug` is compared against it. The oracle serialises every
-    /// row of every table with its multiplicity (the wall-clock `Scan`
-    /// `scanned_at` and the rel properties encoding normalised), and a
+    /// misc stream) is cold-scanned, then a Go function's signature is changed
+    /// (a new parameter on `Leaf`, with its caller in `b/b.go` updated), one Go
+    /// file removed and one Go file added. The non-force changed-tree scan must
+    /// take the incremental path and spawn only the Go frontend in one spawn
+    /// round (no signature-cascade round and no second-language re-spawn); its
+    /// published `db.lbug` is copied aside, then a `--force` scan of the same
+    /// tree into the repo's own `db.lbug` is compared against it. The oracle
+    /// serialises every row of every table with its multiplicity (the wall-clock
+    /// `Scan` `scanned_at` and the rel properties encoding normalised), and a
     /// non-vacuity check requires the oracle to see populated tables and actual
     /// rows rather than an empty-table equality.
     /// Scratch `/tmp` repo + candidate binary + spawned Go frontend: e2e.
@@ -3945,12 +3693,19 @@ mod e2e {
             "the cold scan must full-load: {cold_log}"
         );
 
-        // Change one language's files: edit a/a.go, delete d/old.go, add
-        // d/new.go; Markdown and misc files stay untouched.
+        // Change one language's files: change Leaf's signature in a/a.go (with
+        // its caller in b/b.go updated), delete d/old.go, add d/new.go;
+        // Markdown and misc files stay untouched.
         repo.write(
             "a/a.go",
             "package a\n\n// Item is the struct the changed package exports.\n\
-             type Item struct{ N int }\n\nfunc Leaf() int { return 2 }\n",
+             type Item struct{ N int }\n\nfunc Leaf(n int) int { return n + 1 }\n",
+        );
+        repo.write(
+            "b/b.go",
+            "package b\n\nimport (\n\t\"fmt\"\n\n\t\"scratch/a\"\n)\n\n\
+             func Use() a.Item {\n\tvar it a.Item\n\tit.N = a.Leaf(1)\n\t\
+             fmt.Sprint(it)\n\treturn it\n}\n",
         );
         std::fs::remove_file(repo.root.join("d/old.go")).expect("delete d/old.go");
         {
@@ -3964,7 +3719,7 @@ mod e2e {
         assert!(repo.is_clean(), "the changed tree must be clean");
 
         // A non-force changed-tree scan takes the incremental path and spawns
-        // only the changed language's frontend.
+        // only the changed language's frontend, in one round.
         let log = scan(&["scan", "."]);
         assert!(
             log.contains("[scan] incremental:"),
@@ -3977,7 +3732,8 @@ mod e2e {
         assert_eq!(
             spawns(&log),
             vec!["go".to_string()],
-            "a Go-only change must spawn only the Go frontend, sparing md/misc: {log}"
+            "the signature-change edit must spawn only the changed language go, once in one \
+             round (no cascade re-spawn), sparing md/misc: {log}"
         );
 
         // Copy the incremental scan's published database aside so the --force
