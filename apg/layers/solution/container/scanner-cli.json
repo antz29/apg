@@ -506,6 +506,11 @@
       "kind": "contains",
       "target": "solution.component.language-spawn-selector",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.language-fact-set-reuse",
+      "properties": {}
     }
   ],
   "in": [

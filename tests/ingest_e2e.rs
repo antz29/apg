@@ -1608,19 +1608,23 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// requirements.requirement.reused-stream-reproduces-every-node: a reused
-    /// stream is reconstructible only from a scaffolding record addressed by
-    /// exactly the file set that stream observed. A language with no such record
-    /// is promoted into the target set by `prepare`, so its frontend runs and
-    /// records the scaffolding it emits — the scan never skips it and pass 2b
-    /// never replays a `Language` root and modules nothing attests. A record
-    /// keyed on the exact observed digest keeps the same language skipped, so
-    /// the promotion is keyed on the record's absence, never a blanket re-run.
+    /// requirements.requirement.reused-stream-reproduces-every-node: `prepare`
+    /// judges a language's stored fact set complete as a whole — its file units
+    /// and refs match its observed file set and its module scaffolding is
+    /// present, rooted at the language and keyed on that observed inputs digest.
+    /// A language whose fact set is absent or incomplete (no scaffolding record
+    /// for its exact observed inputs) is promoted into the target set, so its
+    /// frontend runs and records the scaffolding it emits — the scan never skips
+    /// it and pass 2b never replays a `Language` root and modules nothing
+    /// attests. A complete fact set (units, refs and a rooted scaffolding record)
+    /// keeps the same language skipped, so the promotion is keyed on whole-
+    /// language completeness, never a blanket re-run.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch git repo/shared fact store/db.lbug); run via cargo test-e2e"]
     fn reused_stream_without_its_record_runs_that_frontend() {
         use apg::cache::{
             CacheKey, FactStore, FileFragment, Manifest, ModuleScaffolding, ScanConfigKey,
+            language_fact_set_complete,
         };
         use apg::delta::ScanRecord;
         use apg::testutil::{Repo, touch_db};
@@ -1631,11 +1635,14 @@ mod e2e {
         };
         let cache_key = CacheKey::compute(&config);
 
-        // A recorded scan of a scratch checkout carrying a per-file fact unit for
-        // every manifest entry, plus (when `seed_yaml_record`) a `yaml`
-        // scaffolding record under the exact digest of the yaml file set that
-        // scan observed. `docs/a.md` is then edited, so `md` is the only changed
-        // language and `yaml` is the stream whose record `prepare` consults.
+        // A recorded scan of a scratch checkout carrying a complete fact set for
+        // each configured language — a per-file unit for every observed file, the
+        // language refs for that observed file set, and rooted module scaffolding
+        // under the exact observed inputs digest. `seed_yaml_record` controls only
+        // the yaml scaffolding record: case (1) omits it, leaving yaml's fact set
+        // incomplete with its units and refs intact. `docs/a.md` is then edited,
+        // so `md` is the only changed language and `yaml` is the stream `prepare`
+        // judges for reuse.
         let prepare_after_md_edit = |tag: &str, seed_yaml_record: bool| {
             let repo = Repo::new(tag);
             repo.write("docs/a.md", "# A\n\nfirst\n");
@@ -1648,33 +1655,66 @@ mod e2e {
             let manifest = Manifest::build(&repo.root);
             manifest.save(&store_root).unwrap();
             let mut store = FactStore::at(store_root.clone()).load();
+            // The observed file set per configured language, pruning the
+            // tool-owned `apg/` layout and `.terraform` trees exactly as
+            // `prepare` does.
+            let mut observed_by_lang: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
             for (rel, oid) in &manifest.entries {
-                let frag = FileFragment {
-                    rel_path: rel.clone(),
-                    blob_oid: oid.clone(),
-                    lang: apg::incremental::language_of(rel).to_string(),
-                    ..Default::default()
-                };
-                store
-                    .put(&frag, &repo.root.to_string_lossy(), &cache_key)
-                    .unwrap();
+                if rel == "apg"
+                    || rel.starts_with("apg/")
+                    || rel
+                        .split('/')
+                        .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
+                {
+                    continue;
+                }
+                let lang = apg::incremental::language_of(rel);
+                if config.languages.iter().any(|l| l.as_str() == lang) {
+                    observed_by_lang
+                        .entry(lang.to_string())
+                        .or_default()
+                        .insert(rel.clone(), oid.clone());
+                }
+            }
+            for (lang, observed) in &observed_by_lang {
+                for (rel, oid) in observed {
+                    let frag = FileFragment {
+                        rel_path: rel.clone(),
+                        blob_oid: oid.clone(),
+                        lang: lang.clone(),
+                        ..Default::default()
+                    };
+                    store
+                        .put(&frag, &repo.root.to_string_lossy(), &cache_key)
+                        .unwrap();
+                }
+                store.put_language_refs(lang, &cache_key, observed).unwrap();
+                if lang.as_str() != "yaml" || seed_yaml_record {
+                    let module = observed
+                        .keys()
+                        .next()
+                        .map(|rel| match rel.rsplit_once('/') {
+                            Some((dir, _)) => format!("{lang}.{dir}"),
+                            None => lang.clone(),
+                        })
+                        .unwrap_or_else(|| lang.clone());
+                    let digest = ModuleScaffolding::inputs_digest(lang, &manifest.entries);
+                    store
+                        .put_scaffolding(
+                            lang,
+                            &ModuleScaffolding {
+                                modules: vec![module.clone()],
+                                languages: vec![lang.clone()],
+                                language_edges: vec![(lang.clone(), module)],
+                                ..Default::default()
+                            },
+                            &cache_key,
+                            &digest,
+                        )
+                        .unwrap();
+                }
             }
             let yaml_digest = ModuleScaffolding::inputs_digest("yaml", &manifest.entries);
-            if seed_yaml_record {
-                store
-                    .put_scaffolding(
-                        "yaml",
-                        &ModuleScaffolding {
-                            modules: vec!["yaml".into()],
-                            languages: vec!["yaml".into()],
-                            language_edges: vec![("yaml".into(), "yaml".into())],
-                            ..Default::default()
-                        },
-                        &cache_key,
-                        &yaml_digest,
-                    )
-                    .unwrap();
-            }
             store.save_index().unwrap();
             ScanRecord {
                 sha,
@@ -1698,9 +1738,10 @@ mod e2e {
             (repo.root, store, yaml_digest, prepared, reused)
         };
 
-        // (1) No record for yaml's exact inputs: the stream cannot be
-        // reconstructed, so prepare promotes the yaml files into the target set
-        // and the yaml frontend runs instead.
+        // (1) No scaffolding record for yaml's observed inputs leaves yaml's
+        // fact set incomplete (its units and refs are present), so prepare
+        // promotes the yaml files into the target set and the yaml frontend runs
+        // instead.
         let (root, store, yaml_digest, prepared, reused) =
             prepare_after_md_edit("p3-run-frontend-absent", false);
         assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
@@ -1709,15 +1750,33 @@ mod e2e {
             "the edited md file is the stage-1 target: {:?}",
             prepared.targets_rel
         );
+        let yaml_observed: BTreeMap<String, String> = prepared
+            .manifest
+            .entries
+            .iter()
+            .filter(|(rel, _)| apg::incremental::language_of(rel) == "yaml")
+            .map(|(rel, oid)| (rel.clone(), oid.clone()))
+            .collect();
+        let yaml_set = store.language_fact_set("yaml", &cache_key);
+        assert!(
+            yaml_set
+                .as_ref()
+                .is_some_and(|set| set.scaffolding.is_none()),
+            "the fixture must seed yaml's units and refs without its scaffolding record: {yaml_set:?}"
+        );
+        assert!(
+            !language_fact_set_complete("yaml", yaml_set.as_ref(), &yaml_observed),
+            "a yaml fact set without its scaffolding record is incomplete as a whole"
+        );
         assert!(
             store
                 .scaffolding("yaml", &cache_key, &yaml_digest)
                 .is_none(),
-            "the fixture must hold no yaml record for the observed file set"
+            "the fixture must hold no yaml scaffolding record for the observed file set"
         );
         assert!(
             prepared.targets_rel.contains("conf/app.yaml"),
-            "a language with no record for its exact inputs must run its frontend: {:?}",
+            "a language whose fact set is incomplete must run its frontend: {:?}",
             prepared.targets_rel
         );
         assert!(
@@ -1726,26 +1785,55 @@ mod e2e {
         );
         let _ = std::fs::remove_dir_all(root);
 
-        // (2) A record keyed on the exact observed digest keeps yaml skipped, so
-        // it is reused rather than re-emitted: the promotion is not a blanket
-        // re-run of every language.
+        // (2) A complete yaml fact set — units, refs and a rooted scaffolding
+        // record keyed on the observed inputs digest — keeps yaml skipped, so it
+        // is reused rather than re-emitted: the promotion is not a blanket re-run
+        // of every language.
         let (root, store, yaml_digest, prepared, reused) =
             prepare_after_md_edit("p3-run-frontend-record", true);
         assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
+        let yaml_observed: BTreeMap<String, String> = prepared
+            .manifest
+            .entries
+            .iter()
+            .filter(|(rel, _)| apg::incremental::language_of(rel) == "yaml")
+            .map(|(rel, oid)| (rel.clone(), oid.clone()))
+            .collect();
+        let yaml_set = store
+            .language_fact_set("yaml", &cache_key)
+            .expect("the fixture must seed a yaml fact set");
+        assert!(
+            language_fact_set_complete("yaml", Some(&yaml_set), &yaml_observed),
+            "the fixture must seed a complete yaml fact set: {yaml_set:?}"
+        );
         assert!(
             store
                 .scaffolding("yaml", &cache_key, &yaml_digest)
                 .is_some(),
-            "the fixture must hold a yaml record for the observed file set"
+            "the fixture must hold a yaml scaffolding record for the observed file set"
+        );
+        let md_observed: BTreeMap<String, String> = prepared
+            .manifest
+            .entries
+            .iter()
+            .filter(|(rel, _)| apg::incremental::language_of(rel) == "md")
+            .map(|(rel, oid)| (rel.clone(), oid.clone()))
+            .collect();
+        let md_set = store
+            .language_fact_set("md", &cache_key)
+            .expect("the fixture must seed an md fact set");
+        assert!(
+            !language_fact_set_complete("md", Some(&md_set), &md_observed),
+            "the edited md file leaves md's stored fact set incomplete against its observed files"
         );
         assert!(
             !prepared.targets_rel.contains("conf/app.yaml"),
-            "a record for the exact inputs keeps the stream skipped: {:?}",
+            "a complete fact set keeps the stream skipped: {:?}",
             prepared.targets_rel
         );
         assert!(
             reused.contains("conf/app.yaml"),
-            "the recorded stream stays a reuse candidate: {reused:?}"
+            "a complete fact set stays a reuse candidate: {reused:?}"
         );
         let _ = std::fs::remove_dir_all(root);
     }

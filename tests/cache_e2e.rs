@@ -1992,8 +1992,9 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// One `FactProbe` snapshot answers `has_unit`, `candidate` and `is_empty`
-    /// identically to the per-call `FactStore` probes over the same store.
+    /// One `FactProbe` snapshot answers `has_unit`, `candidate`, `is_empty`,
+    /// `language_fact_set` and `language_unit_fragments` identically to the
+    /// per-call `FactStore` probes over the same store.
     #[test]
     #[ignore = "e2e tier: real I/O (store on disk); run via cargo test-e2e"]
     fn fact_probe_batch_matches_per_call_probes() {
@@ -2003,7 +2004,7 @@ mod e2e {
         let cache_key = CacheKey::compute(&ScanConfigKey::default());
         let mut store = FactStore::at(dir.join("facts"));
 
-        let fragment = |abs: &str, rel: &str, oid: &str| {
+        let fragment = |abs: &str, rel: &str, oid: &str, lang: &str| {
             let mut g = Graph::default();
             g.nodes.insert(
                 abs.to_string(),
@@ -2019,10 +2020,11 @@ mod e2e {
                     ..Node::default()
                 },
             );
-            FileFragment::from_graph(&g, abs, rel, oid, "go")
+            FileFragment::from_graph(&g, abs, rel, oid, lang)
         };
-        let frag_a = fragment("/w/a.go", "a.go", "oid-a");
-        let frag_b = fragment("/w/b.go", "b.go", "oid-b");
+        let frag_a = fragment("/w/a.go", "a.go", "oid-a", "go");
+        let frag_b = fragment("/w/b.go", "b.go", "oid-b", "go");
+        let frag_c = fragment("/w/C.java", "C.java", "oid-c", "java");
 
         // An empty store: the snapshot and the per-call probes agree.
         let empty_probe = store.probe_batch();
@@ -2103,6 +2105,176 @@ mod e2e {
             Some((frag_b.clone(), "/w".to_string()))
         );
 
+        // A held snapshot also answers the per-language fact-set probes
+        // identically to the per-call `FactStore` probes: the whole language
+        // fact set (units, refs and scaffolding) and that language's decoded
+        // unit fragments agree, and a language's probes exclude every other
+        // language's rows.
+        let go_refs: std::collections::BTreeMap<String, String> = [
+            ("a.go".to_string(), "oid-a".to_string()),
+            ("b.go".to_string(), "oid-b".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let go_scaffolding = ModuleScaffolding {
+            modules: vec!["go.mod".to_string()],
+            edges: Vec::new(),
+            languages: vec!["go".to_string()],
+            language_edges: vec![("go".to_string(), "go.mod".to_string())],
+            files: std::collections::BTreeMap::new(),
+        };
+        let java_refs: std::collections::BTreeMap<String, String> =
+            [("C.java".to_string(), "oid-c".to_string())]
+                .into_iter()
+                .collect();
+        let java_scaffolding = ModuleScaffolding {
+            modules: vec!["java.app".to_string()],
+            edges: Vec::new(),
+            languages: vec!["java".to_string()],
+            language_edges: vec![("java".to_string(), "java.app".to_string())],
+            files: std::collections::BTreeMap::new(),
+        };
+        store.put(&frag_c, "/w", &cache_key).unwrap();
+        store.put_language_refs("go", &cache_key, &go_refs).unwrap();
+        store
+            .put_scaffolding(
+                "go",
+                &go_scaffolding,
+                &cache_key,
+                &ModuleScaffolding::inputs_digest("go", &go_refs),
+            )
+            .unwrap();
+        store
+            .put_language_refs("java", &cache_key, &java_refs)
+            .unwrap();
+        store
+            .put_scaffolding(
+                "java",
+                &java_scaffolding,
+                &cache_key,
+                &ModuleScaffolding::inputs_digest("java", &java_refs),
+            )
+            .unwrap();
+        store.save_index().unwrap();
+
+        let go_set = LanguageFactSet {
+            lang: "go".to_string(),
+            units: go_refs.clone(),
+            scaffolding: Some(go_scaffolding.clone()),
+            refs: go_refs.clone(),
+        };
+        let java_set = LanguageFactSet {
+            lang: "java".to_string(),
+            units: java_refs.clone(),
+            scaffolding: Some(java_scaffolding.clone()),
+            refs: java_refs.clone(),
+        };
+        let facts_snap = store.probe_batch();
+        for (lang, expected) in [("go", &go_set), ("java", &java_set)] {
+            assert_eq!(
+                facts_snap.language_fact_set(lang, &cache_key),
+                store.language_fact_set(lang, &cache_key),
+                "the snapshot's language_fact_set({lang}) agrees with the per-call probe"
+            );
+            assert_eq!(
+                facts_snap.language_fact_set(lang, &cache_key).as_ref(),
+                Some(expected),
+                "the snapshot's {lang} fact set is exactly that language's stored set"
+            );
+        }
+        assert_eq!(
+            facts_snap.language_fact_set("rust", &cache_key),
+            store.language_fact_set("rust", &cache_key),
+            "an unknown language is absent from the snapshot and the per-call probe"
+        );
+        assert!(facts_snap.language_fact_set("rust", &cache_key).is_none());
+
+        // The snapshot's one-pass language unit decode equals the per-call
+        // candidate probes for that language's stored units (sorted so the
+        // comparison is order-independent) and a fresh snapshot's decode.
+        let sorted_units = |mut units: Vec<(FileFragment, String)>| {
+            units.sort_by(|(a, _), (b, _)| {
+                (a.rel_path.as_str(), a.blob_oid.as_str())
+                    .cmp(&(b.rel_path.as_str(), b.blob_oid.as_str()))
+            });
+            units
+        };
+        let go_candidates = sorted_units(vec![
+            store
+                .candidate("go", "a.go", "oid-a", &cache_key)
+                .expect("go a.go candidate"),
+            store
+                .candidate("go", "b.go", "oid-b", &cache_key)
+                .expect("go b.go candidate"),
+        ]);
+        let java_candidates = sorted_units(vec![
+            store
+                .candidate("java", "C.java", "oid-c", &cache_key)
+                .expect("java C.java candidate"),
+        ]);
+        assert_eq!(
+            sorted_units(facts_snap.language_unit_fragments("go", &cache_key)),
+            go_candidates,
+            "the snapshot's go unit fragments equal the per-call candidate probes"
+        );
+        assert_eq!(
+            sorted_units(facts_snap.language_unit_fragments("java", &cache_key)),
+            java_candidates,
+            "the snapshot's java unit fragments equal the per-call candidate probes"
+        );
+        assert_eq!(
+            sorted_units(
+                store
+                    .probe_batch()
+                    .language_unit_fragments("go", &cache_key)
+            ),
+            go_candidates,
+            "a fresh snapshot's go unit fragments equal the per-call candidate probes"
+        );
+        assert!(
+            facts_snap
+                .language_unit_fragments("rust", &cache_key)
+                .is_empty(),
+            "an unknown language has no unit fragments in the snapshot"
+        );
+
+        // A write committed after the snapshot is opened stays invisible to its
+        // per-language fact-set probes too; a fresh snapshot sees it.
+        let frag_d = fragment("/w/d.go", "d.go", "oid-d", "go");
+        store.put(&frag_d, "/w", &cache_key).unwrap();
+        store.save_index().unwrap();
+        assert_eq!(
+            facts_snap.language_fact_set("go", &cache_key).as_ref(),
+            Some(&go_set),
+            "the held snapshot's go fact set ignores the later write"
+        );
+        assert_eq!(
+            sorted_units(facts_snap.language_unit_fragments("go", &cache_key)),
+            go_candidates,
+            "the held snapshot's go unit fragments ignore the later write"
+        );
+        let fresh_snap = store.probe_batch();
+        assert_eq!(
+            fresh_snap.language_fact_set("go", &cache_key),
+            store.language_fact_set("go", &cache_key),
+            "a fresh snapshot's language_fact_set agrees with the per-call probe after the write"
+        );
+        assert_eq!(
+            sorted_units(fresh_snap.language_unit_fragments("go", &cache_key)),
+            sorted_units(vec![
+                store
+                    .candidate("go", "a.go", "oid-a", &cache_key)
+                    .expect("go a.go candidate"),
+                store
+                    .candidate("go", "b.go", "oid-b", &cache_key)
+                    .expect("go b.go candidate"),
+                store
+                    .candidate("go", "d.go", "oid-d", &cache_key)
+                    .expect("go d.go candidate"),
+            ]),
+            "the fresh snapshot's go unit fragments equal the per-call probes, d.go included"
+        );
+
         // An unopenable store yields an inert probe, matching the per-call
         // probes' degradation: every probe misses and is_empty is true.
         let blocked = dir.join("blocked");
@@ -2121,6 +2293,16 @@ mod e2e {
             bad.candidate("go", "a.go", "oid-a", &cache_key)
         );
         assert!(inert.candidate("go", "a.go", "oid-a", &cache_key).is_none());
+        assert_eq!(
+            inert.language_fact_set("go", &cache_key),
+            bad.language_fact_set("go", &cache_key)
+        );
+        assert!(inert.language_fact_set("go", &cache_key).is_none());
+        assert_eq!(
+            inert.language_unit_fragments("go", &cache_key),
+            bad.probe_batch().language_unit_fragments("go", &cache_key)
+        );
+        assert!(inert.language_unit_fragments("go", &cache_key).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

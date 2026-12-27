@@ -132,11 +132,6 @@
     },
     {
       "kind": "implemented-by",
-      "target": "rust.apg.warm.warm_prepared",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
       "target": "rust.apg.pipeline.run_pipeline_with",
       "properties": {}
     },
@@ -178,11 +173,6 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.incremental.prepare.prepare_impl",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.warm.record_reproduces_language_modules",
       "properties": {}
     },
     {

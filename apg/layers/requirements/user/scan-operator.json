@@ -189,6 +189,36 @@
       "kind": "requires",
       "target": "requirements.requirement.spawn-verdict-is-a-pure-decision-table",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scanner-run-spares-other-language-fact-sets",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scanner-run-replaces-the-language-fact-set",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scanner-run-drops-superseded-fact-entries",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.language-fact-set-equals-a-full-scan",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.language-fact-set-completeness-is-per-language",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.prepare-targets-a-language-without-a-complete-fact-set",
+      "properties": {}
     }
   ],
   "in": []

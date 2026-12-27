@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "ps-widening-fixture-record-contents-unasserted",
-  "body": "`ps_change_narrows_targets_to_the_changed_file_set` seeds each modelled language's scaffolding record under its observed-set digest but asserts nothing about the record's contents; the scenario pins the computed target set and reuse candidates, not the seeded record's modules or edges. Upgrade if a scaffolding-content regression must be pinned, or if the fixture must assert the seeded records themselves.",
+  "body": "`ps_change_narrows_targets_to_the_changed_file_set` seeds each modelled language's refs rows and rooted scaffolding record under its observed-set digest but asserts nothing about the record's contents directly; the scenario pins the computed target set and reuse candidates through the completeness outcome, not the seeded record's modules, edges or refs. Upgrade if a scaffolding- or ref-content regression must be pinned directly, or if the fixture must assert the seeded records themselves.",
   "properties": {},
   "out": [
     {

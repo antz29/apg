@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "shared-fact-store",
-  "body": "The repository-wide derived fact store: one redb database at `<git-common-dir>/apg/facts.db`, shared by every worktree and branch, holding content-addressed bodies with per-worktree refs and scan records.",
+  "body": "The repository-wide derived fact store: one redb database at `<git-common-dir>/apg/facts.db`, shared by every worktree and branch, holding one current fact set per language with content-addressed bodies, per-worktree refs and scan records.",
   "properties": {
     "kind": "entity"
   },
@@ -37,6 +37,11 @@
     {
       "kind": "reads",
       "source": "domain.service.skipped-language-reuse",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.fact-store-persistence",
       "properties": {}
     }
   ]

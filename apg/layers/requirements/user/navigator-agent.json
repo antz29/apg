@@ -1104,6 +1104,16 @@
       "kind": "requires",
       "target": "requirements.requirement.whole-base-delta-matches-the-forced-rebuild",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.prepare-targets-a-language-without-a-complete-fact-set",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.prepare-probes-no-fact-units-per-file",
+      "properties": {}
     }
   ],
   "in": []

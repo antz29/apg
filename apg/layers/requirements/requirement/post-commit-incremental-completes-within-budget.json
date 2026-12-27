@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "post-commit-incremental-completes-within-budget",
-  "body": "A post-commit incremental scan of this repository completes within fifteen seconds: only the frontends of languages with changed files spawn, and the re-emitted scope selects the full load or the splice.",
+  "body": "A post-commit incremental scan of this repository completes within fifteen seconds: only the frontends of languages with a changed file or an incomplete fact set spawn, and the re-emitted scope selects the full load or the splice.",
   "properties": {
     "feature": "scan-performance"
   },
@@ -16,6 +16,11 @@
     {
       "kind": "requires",
       "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-fact-set-reuse",
       "properties": {}
     }
   ]

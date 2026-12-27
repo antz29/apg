@@ -42,10 +42,10 @@ use anyhow::Result;
 
 use crate::cache::body;
 use crate::cache::store::{
-    Contention, FACTS_FORMAT_VERSION, ReadTxn, ScaffoldingKey, Store, UnitKey, WorktreeId,
-    WriteTxn, contention_error,
+    Contention, FACTS_FORMAT_VERSION, LanguageRefKey, ReadTxn, ScaffoldingKey, Store, UnitKey,
+    WorktreeId, WriteTxn, contention_error,
 };
-use crate::cache::{CacheKey, FileFragment, ModuleScaffolding};
+use crate::cache::{CacheKey, FileFragment, LanguageFactSet, ModuleScaffolding};
 use crate::graph::NodeKind;
 use crate::specs;
 
@@ -346,6 +346,41 @@ impl FactStore {
         self.write_txn()?.replace_refs(worktree, entries)
     }
 
+    /// Replaces one language's whole stored `path -> blob OID` language-refs
+    /// set, scoped by the language-ref key so every other language's fact set
+    /// is untouched. It joins the one held write transaction, committed by
+    /// [`Self::save_index`].
+    pub fn put_language_refs(
+        &self,
+        lang: &str,
+        cache_key: &CacheKey,
+        entries: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let key = LanguageRefKey {
+            format: FACTS_FORMAT_VERSION,
+            jsonl_schema: cache_key.jsonl_schema.clone(),
+            projection: cache_key.projection.clone(),
+            config_digest: cache_key.config.clone(),
+            lang: lang.to_string(),
+        };
+        self.write_txn()?.replace_language_refs(&key, entries)
+    }
+
+    /// Drops one language's whole stored fact set — every fact unit, module
+    /// scaffolding and language-refs row — scoped by the language-ref key so
+    /// every other language's fact set is untouched. It joins the one held
+    /// write transaction, committed by [`Self::save_index`].
+    pub fn drop_language_fact_set(&self, lang: &str, cache_key: &CacheKey) -> Result<()> {
+        let key = LanguageRefKey {
+            format: FACTS_FORMAT_VERSION,
+            jsonl_schema: cache_key.jsonl_schema.clone(),
+            projection: cache_key.projection.clone(),
+            config_digest: cache_key.config.clone(),
+            lang: lang.to_string(),
+        };
+        self.write_txn()?.drop_language_fact_set(&key)
+    }
+
     /// Applies only the changed refs rows for one worktree: upserts each
     /// `path -> OID`, removes each vanished path, joining the one held write
     /// transaction committed by [`Self::save_index`]. The open/contention
@@ -365,6 +400,31 @@ impl FactStore {
         self.read()
             .and_then(|read| read.refs(worktree).ok())
             .unwrap_or_default()
+    }
+
+    /// One language's whole stored `path -> blob OID` language-refs set, scoped
+    /// by the language-ref key so every other language's fact set is untouched;
+    /// empty when the store cannot be read (a cache miss).
+    pub fn language_refs(&self, lang: &str, cache_key: &CacheKey) -> BTreeMap<String, String> {
+        let key = LanguageRefKey {
+            format: FACTS_FORMAT_VERSION,
+            jsonl_schema: cache_key.jsonl_schema.clone(),
+            projection: cache_key.projection.clone(),
+            config_digest: cache_key.config.clone(),
+            lang: lang.to_string(),
+        };
+        self.read()
+            .and_then(|read| read.language_refs(&key).ok())
+            .unwrap_or_default()
+    }
+
+    /// One language's whole stored fact set under `cache_key`: its file units,
+    /// its module scaffolding and its language refs, assembled from the store's
+    /// one current set for that language. `None` when the store holds no fact
+    /// set for the language or cannot be read (a cache miss); no other
+    /// language's rows enter the set.
+    pub fn language_fact_set(&self, lang: &str, cache_key: &CacheKey) -> Option<LanguageFactSet> {
+        self.probe_batch().language_fact_set(lang, cache_key)
     }
 
     /// Persists one worktree's opaque scan row. It joins the one held write
@@ -514,6 +574,92 @@ impl FactProbe {
         let bytes = read.get_body(row.body).ok()??;
         let frag = body::decode::<FileFragment>(&bytes).ok()?;
         Some((frag, row.writer_root))
+    }
+
+    /// Decodes every stored unit row of one language under `cache_key` in one
+    /// pass over the held read transaction: each readable row yields its
+    /// decoded [`FileFragment`] beside the row's writing root (the pair
+    /// [`FactProbe::candidate`] returns), with `frag.rel_path`/`frag.blob_oid`
+    /// the row's key (`rel`, `oid`). A row whose body is missing or does not
+    /// decode is skipped (a cache miss, like every facade read); only rows
+    /// whose key carries this facts format, JSONL schema, projection, config
+    /// digest and language are selected, so no other language's rows enter
+    /// the result. Empty when the snapshot holds no such unit or cannot be
+    /// read.
+    pub fn language_unit_fragments(
+        &self,
+        lang: &str,
+        cache_key: &CacheKey,
+    ) -> Vec<(FileFragment, String)> {
+        let Some(read) = self.read.as_ref() else {
+            return Vec::new();
+        };
+        read.iter_units()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(key, _)| {
+                key.format == FACTS_FORMAT_VERSION
+                    && key.jsonl_schema == cache_key.jsonl_schema
+                    && key.projection == cache_key.projection
+                    && key.config_digest == cache_key.config
+                    && key.lang == lang
+            })
+            .filter_map(|(_, row)| {
+                let bytes = read.get_body(row.body).ok()??;
+                let frag = body::decode::<FileFragment>(&bytes).ok()?;
+                Some((frag, row.writer_root))
+            })
+            .collect()
+    }
+
+    /// One language's whole stored fact set under `cache_key` — its file units,
+    /// its module scaffolding and its language refs — over the held read
+    /// transaction, [`FactStore::language_fact_set`]'s selection. `None` when the
+    /// snapshot holds no fact set for the language or cannot be read (a cache
+    /// miss); no other language's rows enter the set.
+    pub fn language_fact_set(&self, lang: &str, cache_key: &CacheKey) -> Option<LanguageFactSet> {
+        let read = self.read.as_ref()?;
+        let refs = read
+            .language_refs(&LanguageRefKey {
+                format: FACTS_FORMAT_VERSION,
+                jsonl_schema: cache_key.jsonl_schema.clone(),
+                projection: cache_key.projection.clone(),
+                config_digest: cache_key.config.clone(),
+                lang: lang.to_string(),
+            })
+            .ok()?;
+        let units: BTreeMap<String, String> = read
+            .iter_units()
+            .ok()?
+            .into_iter()
+            .filter(|(key, _)| {
+                key.format == FACTS_FORMAT_VERSION
+                    && key.jsonl_schema == cache_key.jsonl_schema
+                    && key.projection == cache_key.projection
+                    && key.config_digest == cache_key.config
+                    && key.lang == lang
+            })
+            .map(|(key, _)| (key.rel, key.oid))
+            .collect();
+        // A scaffolding record is addressed by the digest of its language's
+        // observed file set, so only the row keyed on these refs belongs to this
+        // fact set.
+        let inputs_digest = ModuleScaffolding::inputs_digest(lang, &refs);
+        let scaffolding = read
+            .get_scaffolding(&FactStore::scaffolding_key(lang, cache_key, &inputs_digest))
+            .ok()
+            .flatten()
+            .and_then(|body| read.get_body(body).ok().flatten())
+            .and_then(|bytes| body::decode::<ModuleScaffolding>(&bytes).ok());
+        if units.is_empty() && refs.is_empty() && scaffolding.is_none() {
+            return None;
+        }
+        Some(LanguageFactSet {
+            lang: lang.to_string(),
+            units,
+            scaffolding,
+            refs,
+        })
     }
 
     /// True when the snapshot holds no units (or cannot be read) —

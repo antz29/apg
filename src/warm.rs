@@ -22,17 +22,17 @@ use crate::{cache, delta, git, graph, incremental};
 /// row written by any worktree — building its manifest from that row's own
 /// worktree id. A row recorded under a different cache key
 /// cannot resolve its units under the current key and is refused. Completeness
-/// is then judged without a source walk: every entry of that manifest
-/// outside the tool-owned top-level `apg/` layout must have a stored fact unit
-/// under the current key (the layout itself is never scanned as code, so it is
-/// ignored), and every such language's stored module scaffolding must be that
-/// language's own — attesting this root, rooted under it and reproducing every
-/// declaration its own reused units carry — while no reused unit may name a
-/// language root as an unresolved target. A single missing unit/scaffold, a
-/// scaffold that omits a declaration, a record whose Language set is foreign or
-/// partial, or a shadowed root is a miss (the caller falls back), so the warm
-/// path can never assemble a graph whose Language set a forced rebuild would not
-/// publish.
+/// is then judged without a source walk, per language: each language's observed
+/// files from that manifest (outside the tool-owned top-level `apg/` layout,
+/// which is never scanned as code and is ignored) are checked against its whole
+/// stored fact set through the fact-set decision tables
+/// ([`cache::FactSetView`] / [`cache::language_fact_set_complete`]) — its file
+/// units, its refs and its own module scaffolding must all be present and
+/// current — while no reused unit may name a language root as an unresolved
+/// target. A language whose fact set is absent or incomplete, a scaffold that
+/// omits a declaration, a record whose Language set is foreign or partial, or a
+/// shadowed root is a miss (the caller falls back), so the warm path can never
+/// assemble a graph whose Language set a forced rebuild would not publish.
 pub fn warm_prepared(
     project_dir: &Path,
     apg_root: &Path,
@@ -58,18 +58,17 @@ pub fn warm_prepared(
         root: project_dir.to_string_lossy().into_owned(),
         entries: store.refs(row_id),
     };
-    let mut languages: BTreeSet<String> = BTreeSet::new();
+    let mut observed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut reuse_candidates: Vec<incremental::ReuseFile> = Vec::new();
-    let probe = store.probe_batch();
     for (rel, oid) in &manifest.entries {
         if tool_owned_layout(rel) {
             continue;
         }
         let lang = incremental::language_of(rel);
-        // A source file with no stored unit means the cache is not complete
-        // for this tree — fall back (conservative, never a partial assembly).
-        probe.candidate(lang, rel, oid, &cache_key)?;
-        languages.insert(lang.to_string());
+        observed
+            .entry(lang.to_string())
+            .or_default()
+            .insert(rel.clone(), oid.clone());
         reuse_candidates.push(incremental::ReuseFile {
             abs: incremental::absolute(project_dir, rel),
             rel: rel.clone(),
@@ -80,6 +79,29 @@ pub fn warm_prepared(
     if reuse_candidates.is_empty() {
         return None;
     }
+    // Read each language's whole stored fact set under one shared snapshot and
+    // judge it complete as a whole against its observed files: an absent or
+    // partial fact set is a miss — fall back (conservative, never a partial
+    // assembly).
+    let probe = store.probe_batch();
+    let fact_sets: BTreeMap<String, cache::LanguageFactSet> = observed
+        .keys()
+        .filter_map(|lang| {
+            probe
+                .language_fact_set(lang, &cache_key)
+                .map(|set| (lang.clone(), set))
+        })
+        .collect();
+    let view = cache::FactSetView {
+        fact_sets,
+        observed,
+    };
+    if view.observed.iter().any(|(lang, files)| {
+        !cache::language_fact_set_complete(lang, view.fact_sets.get(lang), files)
+    }) {
+        return None;
+    }
+    let languages: BTreeSet<String> = view.observed.keys().cloned().collect();
     // A reused unit that names a language root as an unresolved target would
     // shadow that root: the assembly admits the placeholder before the skipped
     // language's root is replayed, and a present node is never replaced, so the
@@ -99,28 +121,8 @@ pub fn warm_prepared(
         }
     }
     for lang in &languages {
-        // A language with no record keyed on exactly this blob-identified file
-        // set cannot be reconstructed from the cache — fall back (the caller
-        // runs the ordinary prepare, whose missing-record promotion runs the
-        // frontend).
-        let digest = cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
-        let record = store.scaffolding(lang, &cache_key, &digest)?;
-        // The record must be genuinely this language's: any Language root it
-        // attests is this one, every module it carries is rooted under it, and
-        // every `Language -> Module` edge names it. A record attesting no root
-        // (a legacy row) keeps the existing contract; a foreign or partial one
-        // would replay another language's Language set into this stream — fall
-        // back, so the ordinary path reruns the frontend.
-        let prefix = format!("{lang}.");
-        if !record.languages.iter().all(|l| l == lang)
-            || !record.modules.iter().all(|m| m.starts_with(&prefix))
-            || !record
-                .language_edges
-                .iter()
-                .all(|(from, to)| from == lang && to.starts_with(&prefix))
-        {
-            return None;
-        }
+        let fact_set = view.fact_sets.get(lang)?;
+        let scaffolding = fact_set.scaffolding.as_ref()?;
         // A record that cannot reproduce every declaration its own reused units
         // carry would replay an incomplete language — fall back, so the
         // ordinary prepare reruns that language's frontend.
@@ -129,7 +131,13 @@ pub fn warm_prepared(
             .filter(|f| f.lang == *lang)
             .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
             .collect();
-        if !record_reproduces_language_modules(lang, &record.modules, &files, &store, &cache_key) {
+        if !record_reproduces_language_modules(
+            lang,
+            &scaffolding.modules,
+            &files,
+            &store,
+            &cache_key,
+        ) {
             return None;
         }
     }
@@ -275,7 +283,9 @@ pub fn reuse_universe(
 ///   `Contains` edge — never by an FQN-prefix match (`java.JsonlWriter.jstr`
 ///   hangs under `java.(default).JsonlWriter`, not under `java.JsonlWriter`).
 ///
-/// Reads the fact store, never `db.lbug`; a missing unit is a miss. Pure with
+/// Reads the fact store, never `db.lbug`; it decodes the language's whole
+/// stored unit set in one pass ([`cache::FactProbe::language_unit_fragments`]),
+/// so no per-file candidate probe runs, and a missing unit is a miss. Pure with
 /// respect to the graph: it only inspects what the units carry.
 pub fn record_reproduces_language_modules(
     root: &str,
@@ -288,12 +298,24 @@ pub fn record_reproduces_language_modules(
     let mut structs: BTreeSet<String> = BTreeSet::new();
     let mut contains: Vec<(String, String)> = Vec::new();
     let probe = store.probe_batch();
+    // Index the language's stored units by their key `(rel, oid)`; an unreadable
+    // row is skipped by the probe, so a reused file that finds no unit is a miss.
+    let mut units: BTreeMap<(String, String), (cache::FileFragment, String)> = probe
+        .language_unit_fragments(root, cache_key)
+        .into_iter()
+        .map(|(frag, stored_root)| {
+            (
+                (frag.rel_path.clone(), frag.blob_oid.clone()),
+                (frag, stored_root),
+            )
+        })
+        .collect();
     for (rel, lang, oid) in files {
         if lang != root || tool_owned_layout(rel) {
             continue;
         }
         // A unit that cannot be read leaves a declaration unaccounted for.
-        let Some((frag, stored_root)) = probe.candidate(lang, rel, oid, cache_key) else {
+        let Some((frag, stored_root)) = units.remove(&(rel.clone(), oid.clone())) else {
             return false;
         };
         let (_, nodes, edges) = frag.project(&stored_root, "");

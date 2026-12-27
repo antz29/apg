@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "language-fact-set",
+  "body": "One language's current fact set in the shared fact store: its file units, module scaffolding and refs, replaced wholesale by a scanner run for that language and judged complete as a whole.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.fact-set-completeness",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.splice-equivalence",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.fact-store-persistence",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.language-fact-set-reuse",
+      "properties": {}
+    }
+  ]
+}

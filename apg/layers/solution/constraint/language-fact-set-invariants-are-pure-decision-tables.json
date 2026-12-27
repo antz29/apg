@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "language-fact-set-invariants-are-pure-decision-tables",
+  "body": "The language-fact-set invariants — wholesale replacement, superseded-entry drop, untouched other languages and language-level completeness — are pure decision tables over an injected fact-set view, pinned by unit and int tests alone.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

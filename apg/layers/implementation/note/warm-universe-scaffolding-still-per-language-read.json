@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "warm-universe-scaffolding-still-per-language-read",
-  "body": "`warm_universe`'s per-file `candidate` loop reads through one shared `FactProbe`, but its post-loop `store.scaffolding(lang, cache_key, &digest)` lookup still opens one read transaction per language (a `FactStore` call, not answered from the probe); the same is true of `warm_prepared`'s and `reuse_universe`'s scaffolding lookups. Upgrade by exposing a scaffolding lookup on `FactProbe` and answering those per-language lookups from the same shared probe when the scaffolding lookups become hot.",
+  "body": "`warm_universe`'s per-file `candidate` loop reads through one shared `FactProbe`, but its post-loop `store.scaffolding(lang, cache_key, &digest)` lookup still opens one read transaction per language (a `FactStore` call, not answered from the probe); the same is true of `reuse_universe`'s scaffolding lookups. Upgrade by exposing a scaffolding lookup on `FactProbe` and answering those per-language lookups from the same shared probe when the scaffolding lookups become hot.",
   "properties": {},
   "out": [
     {

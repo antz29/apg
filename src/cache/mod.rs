@@ -66,6 +66,7 @@
 // re-exported here so `crate::cache::<name>` keeps resolving.
 
 pub mod body;
+pub mod factset;
 pub mod factstore;
 pub mod fragment;
 pub mod gc;
@@ -74,6 +75,7 @@ pub mod store;
 pub mod toolchain;
 
 pub use body::*;
+pub use factset::*;
 pub use factstore::*;
 pub use fragment::*;
 pub use gc::*;

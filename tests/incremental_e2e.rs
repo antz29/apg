@@ -135,15 +135,17 @@ mod e2e {
         // where `prepare` decides it: with a non-empty target set an absent
         // `db.lbug`, an unreadable one, or one carrying pending state (a dirty
         // row or a pending-removal identity) forces the full scan — no
-        // unusable previous database may seed the full-universe seam. Under the
-        // per-language spawn rule an unchanged language is skipped, so its
-        // scaffolding must replay from the store (the `record` helper writes a
-        // complete `go` scaffolding record): a skipped language's files are not
-        // promoted into the target set, so an EMPTY target set leaves the full
-        // spool as the universe and reuse stays available; a clean database
-        // keeps the ordinary delta.
+        // unusable previous database may seed the full-universe seam. The target
+        // set is now driven by whole-language fact-set completeness: the `record`
+        // helper models a complete fact set (units, refs and its own rooted
+        // scaffolding) for every language the manifest observes, so
+        // `prepare_language_targets` over the fact-set view targets no language
+        // and an unchanged tree keeps an EMPTY target set — its full spool is
+        // already the universe, so reuse stays available despite the absent
+        // database; a clean database keeps the ordinary delta.
         use apg::cache::{CacheKey, Manifest, ModuleScaffolding, ScanConfigKey};
         use apg::delta::{FullScanReason, ScanRecord};
+        use std::collections::BTreeMap;
 
         let config = ScanConfigKey {
             languages: vec!["go".into()],
@@ -190,35 +192,59 @@ mod e2e {
         let record = |store: &std::path::Path, sha: &str, manifest: Manifest| {
             std::fs::create_dir_all(store).unwrap();
             manifest.save(store).unwrap();
-            // Model a COMPLETE store: a fact unit per recorded manifest file,
-            // so `prepare`'s per-file completeness promotion re-emits none of
-            // them (the empty-manifest cases add no unit and are unaffected).
+            // Model a COMPLETE whole-language fact set for every language the
+            // recorded manifest observes: a file unit and a language-refs row
+            // per observed file, and a rooted module-scaffolding record keyed on
+            // that language's own observed file set. `prepare`'s whole-language
+            // completeness decision (`language_fact_set_complete` /
+            // `prepare_language_targets`) then targets none of them, so a skipped
+            // language is reused rather than promoted into the target set (the
+            // empty-manifest cases record no language; their current tree still
+            // differs from the empty recorded manifest, so the delta targets it).
             let mut facts = FactStore::at(store.to_path_buf()).load();
+            let mut by_lang: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
             for (rel, oid) in &manifest.entries {
+                let lang = language_of(rel).to_string();
+                by_lang
+                    .entry(lang.clone())
+                    .or_default()
+                    .insert(rel.clone(), oid.clone());
                 let frag = FileFragment {
                     rel_path: rel.clone(),
                     blob_oid: oid.clone(),
-                    lang: language_of(rel).to_string(),
+                    lang,
                     ..Default::default()
                 };
                 facts.put(&frag, &manifest.root, &key).unwrap();
             }
-            // A complete `go` language scaffolding record under the current
-            // input digest, so the skipped-language replay check finds `go`
-            // reproducible and promotes none of its files into the target set.
-            facts
-                .put_scaffolding(
-                    "go",
-                    &ModuleScaffolding {
+            // Each observed language's refs and its own rooted scaffolding under
+            // that language's input digest, so the fact set is complete as a
+            // whole and the skipped-language replay check finds configured `go`
+            // reproducible.
+            for (lang, files) in &by_lang {
+                facts.put_language_refs(lang, &key, files).unwrap();
+                let scaffolding = if lang == "go" {
+                    ModuleScaffolding {
                         modules: vec!["go.a".into()],
                         languages: vec!["go".into()],
                         language_edges: vec![("go".into(), "go.a".into())],
                         ..Default::default()
-                    },
-                    &key,
-                    &ModuleScaffolding::inputs_digest("go", &manifest.entries),
-                )
-                .unwrap();
+                    }
+                } else {
+                    ModuleScaffolding {
+                        languages: vec![lang.clone()],
+                        ..Default::default()
+                    }
+                };
+                facts
+                    .put_scaffolding(
+                        lang,
+                        &scaffolding,
+                        &key,
+                        &ModuleScaffolding::inputs_digest(lang, &manifest.entries),
+                    )
+                    .unwrap();
+            }
             facts.save_index().unwrap();
             ScanRecord {
                 sha: sha.to_string(),
@@ -305,10 +331,55 @@ mod e2e {
 
         // (4) An EMPTY target set with no `db.lbug`: nothing is emission-
         // filtered, so the full spool is already the universe and reuse stays
-        // available despite the absent database.
+        // available despite the absent database. Whole-language fact-set
+        // completeness is what keeps the target set empty: every language the
+        // matching manifest observes has a complete stored fact set, so
+        // `prepare_language_targets` targets none of them.
         {
             let (dir, repo_dir, apg_root, store, sha) = fixture("no-targets");
             record(&store, &sha, Manifest::build(&repo_dir));
+
+            let manifest = Manifest::build(&repo_dir);
+            let mut observed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+            for (rel, oid) in &manifest.entries {
+                if rel == "apg"
+                    || rel.starts_with("apg/")
+                    || rel
+                        .split('/')
+                        .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
+                {
+                    continue;
+                }
+                observed
+                    .entry(language_of(rel).to_string())
+                    .or_default()
+                    .insert(rel.clone(), oid.clone());
+            }
+            assert!(
+                observed["go"].contains_key("a.go") && observed["misc"].contains_key(".gitignore"),
+                "the fixture must observe each present language's file: {observed:?}"
+            );
+            let facts = FactStore::resolve(&apg_root).expect("resolve the shared fact store");
+            let mut fact_sets = BTreeMap::new();
+            for (lang, files) in &observed {
+                let set = facts
+                    .language_fact_set(lang, &key)
+                    .unwrap_or_else(|| panic!("the fixture records the {lang} fact set"));
+                assert!(
+                    apg::cache::language_fact_set_complete(lang, Some(&set), files),
+                    "the recorded {lang} fact set is complete as a whole"
+                );
+                fact_sets.insert(lang.clone(), set);
+            }
+            let view = apg::cache::FactSetView {
+                fact_sets,
+                observed,
+            };
+            assert!(
+                prepare_language_targets(&view).is_empty(),
+                "whole-language completeness targets no language of the matching manifest"
+            );
+            drop(facts);
 
             let prepared = prepare(&repo_dir, &apg_root, &config, false);
             assert!(
@@ -325,11 +396,14 @@ mod e2e {
         }
     }
 
-    /// An incremental scan records ONLY the target files'
-    /// fact units, while a full-scan control records every located file's
-    /// unit and the baseline writes (manifest / ScanRecord / portable
-    /// index/state) still land. Real temp-dir FactStore — e2e by the
-    /// boundaries law.
+    /// A `record` replaces the target language's whole fact set wholesale from
+    /// the assembled graph it is handed: the incremental run writes every
+    /// located file's unit, its scaffolding and its observed manifest refs
+    /// (never a unit for a graph-absent manifest entry), equal to the
+    /// full-scan control's set; the baseline writes (manifest / ScanRecord /
+    /// portable index/state) still land, a re-run keeps the set identical, and
+    /// a one-target run against a fresh store writes the same whole-language
+    /// set. Real temp-dir FactStore — e2e by the boundaries law.
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir + store on disk); run via cargo test-e2e"]
     fn record_writes_only_the_target_files_units_with_a_full_scan_control() {
@@ -385,8 +459,11 @@ mod e2e {
                 .inputs_digest()
         };
 
-        // (a) incremental: a target set of K of the F located files (plus the
-        // graph-absent one) writes exactly those K units, not all F.
+        // (a) incremental: the target set names only a subset of the located
+        // files (plus the graph-absent one), but the assembled graph `g` it is
+        // handed carries all F, so `record` replaces the go language fact set
+        // wholesale from that graph — every located file's unit, not only the
+        // targets' — and the graph-absent manifest entry yields no unit.
         let store_a = dir.join("store-a");
         let targets: BTreeSet<String> = ["src/a.go", "src/c.go", "src/missing.go"]
             .iter()
@@ -397,8 +474,12 @@ mod e2e {
         )
         .unwrap();
         let a = FactStore::at(store_a.clone()).load();
-        assert_eq!(a.len(), 2, "exactly the two graph-carried targets");
-        for rel in ["src/a.go", "src/c.go"] {
+        assert_eq!(
+            a.len(),
+            rels.len(),
+            "the whole-language replacement records every located file"
+        );
+        for rel in rels {
             assert!(
                 a.has(
                     "go",
@@ -407,27 +488,29 @@ mod e2e {
                     &digest_of(rel),
                     &cache_key
                 ),
-                "target {rel} must have a unit"
+                "the whole-language replacement records {rel}"
             );
         }
-        for rel in ["src/b.go", "src/d.go", "src/e.go"] {
-            assert!(
-                !a.has(
-                    "go",
-                    rel,
-                    manifest.oid(rel).unwrap(),
-                    &digest_of(rel),
-                    &cache_key
-                ),
-                "unchanged non-target {rel} must have NO unit"
-            );
-        }
-        // (d) a target the assembled graph does not carry is skipped even with
-        // a manifest OID: no stale unit is invented.
         assert!(
             a.candidate("go", "src/missing.go", "oid-missing", &cache_key)
                 .is_none(),
-            "no unit for a graph-absent target"
+            "no unit for a graph-absent manifest entry"
+        );
+        let set_a = a
+            .language_fact_set("go", &cache_key)
+            .expect("the incremental record wrote the go fact set");
+        assert_eq!(
+            set_a.refs, manifest.entries,
+            "the stored refs are the observed go manifest entries"
+        );
+        assert_eq!(
+            set_a.units.len(),
+            rels.len(),
+            "the stored unit set is the located go files"
+        );
+        assert!(
+            !set_a.units.contains_key("src/missing.go"),
+            "no graph-absent unit enters the fact set"
         );
 
         // (b) full-scan control: the target set absent writes EVERY located
@@ -458,10 +541,17 @@ mod e2e {
                 "full scan must record {rel}"
             );
         }
+        let set_b = b
+            .language_fact_set("go", &cache_key)
+            .expect("the full scan wrote the go fact set");
+        assert_eq!(
+            set_a, set_b,
+            "the incremental go fact set equals the full-scan control's"
+        );
 
-        // (c) the baseline rows still land after the runs, and re-running
-        // with a target set leaves a reused unit's fragment/inputs digest
-        // unchanged.
+        // (c) the baseline rows still land after the runs, and re-running with a
+        // target set replaces the go fact set with an identical whole-language
+        // set — a reused unit's fragment/inputs digest stay unchanged.
         let id = worktree_id(&scan_root);
         assert!(
             Manifest::load(&store_b, &scan_root).is_some(),
@@ -489,6 +579,13 @@ mod e2e {
         )
         .unwrap();
         let c = FactStore::at(store_b.clone()).load();
+        let set_c = c
+            .language_fact_set("go", &cache_key)
+            .expect("the re-run kept the go fact set");
+        assert_eq!(
+            set_c, set_b,
+            "a re-run keeps the whole-language fact set identical"
+        );
         let (after, _) = c
             .reuse(
                 "go",
@@ -505,16 +602,27 @@ mod e2e {
             "inputs digest byte-identical"
         );
 
-        // A one-target run against a FRESH store writes exactly one unit —
-        // the scoping is not an artefact of units persisting from an earlier
-        // full run.
+        // A one-target run against a FRESH store writes the language's whole
+        // emitted fact set — every located file — because replacement is per
+        // language, never per file.
         let store_c = dir.join("store-c");
         record(
             &store_c, &cache_key, &scan_root, &g, &manifest, "sha-d", &one, true,
         )
         .unwrap();
         let cc = FactStore::at(store_c.clone()).load();
-        assert_eq!(cc.len(), 1, "a one-target run writes exactly one unit");
+        assert_eq!(
+            cc.len(),
+            rels.len(),
+            "a one-target run writes the whole language fact set"
+        );
+        let set_cc = cc
+            .language_fact_set("go", &cache_key)
+            .expect("the one-target run wrote the go fact set");
+        assert_eq!(
+            set_cc, set_b,
+            "the fresh one-target store equals the full-scan control"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -522,17 +630,17 @@ mod e2e {
     /// An incremental `record` merges the target-only delta
     /// graph into the full baseline's persisted index — the merged
     /// `deps.json`/`signatures.json`/`overloads.json` reproduce a full-graph
-    /// `State::from_graph` rebuild — and merges each TOUCHED language's stored
-    /// module scaffolding (retiring a module whose every file was a target and
-    /// that the delta no longer carries) while a SKIPPED language's record stays
-    /// byte-identical. A delta whose scaffolding extraction equals the stored
-    /// record still re-keys that record under the moved input digest so a
-    /// skipped-language prepare finds it instead of promoting every file. Real
-    /// temp-dir FactStore — e2e by the boundaries law.
+    /// `State::from_graph` rebuild — and replaces each TOUCHED language's stored
+    /// fact set wholesale from the delta graph (units, refs and scaffolding, so
+    /// the pre-delta scaffolding row under the old digest is dropped and the new
+    /// scaffolding is keyed under the moved input digest) while a SKIPPED
+    /// language's whole fact set (units, refs, scaffolding) stays byte-identical.
+    /// Real temp-dir FactStore — e2e by the boundaries law.
     #[test]
     #[ignore = "e2e tier: real I/O (temp-dir FactStore on disk); run via cargo test-e2e"]
     fn delta_record_merges_the_index_and_keeps_skipped_scaffolding() {
         use apg::cache::{CacheKey, Manifest, ModuleScaffolding, ScanConfigKey};
+        use std::collections::BTreeMap;
 
         let dir = std::env::temp_dir().join(format!("apg-delta-record-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -637,14 +745,15 @@ mod e2e {
         )
         .unwrap();
 
-        // A skipped language's scaffolding is only ever written by a full scan;
-        // capture it to prove the delta path never touches it. The record is
-        // addressed by the digest of the file set the full scan observed.
+        // A skipped language's whole fact set is only ever written by a full
+        // scan; capture it to prove the delta path never touches it. The
+        // scaffolding row is addressed by the digest of the file set the full
+        // scan observed.
         let digest = |lang: &str| ModuleScaffolding::inputs_digest(lang, &manifest.entries);
         let java_before = FactStore::at(store_root.clone())
             .load()
-            .scaffolding("java", &cache_key, &digest("java"))
-            .expect("the full scan wrote the skipped language");
+            .language_fact_set("java", &cache_key)
+            .expect("the full scan wrote the skipped language's fact set");
 
         // The target-only delta graph: `src/a.go`/`src/c.go` re-emitted with a
         // changed signature and a cross-cut call into an unchanged file's
@@ -805,10 +914,10 @@ mod e2e {
                 .contains(&("src/b.go".to_string(), "src/old.go".to_string()))
         );
 
-        // The touched `go` scaffolding merged: the retired module is gone, the
-        // module with a surviving non-target file and the legacy module (no
-        // `files` entry) survive, and each edge/language edge to the retired
-        // module is dropped.
+        // The touched `go` fact set is replaced wholesale from the delta graph:
+        // its scaffolding is exactly the delta's extraction — `go.root` (no
+        // delta file) and `go.retired` (gone with its file) are absent, and each
+        // module carries only the delta file(s) it was emitted with.
         let store = FactStore::at(store_root.clone()).load();
         let go = store
             .scaffolding("go", &cache_key, &post_digest("go"))
@@ -816,34 +925,30 @@ mod e2e {
         assert!(go.modules.contains(&"go.svc".to_string()), "{go:?}");
         assert!(go.modules.contains(&"go.mixed".to_string()), "{go:?}");
         assert!(
-            go.modules.contains(&"go.root".to_string()),
-            "a legacy module with no `files` entry survives: {go:?}"
+            !go.modules.contains(&"go.root".to_string()),
+            "a module the delta graph does not carry is dropped by wholesale replacement: {go:?}"
         );
         assert!(
             !go.modules.contains(&"go.retired".to_string()),
-            "a module whose only file was a target and that the delta lacks is retired: {go:?}"
-        );
-        assert!(
-            !go.files.contains_key("go.root"),
-            "the legacy module keeps its absent `files` entry: {go:?}"
+            "a module the delta graph lacks is dropped by wholesale replacement: {go:?}"
         );
         assert_eq!(
             go.files["go.svc"],
-            vec!["src/a.go".to_string(), "src/b.go".to_string()],
-            "a target module keeps its surviving non-target file"
+            vec!["src/a.go".to_string()],
+            "the module carries only the delta's located files"
         );
         assert_eq!(
             go.files["go.mixed"],
-            vec!["src/c.go".to_string(), "src/d.go".to_string()]
+            vec!["src/c.go".to_string()],
+            "the module carries only the delta's located files"
         );
         assert!(
-            go.edges
-                .contains(&("go.root".to_string(), "go.svc".to_string()))
+            go.edges.is_empty(),
+            "the delta graph carries no module hierarchy edge: {go:?}"
         );
         assert!(
-            !go.edges
-                .contains(&("go.root".to_string(), "go.retired".to_string())),
-            "an edge to a retired module is dropped: {go:?}"
+            go.language_edges
+                .contains(&("go".to_string(), "go.svc".to_string()))
         );
         assert!(
             go.language_edges
@@ -852,29 +957,62 @@ mod e2e {
         assert!(
             !go.language_edges
                 .contains(&("go".to_string(), "go.retired".to_string())),
-            "a language edge to a retired module is dropped: {go:?}"
+            "a language edge to a module the delta lacks is dropped: {go:?}"
         );
 
-        // The merge is keyed on the post-delta digest: the pre-delta address
-        // still holds the unmerged baseline (retired module included), so a
-        // regression writing it back under the old digest would leave
-        // `go.retired` at the address the next scan reads.
-        let pre = store
-            .scaffolding("go", &cache_key, &digest("go"))
-            .expect("the pre-delta row survives until collection");
+        // The wholesale replacement drops the previous scaffolding row under the
+        // pre-delta digest: a prepare lookup addressed by that digest must not
+        // find the superseded baseline scaffolding.
         assert!(
-            pre.modules.contains(&"go.retired".to_string()),
-            "the merged record was re-addressed, not written under the pre-delta digest: {pre:?}"
+            store.scaffolding("go", &cache_key, &digest("go")).is_none(),
+            "the pre-delta scaffolding row does not survive the wholesale replacement"
         );
 
-        // The skipped language's stored scaffolding is unchanged.
+        // The touched language's units and refs are replaced wholesale too: the
+        // units are the delta graph's located files (no superseded `b.go`/
+        // `d.go`/`old.go` unit survives) and the refs are its observed manifest
+        // entries.
+        let go_set = store
+            .language_fact_set("go", &cache_key)
+            .expect("the touched language has a fact set");
+        let expected_units: BTreeMap<String, String> = ["src/a.go", "src/c.go"]
+            .iter()
+            .map(|rel| {
+                (
+                    (*rel).to_string(),
+                    post_manifest.oid(rel).unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            go_set.units, expected_units,
+            "the touched language's stored units are replaced wholesale"
+        );
+        let expected_refs: BTreeMap<String, String> = post_manifest
+            .entries
+            .iter()
+            .filter(|(rel, _)| rel.ends_with(".go"))
+            .map(|(rel, oid)| (rel.clone(), oid.clone()))
+            .collect();
+        assert_eq!(
+            go_set.refs, expected_refs,
+            "the touched language's stored refs are its observed manifest entries"
+        );
+        assert_eq!(
+            go_set.scaffolding.as_ref(),
+            Some(&go),
+            "the touched language's fact set carries the replaced scaffolding"
+        );
+
+        // The skipped language's stored fact set (units, refs, scaffolding) is
+        // unchanged.
         let java_after = FactStore::at(store_root.clone())
             .load()
-            .scaffolding("java", &cache_key, &digest("java"))
+            .language_fact_set("java", &cache_key)
             .unwrap();
         assert_eq!(
             java_after, java_before,
-            "a skipped language's scaffolding stays unchanged"
+            "a skipped language's fact set stays byte-identical"
         );
 
         // An empty-target delta scan (no frontend spawned, authored-only delta
@@ -916,19 +1054,16 @@ mod e2e {
             "an empty-target delta keeps the touched language's scaffolding"
         );
         assert_eq!(
-            after_empty
-                .scaffolding("java", &cache_key, &digest("java"))
-                .unwrap(),
+            after_empty.language_fact_set("java", &cache_key).unwrap(),
             java_before,
-            "an empty-target delta keeps the skipped language's scaffolding"
+            "an empty-target delta keeps the skipped language's fact set"
         );
 
-        // A body-only edit leaves the module scaffolding unchanged: a delta
-        // graph whose extraction equals the stored record merges to that same
-        // record (`merged == stored`) while the manifest OID moves
-        // (`digest != previous`). The record must still be re-keyed under the
-        // post-delta digest — the key a skipped-language `prepare` looks up
-        // before deciding whether to promote every file of the language.
+        // A second content-only edit moves the go input digest again. Wholesale
+        // replacement records the touched language's scaffolding under the new
+        // digest and drops every prior row for the language, so the prepare
+        // lookup addressed by the moved digest finds the emitted scaffolding and
+        // the earlier digest's row is gone.
         let mut scaffolding_delta = Graph::default();
         for m in ["go.root", "go.svc", "go.mixed"] {
             scaffolding_delta.nodes.insert(
@@ -965,14 +1100,9 @@ mod e2e {
             post_digest("go"),
             "a second content-only edit moves the go input digest again"
         );
-        let extracted = ModuleScaffolding::extract(&scaffolding_delta, &scan_root);
-        assert_eq!(
-            extracted
-                .get("go")
-                .expect("the delta extracts go scaffolding"),
-            &go,
-            "the delta graph extracts to the stored scaffolding (`merged == stored`)"
-        );
+        let expected = ModuleScaffolding::extract(&scaffolding_delta, &scan_root)
+            .remove("go")
+            .expect("the delta extracts go scaffolding");
         record(
             &store_root,
             &cache_key,
@@ -988,12 +1118,40 @@ mod e2e {
         let prepare_lookup = after_rekey
             .scaffolding("go", &cache_key, &post2_digest("go"))
             .expect(
-                "a scaffolding-equal delta re-keys the record under the moved digest so \
-                 the skipped-language prepare lookup finds it instead of promoting every file",
+                "the touched language's scaffolding is keyed under the moved digest so \
+                 the prepare lookup finds it instead of promoting every file",
             );
         assert_eq!(
-            prepare_lookup, go,
-            "the re-keyed record is the unchanged stored scaffolding"
+            prepare_lookup, expected,
+            "the stored scaffolding is the delta graph's extraction"
+        );
+        assert!(
+            after_rekey
+                .scaffolding("go", &cache_key, &post_digest("go"))
+                .is_none(),
+            "the wholesale replacement drops the previous digest's scaffolding row"
+        );
+        let rekeyed_set = after_rekey
+            .language_fact_set("go", &cache_key)
+            .expect("the touched language has a fact set");
+        assert_eq!(
+            rekeyed_set.scaffolding.as_ref(),
+            Some(&expected),
+            "the touched language's fact set carries the replaced scaffolding"
+        );
+        let expected_units: BTreeMap<String, String> =
+            ["src/a.go", "src/b.go", "src/c.go", "src/d.go"]
+                .iter()
+                .map(|rel| {
+                    (
+                        (*rel).to_string(),
+                        post2_manifest.oid(rel).unwrap().to_string(),
+                    )
+                })
+                .collect();
+        assert_eq!(
+            rekeyed_set.units, expected_units,
+            "the touched language's stored units are the delta graph's located files"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1002,12 +1160,17 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir/state files/git/database); run via cargo test-e2e"]
     fn ps_change_narrows_targets_to_the_changed_file_set() {
-        // prepare() does not widen targets: a ps change re-targets only the
-        // changed file set, so unchanged ps files stay reuse candidates. The ps
-        // stream is emitted whole by psfrontend's own self-walk, not by a
-        // prepare-side target widening; a non-ps change pulls in no ps file.
+        // prepare() targets a language as a whole: a language whose stored fact
+        // set is absent or incomplete against its observed files is a scan
+        // target, so its entire observed file set is promoted into targets_rel
+        // and none of its files stay reuse candidates. Every language's stored
+        // fact set here is complete as a whole before the change; a ps change
+        // makes the ps fact set's units/refs stale against its changed observed
+        // set, so the whole ps language re-emits, while a non-ps change leaves
+        // the ps fact set complete and pulls in no ps file.
         use apg::cache::{CacheKey, Manifest, ModuleScaffolding, ScanConfigKey};
         use apg::impact::OverloadIndex;
+        use std::collections::BTreeMap;
 
         let config = ScanConfigKey {
             languages: vec!["ps".into(), "md".into(), "go".into()],
@@ -1067,23 +1230,32 @@ mod e2e {
             std::fs::create_dir_all(&store).unwrap();
             let manifest = Manifest::build(&repo_dir);
             manifest.save(&store).unwrap();
-            // Model a COMPLETE store: a fact unit per manifest file, so
-            // `prepare`'s per-file completeness promotion re-emits none of the
-            // unchanged files. The ps stream is emitted whole by psfrontend's
-            // own self-walk, so prepare adds no per-file ps widening.
+            // Model a COMPLETE whole-language store: every observed language's
+            // file units, its language-refs row and its rooted module-scaffolding
+            // record keyed on its own observed file set. `prepare`'s whole-
+            // language completeness decision (`language_fact_set_complete` /
+            // `prepare_language_targets`) then targets no language by shape, so a
+            // skipped language is reused rather than promoted into the target
+            // set.
             let mut facts = FactStore::at(store.clone()).load();
+            let mut by_lang: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
             for (rel, oid) in &manifest.entries {
+                let lang = language_of(rel).to_string();
+                by_lang
+                    .entry(lang.clone())
+                    .or_default()
+                    .insert(rel.clone(), oid.clone());
                 let frag = FileFragment {
                     rel_path: rel.clone(),
                     blob_oid: oid.clone(),
-                    lang: language_of(rel).to_string(),
+                    lang,
                     ..Default::default()
                 };
                 facts.put(&frag, &repo_dir.to_string_lossy(), &key).unwrap();
             }
             // Each language's scaffolding record, addressed by its own observed
-            // file set: `prepare` promotes a language with no record for exactly
-            // its inputs, so without one a non-ps change would pull that
+            // file set: `prepare` promotes a language with no complete fact set
+            // for exactly its observed files, so a non-ps change would pull that
             // language's files (x.go/README.md) into the target set.
             let mut scaffold = Graph::default();
             for (lang, module, files) in [
@@ -1117,20 +1289,18 @@ mod e2e {
                     scaffold.contains.insert((module.to_string(), abs));
                 }
             }
-            let scaffolding = ModuleScaffolding::extract(&scaffold, &repo_dir);
-            let digests: std::collections::BTreeMap<String, String> = scaffolding
-                .keys()
-                .map(|lang| {
-                    (
-                        lang.clone(),
-                        ModuleScaffolding::inputs_digest(lang, &manifest.entries),
-                    )
-                })
-                .collect();
-            for (lang, record) in &scaffolding {
-                facts
-                    .put_scaffolding(lang, record, &key, &digests[lang])
-                    .unwrap();
+            let extracted = ModuleScaffolding::extract(&scaffold, &repo_dir);
+            for (lang, files) in &by_lang {
+                facts.put_language_refs(lang, &key, files).unwrap();
+                let record = extracted
+                    .get(lang)
+                    .cloned()
+                    .unwrap_or_else(|| ModuleScaffolding {
+                        languages: vec![lang.clone()],
+                        ..Default::default()
+                    });
+                let digest = ModuleScaffolding::inputs_digest(lang, &manifest.entries);
+                facts.put_scaffolding(lang, &record, &key, &digest).unwrap();
             }
             facts.save_index().unwrap();
             ScanRecord {
@@ -1164,8 +1334,11 @@ mod e2e {
             (dir, repo_dir, apg_root, repo)
         };
 
-        // (1) Renaming F to G in a.ps1 narrows targets_rel to that one changed
-        // file; the unchanged ps files become reuse candidates.
+        // (1) Renaming F to G in a.ps1 makes the ps fact set's stored units/refs
+        // stale against its changed observed set, so the whole ps language is a
+        // scan target: every observed ps file is promoted into targets_rel and
+        // none stays a reuse candidate, while the other languages' complete fact
+        // sets are untouched.
         {
             let (dir, repo_dir, apg_root, repo) = fixture("rename");
             std::fs::write(repo_dir.join("a.ps1"), "function G { 1 }\n").unwrap();
@@ -1175,8 +1348,13 @@ mod e2e {
             assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
             let changed: BTreeSet<String> = ["a.ps1".to_string()].into();
             assert_eq!(
-                prepared.targets_rel, changed,
-                "targets narrow to the changed file, no unchanged ps/x.go/README.md"
+                prepared.targets_rel, ps_files,
+                "the whole ps language is targeted: the changed file makes its fact set incomplete"
+            );
+            assert!(
+                prepared.targets_rel.is_superset(&changed),
+                "the changed ps file is a target: {:?}",
+                prepared.targets_rel
             );
             let reused: BTreeSet<String> = prepared
                 .reuse_candidates
@@ -1184,20 +1362,15 @@ mod e2e {
                 .map(|r| r.rel.clone())
                 .collect();
             assert!(
-                ps_files
-                    .difference(&changed)
-                    .all(|rel| reused.contains(rel)),
-                "the unchanged ps files stay reuse candidates: {reused:?}"
-            );
-            assert!(
-                !reused.contains("a.ps1"),
-                "the changed file is not reused: {reused:?}"
+                reused.is_disjoint(&ps_files),
+                "no ps file of the targeted language stays a reuse candidate: {reused:?}"
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
 
-        // (2) A non-ps change (README.md, then x.go) pulls in no ps file, and
-        // every ps file stays a reuse candidate.
+        // (2) A non-ps change (README.md, then x.go) targets the changed
+        // language as a whole while the complete ps fact set is reused: it
+        // pulls in no ps file, and every ps file stays a reuse candidate.
         for changed in ["README.md", "x.go"] {
             let (dir, repo_dir, apg_root, repo) = fixture(&changed.replace('.', "-"));
             std::fs::write(repo_dir.join(changed), "// changed\n").unwrap();
@@ -1363,35 +1536,45 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// An ordinary (non-`--force`) reuse scan must not trust a
-    /// present-but-incomplete module scaffolding record: the warm probe's
-    /// completeness predicate misses, the untrusted Go record promotes the Go
-    /// files into the target set, the language's frontend reruns, and the
-    /// published database carries the modules the record omitted — with no
-    /// `spec drift` abort.
+    /// An ordinary (non-`--force`) reuse scan must not trust a Go language fact
+    /// set whose stored module scaffolding cannot reproduce every declaration
+    /// its reused units carry: the warm probe's whole-language fact-set shape
+    /// check still judges the set complete (its units and refs are untouched,
+    /// its scaffolding is present and rooted), the declaration-closure check
+    /// misses, the untrusted Go record promotes the Go files into the target
+    /// set, the language's frontend reruns, and the published database carries
+    /// the modules the record omitted — with no `spec drift` abort.
     ///
     /// A scratch `/tmp` Go repo (`go.mod` module `scratch`, packages `a` and
     /// `b`) extracts a pure-intermediate `go.scratch` Module — no `File` child,
-    /// so only the scaffolding record can carry it. One cold scan records the
-    /// complete scaffolding; the test then rewrites that record under the exact
-    /// inputs digest the next scan computes, dropping the pure-intermediate
-    /// module and one file-anchored package module (so a declaration the reused
-    /// units carry loses its last recorded prefix) and every edge naming them.
-    /// `db.lbug` is discarded (the fact store kept) so the scan passes the
-    /// freshness fast path and reaches the warm probe. The probe must miss —
-    /// no `warm cache` line, the Go frontend runs — and with `db.lbug`
-    /// discarded the promoted Go target set meets the absent previous database,
-    /// so the scan takes the full-scan fallback (`FullScanReason::NoPreviousDatabase`
-    /// — the `[scan] no usable previous worktree database … — full scan` line)
-    /// instead of `[scan] incremental:` and publishes the dropped Modules
-    /// without a `spec drift` abort. The poisoned record is asserted module-less
-    /// before the scan (the negative control): a trusted record would have
-    /// published without them.
+    /// so only the scaffolding record can carry it — beside the file-anchored
+    /// package modules `go.scratch.a` and `go.scratch.b`. One cold scan records
+    /// the Go fact set (units, refs and scaffolding); the test then rewrites
+    /// only that set's scaffolding under the exact inputs digest the next scan
+    /// computes, dropping the pure-intermediate module and one file-anchored
+    /// leaf package module (so a declaration the reused units carry is no
+    /// longer covered by any recorded module under the declaration closure) and
+    /// every edge naming them, leaving the units and refs intact. No reused
+    /// unit shadows a language root, so the miss is the declaration closure,
+    /// never the shadow check. `db.lbug` is discarded (the fact store kept) so
+    /// the scan passes the freshness fast path and reaches the warm probe. The
+    /// probe must miss — no `warm cache` line, the Go frontend runs — and with
+    /// `db.lbug` discarded the promoted Go target set meets the absent previous
+    /// database, so the scan takes the full-scan fallback
+    /// (`FullScanReason::NoPreviousDatabase` — the `[scan] no usable previous
+    /// worktree database … — full scan` line) instead of `[scan] incremental:`
+    /// and publishes the dropped Modules without a `spec drift` abort. The
+    /// poisoned scaffolding is asserted to leave the fact set complete by shape
+    /// yet fail the declaration closure before the scan, and to be module-less
+    /// (the negative control): a trusted record would have published without
+    /// the dropped modules.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/fact store/db.lbug); run via cargo test-e2e"]
     fn incomplete_record_is_not_trusted_by_a_reuse_scan() {
-        use apg::cache::{Manifest, ModuleScaffolding};
+        use apg::cache::{Manifest, ModuleScaffolding, language_fact_set_complete};
         use apg::testutil::{ApgCommand, Repo};
+        use apg::warm::record_reproduces_language_modules;
+        use std::collections::BTreeMap;
 
         let repo = Repo::new("incomplete-record-reuse");
         repo.write("go.mod", "module scratch\n\ngo 1.21\n");
@@ -1428,11 +1611,34 @@ mod e2e {
         .expect("decode the scan record");
         let manifest = Manifest::build(&repo.root);
         let digest = ModuleScaffolding::inputs_digest("go", &manifest.entries);
+        let observed_go: BTreeMap<String, String> = manifest
+            .entries
+            .iter()
+            .filter(|(rel, _)| language_of(rel) == "go")
+            .map(|(rel, oid)| (rel.clone(), oid.clone()))
+            .collect();
+        let baseline_set = store
+            .language_fact_set("go", &record.cache_key)
+            .expect("the cold scan records the go fact set");
+        assert_eq!(
+            baseline_set.units, observed_go,
+            "the baseline go fact set stores a unit per observed go file"
+        );
+        assert_eq!(
+            baseline_set.refs, observed_go,
+            "the baseline go fact set's refs are the observed go files"
+        );
+        assert!(
+            language_fact_set_complete("go", Some(&baseline_set), &observed_go),
+            "the cold scan's go fact set is complete as a whole"
+        );
         let correct = store
             .scaffolding("go", &record.cache_key, &digest)
             .expect("the cold scan records the go scaffolding under the observed inputs");
         // A pure-intermediate module has no `File` child, so only the
-        // scaffolding record can carry it.
+        // scaffolding record can carry it. Dropping it alone leaves every
+        // declaration covered by the leaf package modules, so the record is
+        // legitimately trusted.
         let intermediate = correct
             .modules
             .iter()
@@ -1440,8 +1646,9 @@ mod e2e {
             .expect("the Go fixture carries a pure-intermediate module")
             .clone();
         // A file-anchored package module: dropping it together with the
-        // intermediate leaves its reused unit's declaration with no recorded
-        // module prefix, which is what makes the record detectably incomplete.
+        // intermediate leaves its reused unit's declaration uncovered by any
+        // recorded module under the declaration closure, which is what makes
+        // the poisoned scaffolding detectably incomplete.
         let leaf = correct
             .files
             .keys()
@@ -1449,8 +1656,8 @@ mod e2e {
             .expect("the Go fixture carries a file-anchored package module")
             .clone();
 
-        // The poisoned record: the same inputs digest, both modules and every
-        // edge naming them dropped.
+        // The poisoned scaffolding: the same inputs digest, both modules and
+        // every edge naming them dropped, the units and refs left intact.
         let mut poisoned = correct.clone();
         poisoned
             .modules
@@ -1478,6 +1685,50 @@ mod e2e {
                 .expect("the poisoned record is present"),
             poisoned,
             "the fixture must seed the poisoned record before the scan"
+        );
+        // Language-granularity completeness is judged as a whole: the poison
+        // changes only the scaffolding, so the go fact set's units and refs
+        // still match its observed files and the shape check calls it complete.
+        // The declaration closure is what rejects it — the dropped leaf leaves a
+        // reused declaration uncovered by any recorded module.
+        let poisoned_set = store
+            .language_fact_set("go", &record.cache_key)
+            .expect("the poisoned go fact set is still stored");
+        assert_eq!(
+            poisoned_set.units, observed_go,
+            "the scaffolding poison leaves the go units intact"
+        );
+        assert_eq!(
+            poisoned_set.refs, observed_go,
+            "the scaffolding poison leaves the go refs intact"
+        );
+        assert!(
+            language_fact_set_complete("go", Some(&poisoned_set), &observed_go),
+            "a scaffolding-only poison still passes the whole-language fact-set shape check"
+        );
+        let reused_go: Vec<(String, String, String)> = observed_go
+            .iter()
+            .map(|(rel, oid)| (rel.clone(), "go".to_string(), oid.clone()))
+            .collect();
+        assert!(
+            record_reproduces_language_modules(
+                "go",
+                &correct.modules,
+                &reused_go,
+                &store,
+                &record.cache_key,
+            ),
+            "the clean scaffolding covers every declaration the reused go units carry"
+        );
+        assert!(
+            !record_reproduces_language_modules(
+                "go",
+                &poisoned.modules,
+                &reused_go,
+                &store,
+                &record.cache_key,
+            ),
+            "the dropped leaf leaves a reused declaration uncovered — the declaration-closure miss"
         );
         // Release the store's lock before the child opens it.
         drop(store);
@@ -1527,33 +1778,44 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// requirements.requirement.reused-stream-reproduces-every-node: the
-    /// record-completeness verdict drives the incremental prepare's promotion,
-    /// not merely the warm probe. A partial scan skips a language whose
+    /// requirements.requirement.reused-stream-reproduces-every-node: an
+    /// incomplete module-scaffolding record drives the incremental prepare's
+    /// language promotion, not merely the warm probe. A partial scan reuses a
+    /// language whose stored language fact set is complete as a whole
+    /// (`prepare_language_targets` over the fact-set view) and whose
     /// scaffolding record reproduces its observed modules; a present-but-
-    /// incomplete record must instead promote that language's files into the
-    /// target set, so its frontend re-emits (and re-records) it, and a promoted
-    /// file is never left in the reuse plan.
+    /// incomplete record — its fact set complete by shape, its scaffolding
+    /// unable to reproduce its observed declarations — must instead promote
+    /// that language's files into the target set, so its frontend re-emits
+    /// (and re-records) it, and a promoted file is never left in the reuse
+    /// plan.
     ///
     /// A scratch `/tmp` Go repo (`go.mod` module `scratch`, packages `a` and
     /// `b`, plus a `README.md`) lets one cold scan record every language's
-    /// complete scaffolding. The test then edits `README.md` only — the `md`
+    /// complete fact set. The test then edits `README.md` only — the `md`
     /// stream is the scan's sole changed language, so `go` has no targeted file
-    /// and is exactly the language the promotion block decides on — and poisons
-    /// the `go` record under the inputs digest the next `prepare` computes,
-    /// dropping the pure-intermediate module together with one file-anchored
-    /// package module and every edge naming them. With `db.lbug` still present,
-    /// `prepare` is a partial incremental scan, so both arms run on the same
-    /// tree state and differ only in the record: the poisoned arm promotes both
-    /// Go files into the target set (and out of the reuse candidates), the
-    /// control arm — the complete record restored — keeps them reuse
-    /// candidates, so the promotion is attributable to the record's
-    /// incompleteness, never to the edit.
+    /// and is exactly the language the prepare's language targeting decision
+    /// turns on — and poisons only the `go` record's scaffolding under the
+    /// inputs digest the next `prepare` computes, dropping the pure-intermediate
+    /// module together with one file-anchored package module and every edge
+    /// naming them; the go fact set's units, refs and rooted scaffolding stay
+    /// intact, so `language_fact_set_complete` still calls it complete and
+    /// `prepare_language_targets` does not target go. With `db.lbug` still
+    /// present, `prepare` is a partial incremental scan, so both arms run on the
+    /// same tree state and differ only in the record: the poisoned arm's
+    /// declaration closure misses and promotes both Go files into the target
+    /// set (and out of the reuse candidates), the control arm — the complete
+    /// record restored — keeps them reuse candidates, so the promotion is
+    /// attributable to the record's incompleteness, never to the edit.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/fact store); run via cargo test-e2e"]
     fn incomplete_record_promotes_its_language_into_the_target_set() {
-        use apg::cache::{CacheKey, Manifest, ModuleScaffolding, ScanConfigKey};
+        use apg::cache::{
+            CacheKey, FactSetView, Manifest, ModuleScaffolding, ScanConfigKey,
+            language_fact_set_complete,
+        };
         use apg::testutil::{ApgCommand, Repo};
+        use std::collections::BTreeMap;
 
         let repo = Repo::new("incomplete-record-promote");
         repo.write("go.mod", "module scratch\n\ngo 1.21\n");
@@ -1615,7 +1877,8 @@ mod e2e {
 
         // The md edit is the scan's only stage-1 target: `go` keeps a
         // non-empty observed set with no targeted file of its own, which is the
-        // state the promotion block decides on.
+        // state the prepare's language targeting and declaration-closure
+        // promotion decide on.
         repo.write("README.md", "# scratch\n\nsecond\n");
         repo.commit_all("md edit");
         let manifest = Manifest::build(&repo.root);
@@ -1640,7 +1903,8 @@ mod e2e {
             .clone();
 
         // The poisoned record: the same inputs digest, both modules and every
-        // edge naming them dropped.
+        // edge naming them dropped, the units, refs and rooted scaffolding left
+        // intact.
         let mut poisoned = correct.clone();
         poisoned
             .modules
@@ -1665,10 +1929,47 @@ mod e2e {
             poisoned,
             "the fixture must seed the poisoned record before the prepare"
         );
+        // Language-granularity prepare targeting judges the go fact set
+        // complete as a whole: the scaffolding-only poison leaves its units, refs
+        // and rooted scaffolding intact, so `language_fact_set_complete` holds
+        // and `prepare_language_targets` does not target go. The promotion below
+        // is therefore the declaration-closure record check in `prepare_impl`,
+        // never the whole-language shape check.
+        let observed_go: BTreeMap<String, String> = manifest
+            .entries
+            .iter()
+            .filter(|(rel, _)| language_of(rel) == "go")
+            .map(|(rel, oid)| (rel.clone(), oid.clone()))
+            .collect();
+        let poisoned_set = store
+            .language_fact_set("go", &record.cache_key)
+            .expect("the poisoned go fact set is still stored");
+        assert_eq!(
+            poisoned_set.units, observed_go,
+            "the scaffolding poison leaves the go units intact"
+        );
+        assert_eq!(
+            poisoned_set.refs, observed_go,
+            "the scaffolding poison leaves the go refs intact"
+        );
+        assert!(
+            language_fact_set_complete("go", Some(&poisoned_set), &observed_go),
+            "a scaffolding-only poison still passes the whole-language fact-set shape check"
+        );
+        let view = FactSetView {
+            fact_sets: BTreeMap::from([("go".to_string(), poisoned_set)]),
+            observed: BTreeMap::from([("go".to_string(), observed_go)]),
+        };
+        assert!(
+            !prepare_language_targets(&view).contains("go"),
+            "the whole-language shape check does not target go; the promotion is the declaration-closure record check"
+        );
         drop(store);
 
-        // The poisoned arm: the record cannot reproduce its language, so every
-        // Go file is promoted into the target set and none stays reusable.
+        // The poisoned arm: the go fact set is complete by shape, but its
+        // scaffolding cannot reproduce its observed declarations, so the
+        // declaration-closure check promotes every Go file into the target set
+        // and none stays reusable.
         let prepared = apg::incremental::prepare(&repo.root, &repo.apg_root(), &config, false);
         assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
         let reused: BTreeSet<String> = prepared
@@ -1694,8 +1995,10 @@ mod e2e {
         }
 
         // The control arm: the same tree state with the complete record
-        // restored keeps the language skipped — the promotion is the record's
-        // incompleteness, never the edit.
+        // restored — the go fact set complete by shape and its scaffolding
+        // reproducing every observed declaration — keeps the language skipped
+        // and reused: the promotion is the record's incompleteness, never the
+        // edit.
         let store = FactStore::at(store_root).load();
         store
             .put_scaffolding("go", &correct, &record.cache_key, &digest)
@@ -1727,10 +2030,13 @@ mod e2e {
 
     /// A non-forced reuse scan must never publish a Language set a forced
     /// rebuild would not: a shared fact store whose record for a language is
-    /// foreign or partial, and a reused unit that names a language root as an
-    /// unresolved target, both make the recorded Language set untrustworthy.
-    /// The warm probe must miss and the affected language's frontend must
-    /// rerun, so the published Language set equals a `--force` rebuild's —
+    /// foreign or partial — incomplete as that language's whole fact set
+    /// ([`apg::cache::language_fact_set_complete`]) — and a reused unit that
+    /// names a language root as an unresolved target, both make the recorded
+    /// Language set untrustworthy. A language whose stored fact set is absent
+    /// or incomplete is a scan target whose frontend reruns rather than being
+    /// replayed, while the other languages' complete fact sets are spared and
+    /// reused, so the published Language set equals a `--force` rebuild's —
     /// `json` present as a real `Language` (never replaced by an
     /// `UnresolvedTarget` placeholder) and no spurious `dockerfile` root or
     /// foreign module leaking out of the poisoned record.
@@ -1742,27 +2048,37 @@ mod e2e {
     /// unchanged-tree fast path and reaches the warm probe:
     ///
     /// - a foreign `json` scaffolding record — it attests a `dockerfile`
-    ///   Language and a module rooted there — which a trusted replay would
-    ///   splice into the graph;
+    ///   Language and roots a module there, so the `json` fact set is no longer
+    ///   complete as a whole (its scaffolding attests another root and a module
+    ///   not rooted under `json`) — which a trusted replay would splice into the
+    ///   graph; the `md` and `misc` fact sets stay complete and are spared;
     /// - a genuine record beside an `unresolved` node naming `json` injected
-    ///   into the unchanged `README.md` unit, which a warm assembly would admit
-    ///   before the skipped json root.
+    ///   into the unchanged `README.md` unit, which leaves every fact set
+    ///   complete by shape yet a warm assembly would admit the placeholder
+    ///   before the skipped json root — the shadow check, never fact-set
+    ///   completeness, rejects it.
     ///
-    /// Each arm's untrusted record or shadowing unit promotes the json stream
-    /// and reruns the json frontend (no `warm cache`), and with `db.lbug`
-    /// discarded the absent previous database takes the full-scan fallback
-    /// (`FullScanReason::NoPreviousDatabase` — the `[scan] no usable previous
-    /// worktree database … — full scan` line) instead of `[scan] incremental:`;
-    /// each arm's published Language set and code identities must match a
-    /// subsequent `--force` rebuild's. Both poisons are then re-posed for the
-    /// ordinary `prepare`: with a changed `README.md` as the sole stage-1
-    /// target, a foreign record or a shadowing unchanged unit must promote the
-    /// json stream out of reuse into the target set.
+    /// Each arm's untrusted record or shadowing unit makes the json stream a
+    /// scan target and reruns the json frontend (no `warm cache`), and with
+    /// `db.lbug` discarded the absent previous database takes the full-scan
+    /// fallback (`FullScanReason::NoPreviousDatabase` — the `[scan] no usable
+    /// previous worktree database … — full scan` line) instead of `[scan]
+    /// incremental:`; each arm's published Language set and code identities
+    /// must match a subsequent `--force` rebuild's. Both poisons are then
+    /// re-posed for the ordinary `prepare`: with a changed `README.md` as the
+    /// sole stage-1 target, the foreign record's whole-language incomplete fact
+    /// set targets json and the shadowing unchanged unit is promoted by the
+    /// shadow check, putting the json stream out of reuse into the target set,
+    /// while the complete `misc` fact set is spared and stays a reuse candidate.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/struct frontend/fact store/db.lbug); run via cargo test-e2e"]
     fn foreign_partial_record_never_publishes_a_wrong_language_set() {
-        use apg::cache::{CacheKey, FragNode, Manifest, ModuleScaffolding, ScanConfigKey};
+        use apg::cache::{
+            CacheKey, FactSetView, FragNode, Manifest, ModuleScaffolding, ScanConfigKey,
+            language_fact_set_complete,
+        };
         use apg::testutil::{ApgCommand, Repo};
+        use std::collections::BTreeMap;
 
         let repo = Repo::new("foreign-partial-record");
         repo.write("README.md", "# scratch\n");
@@ -1840,6 +2156,48 @@ mod e2e {
             .get("README.md")
             .expect("README.md is a tracked file")
             .clone();
+        // The observed file set per present language, pruned exactly as the
+        // scan prunes it: the tool-owned top-level `apg/` layout and any
+        // `.terraform` segment carry no fact unit.
+        let observed_sets = |manifest: &Manifest| -> BTreeMap<String, BTreeMap<String, String>> {
+            let mut by_lang: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+            for lang in ["md", "json", "misc"] {
+                let files: BTreeMap<String, String> = manifest
+                    .entries
+                    .iter()
+                    .filter(|(rel, _)| {
+                        rel.as_str() != "apg"
+                            && !rel.starts_with("apg/")
+                            && !rel
+                                .split('/')
+                                .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
+                            && language_of(rel) == lang
+                    })
+                    .map(|(rel, oid)| (rel.clone(), oid.clone()))
+                    .collect();
+                by_lang.insert(lang.to_string(), files);
+            }
+            by_lang
+        };
+        let observed = observed_sets(&manifest);
+        assert!(
+            observed["json"].contains_key("data.json")
+                && observed["md"].contains_key("README.md")
+                && observed["misc"].contains_key(".gitignore"),
+            "the fixture must observe each present language's file: {observed:?}"
+        );
+        // Baseline: every present language's stored fact set is complete as a
+        // whole — units and refs equal its observed files, scaffolding present
+        // and rooted under the language.
+        for (lang, files) in &observed {
+            let set = store
+                .language_fact_set(lang, &cache_key)
+                .unwrap_or_else(|| panic!("the cold scan records the {lang} fact set"));
+            assert!(
+                language_fact_set_complete(lang, Some(&set), files),
+                "the cold scan's {lang} fact set is complete as a whole"
+            );
+        }
 
         // Discard only the derived index, keeping the fact store: a fresh
         // `db.lbug` on an unchanged tree returns on the fast path before the
@@ -1875,6 +2233,48 @@ mod e2e {
                     && s.modules.iter().any(|m| m == "dockerfile.scratch")),
             "the fixture must seed the foreign record before the scan"
         );
+        // Language-granularity completeness judges the json fact set as a
+        // whole: the foreign scaffolding attests another root and a module not
+        // rooted under `json`, so `language_fact_set_complete` is false and
+        // `prepare_language_targets` targets json — while the `md` and `misc`
+        // fact sets stay complete and are spared.
+        let foreign_set = store
+            .language_fact_set("json", &cache_key)
+            .expect("the poisoned json fact set is still stored");
+        assert_eq!(
+            foreign_set.scaffolding.as_ref(),
+            Some(&foreign),
+            "the foreign scaffolding is the json fact set's recorded scaffolding"
+        );
+        assert!(
+            !language_fact_set_complete("json", Some(&foreign_set), &observed["json"]),
+            "a foreign scaffolding record must leave the json fact set incomplete"
+        );
+        for lang in ["md", "misc"] {
+            let set = store
+                .language_fact_set(lang, &cache_key)
+                .expect("the cold scan records the language's fact set");
+            assert!(
+                language_fact_set_complete(lang, Some(&set), &observed[lang]),
+                "the {lang} fact set must stay complete — spared by the json poison"
+            );
+        }
+        let view = FactSetView {
+            fact_sets: observed
+                .keys()
+                .filter_map(|lang| {
+                    store
+                        .language_fact_set(lang, &cache_key)
+                        .map(|set| (lang.clone(), set))
+                })
+                .collect(),
+            observed: observed.clone(),
+        };
+        assert_eq!(
+            prepare_language_targets(&view),
+            BTreeSet::from(["json".to_string()]),
+            "whole-language completeness targets only the poisoned json language, sparing md and misc"
+        );
         // Release the store's lock before the child opens it.
         drop(store);
         discard_db();
@@ -1893,7 +2293,7 @@ mod e2e {
             foreign_err.contains(
                 "[scan] no usable previous worktree database (absent, unreadable, or carrying pending state) to derive the full code universe — full scan"
             ),
-            "the foreign record promotes the json stream and, with db.lbug discarded, the absent previous database must take the full-scan fallback: {foreign_err}"
+            "the foreign record leaves json's fact set incomplete and targets it; with db.lbug discarded, the absent previous database must take the full-scan fallback: {foreign_err}"
         );
         assert!(
             !foreign_err.contains("[scan] incremental:"),
@@ -1958,6 +2358,35 @@ mod e2e {
                     .iter()
                     .any(|n| n.kind == "unresolved" && n.fqn == "json")),
             "the fixture must seed the shadowing unresolved target"
+        );
+        // The shadowing unit changes no fact set's shape — md's units/refs
+        // still equal its observed files and json's record is genuine — so
+        // every fact set is complete by shape and `prepare_language_targets`
+        // does not target json; the shadow check, never the whole-language
+        // completeness check, must reject the reuse.
+        for (lang, files) in &observed {
+            let set = store
+                .language_fact_set(lang, &cache_key)
+                .expect("the fact set is still stored");
+            assert!(
+                language_fact_set_complete(lang, Some(&set), files),
+                "the shadowing unit leaves the {lang} fact set complete by shape"
+            );
+        }
+        let view = FactSetView {
+            fact_sets: observed
+                .keys()
+                .filter_map(|lang| {
+                    store
+                        .language_fact_set(lang, &cache_key)
+                        .map(|set| (lang.clone(), set))
+                })
+                .collect(),
+            observed: observed.clone(),
+        };
+        assert!(
+            prepare_language_targets(&view).is_empty(),
+            "no fact set is incomplete by shape; the shadow check is what rejects the reuse"
         );
         drop(store);
         discard_db();
@@ -2031,10 +2460,14 @@ mod e2e {
             "the shadowing reuse scan's code identities must equal a forced rebuild's"
         );
 
-        // The prepare arms — the incremental prepare's own promotion decision.
-        // A changed README makes `md` the sole stage-1 target, so `json` keeps a
-        // non-empty observed set with no target of its own and is exactly the
-        // language the promotion block decides on.
+        // The prepare arms — the incremental prepare's own language-fact-set
+        // targeting and promotion decision. A changed README makes `md` the one
+        // stage-1 target, so `json` keeps a non-empty observed set with no
+        // target of its own: the foreign record leaves json's whole fact set
+        // incomplete (`prepare_language_targets` targets json), while the
+        // shadowing unchanged unit leaves every fact set complete by shape (only
+        // the shadow check promotes json), and in both arms the complete `misc`
+        // fact set is spared and stays a reuse candidate.
         // The `Languages:` line lists every installed language (cobol included),
         // which the cache key folds even though a first scan spawns only the
         // present-file languages' frontends; the scan config also folds each
@@ -2061,12 +2494,32 @@ mod e2e {
             .get(".gitignore")
             .expect(".gitignore is a tracked file")
             .clone();
+        let observed_now = observed_sets(&manifest);
 
         let store = FactStore::resolve(&repo.apg_root()).expect("reopen the shared fact store");
         store
             .put_scaffolding("json", &foreign, &cache_key, &json_digest)
             .unwrap();
         store.save_index().unwrap();
+        // The prepare view: the md edit makes md incomplete against its observed
+        // files, the foreign scaffolding makes json incomplete as a whole, and
+        // misc stays complete — so the language target set is exactly md + json.
+        let view = FactSetView {
+            fact_sets: observed_now
+                .keys()
+                .filter_map(|lang| {
+                    store
+                        .language_fact_set(lang, &cache_key)
+                        .map(|set| (lang.clone(), set))
+                })
+                .collect(),
+            observed: observed_now.clone(),
+        };
+        assert_eq!(
+            prepare_language_targets(&view),
+            BTreeSet::from(["json".to_string(), "md".to_string()]),
+            "the md edit targets md and the foreign json record leaves json incomplete; misc is complete and spared"
+        );
         drop(store);
         let prepared = apg::incremental::prepare(&repo.root, &repo.apg_root(), &config, false);
         assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
@@ -2077,7 +2530,7 @@ mod e2e {
         );
         assert!(
             prepared.targets_rel.contains("data.json"),
-            "a foreign record must promote the json stream: {:?}",
+            "the foreign record leaves json's fact set incomplete and targets it: {:?}",
             prepared.targets_rel
         );
         assert!(
@@ -2086,6 +2539,19 @@ mod e2e {
                 .iter()
                 .any(|f| f.rel == "data.json"),
             "a promoted json file is re-emitted, never spliced: {:?}",
+            prepared.reuse_candidates
+        );
+        assert!(
+            !prepared.targets_rel.contains(".gitignore"),
+            "the complete misc fact set is spared, not targeted: {:?}",
+            prepared.targets_rel
+        );
+        assert!(
+            prepared
+                .reuse_candidates
+                .iter()
+                .any(|f| f.rel == ".gitignore"),
+            "the complete misc language's file stays a reuse candidate: {:?}",
             prepared.reuse_candidates
         );
 
@@ -2111,6 +2577,26 @@ mod e2e {
         });
         store.put(&misc_frag, &misc_root, &cache_key).unwrap();
         store.save_index().unwrap();
+        // The shadowing unit changes no fact set's shape: against the edited
+        // manifest only the changed md language is incomplete, json and misc
+        // stay complete — so `prepare_language_targets` does not target json;
+        // the shadow check alone promotes it below.
+        let view = FactSetView {
+            fact_sets: observed_now
+                .keys()
+                .filter_map(|lang| {
+                    store
+                        .language_fact_set(lang, &cache_key)
+                        .map(|set| (lang.clone(), set))
+                })
+                .collect(),
+            observed: observed_now.clone(),
+        };
+        assert_eq!(
+            prepare_language_targets(&view),
+            BTreeSet::from(["md".to_string()]),
+            "only the changed md language is a fact-set target; the shadow check alone promotes json"
+        );
         drop(store);
         let prepared = apg::incremental::prepare(&repo.root, &repo.apg_root(), &config, false);
         assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
@@ -2125,6 +2611,19 @@ mod e2e {
                 .iter()
                 .any(|f| f.rel == "data.json"),
             "a promoted json file is re-emitted, never spliced: {:?}",
+            prepared.reuse_candidates
+        );
+        assert!(
+            !prepared.targets_rel.contains(".gitignore"),
+            "the complete misc fact set is spared, not targeted: {:?}",
+            prepared.targets_rel
+        );
+        assert!(
+            prepared
+                .reuse_candidates
+                .iter()
+                .any(|f| f.rel == ".gitignore"),
+            "the complete misc language's file stays a reuse candidate: {:?}",
             prepared.reuse_candidates
         );
 
@@ -2810,6 +3309,957 @@ mod e2e {
             "the skipped md fact unit must survive in the store"
         );
         assert_force_equal("cascade + whole-language sql");
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A changed-tree scanner run replaces one language's stored fact set
+    /// wholesale: after editing a Go file, deleting another and adding a third,
+    /// the Go fact set in the shared store — its file units, language refs and
+    /// module scaffolding — equals what a fresh full (`--force`) scan of the
+    /// same tree produces, every superseded entry is dropped, and the unchanged
+    /// Go file stays in the set. Real scratch `/tmp` repo + candidate binary +
+    /// spawned Go frontend + fact store: e2e.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp repo/spawned apg/go frontend/fact store/git); run via cargo test-e2e"]
+    fn scanner_run_language_fact_set_equals_a_full_scan_and_drops_superseded_entries() {
+        use apg::cache::{FACTS_DB, LanguageFactSet, LanguageRefKey, Manifest, Store};
+        use apg::testutil::{ApgCommand, Repo};
+
+        let repo = Repo::new("factset-scan-equals-force");
+        let home = std::env::temp_dir().join(format!(
+            "apg-factset-scan-equals-force-home-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_string_lossy().into_owned();
+        let scan = |args: &[&str]| -> String {
+            let out = ApgCommand::new(args)
+                .cwd(&repo.root)
+                .env("HOME", &home_s)
+                .output();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let cache_key = || -> apg::cache::CacheKey {
+            let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared store");
+            let bytes = store
+                .scan(worktree_id(&repo.root))
+                .expect("the scan records a scan row");
+            postcard::from_bytes::<ScanRecord>(&bytes)
+                .expect("decode the scan row")
+                .cache_key
+        };
+        let fact_set_of = |lang: &str| -> LanguageFactSet {
+            let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared store");
+            let bytes = store
+                .scan(worktree_id(&repo.root))
+                .expect("the scan records a scan row");
+            let key = postcard::from_bytes::<ScanRecord>(&bytes)
+                .expect("decode the scan row")
+                .cache_key;
+            store
+                .language_fact_set(lang, &key)
+                .unwrap_or_else(|| panic!("the store holds a {lang} fact set"))
+        };
+
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write("a/a.go", "package a\n\nfunc Leaf() int { return 1 }\n");
+        repo.write(
+            "b/b.go",
+            "package b\n\nimport \"scratch/a\"\n\nfunc Use() int { return a.Leaf() }\n",
+        );
+        repo.write("c/keep.go", "package c\n\nfunc Keep() int { return 7 }\n");
+        repo.commit_all("fixture: three Go packages");
+        assert!(repo.is_clean(), "the fixture tree must be clean");
+
+        // The cold scan records the baseline Go fact set.
+        let cold_log = scan(&["scan", "."]);
+        assert!(
+            cold_log.contains("[scan] running go frontend..."),
+            "the cold scan must spawn the Go frontend: {cold_log}"
+        );
+        let initial = fact_set_of("go");
+        let old_a_oid = initial.refs["a/a.go"].clone();
+        let old_b_oid = initial.refs["b/b.go"].clone();
+        assert_eq!(
+            initial.units, initial.refs,
+            "a baseline fact set has units equal to its refs"
+        );
+        assert!(
+            initial.units.contains_key("c/keep.go"),
+            "the baseline Go fact set carries the unchanged file: {:?}",
+            initial.units
+        );
+        let old_scaffold = initial
+            .scaffolding
+            .as_ref()
+            .expect("the cold scan records Go module scaffolding");
+        assert!(
+            old_scaffold.modules.iter().any(|m| m == "go.scratch/b"),
+            "the baseline Go scaffolding carries package b: {:?}",
+            old_scaffold.modules
+        );
+
+        // Edit a/a.go (new blob OID), delete b/b.go and add d/d.go; c/keep.go
+        // stays untouched.
+        repo.write("a/a.go", "package a\n\nfunc Leaf() int { return 2 }\n");
+        std::fs::remove_file(repo.root.join("b/b.go")).expect("delete b/b.go");
+        {
+            let git = git2::Repository::open(&repo.root).unwrap();
+            let mut index = git.index().unwrap();
+            index.update_all(["*"], None).unwrap();
+            index.write().unwrap();
+        }
+        repo.write("d/d.go", "package d\n\nfunc New() int { return 9 }\n");
+        repo.commit_all("change a/a.go, delete b/b.go, add d/d.go");
+
+        // A changed-tree scanner run (not --force) replaces the Go fact set.
+        let log = scan(&["scan", "."]);
+        assert!(
+            log.contains("[scan] incremental:"),
+            "the changed tree must take the scanner-run path: {log}"
+        );
+        let key = cache_key();
+        let after = fact_set_of("go");
+        let manifest = Manifest::build(&repo.root);
+        let new_a_oid = manifest
+            .oid("a/a.go")
+            .expect("a/a.go manifest oid")
+            .to_string();
+        let keep_oid = manifest
+            .oid("c/keep.go")
+            .expect("c/keep.go manifest oid")
+            .to_string();
+        let new_d_oid = manifest
+            .oid("d/d.go")
+            .expect("d/d.go manifest oid")
+            .to_string();
+        assert_ne!(old_a_oid, new_a_oid, "the edit changes a/a.go's blob OID");
+
+        let expected_refs: std::collections::BTreeMap<String, String> = [
+            ("a/a.go".to_string(), new_a_oid),
+            ("c/keep.go".to_string(), keep_oid),
+            ("d/d.go".to_string(), new_d_oid),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            after.refs, expected_refs,
+            "the scanner run's Go refs are exactly the current Go files"
+        );
+        assert_eq!(
+            after.units, expected_refs,
+            "the scanner run's Go units are exactly the current Go files"
+        );
+        assert!(
+            !after.refs.contains_key("b/b.go") && !after.units.contains_key("b/b.go"),
+            "the deleted file's superseded ref/unit must be dropped"
+        );
+        let after_scaffold = after
+            .scaffolding
+            .as_ref()
+            .expect("the scanner run records Go module scaffolding");
+        assert!(
+            after_scaffold.modules.iter().any(|m| m == "go.scratch/a")
+                && after_scaffold.modules.iter().any(|m| m == "go.scratch/c")
+                && after_scaffold.modules.iter().any(|m| m == "go.scratch/d"),
+            "the scaffolding carries the current Go packages: {:?}",
+            after_scaffold.modules
+        );
+        assert!(
+            !after_scaffold.modules.iter().any(|m| m == "go.scratch/b"),
+            "the deleted package's superseded scaffolding must be dropped: {:?}",
+            after_scaffold.modules
+        );
+
+        // The store itself holds no superseded unit rows behind the fact set:
+        // not the changed file's old blob, not the deleted file's.
+        let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared store");
+        assert!(
+            !store.has_unit("go", "a/a.go", &old_a_oid, &key),
+            "the changed a/a.go's superseded unit row (old blob {old_a_oid}) must be dropped"
+        );
+        assert!(
+            !store.has_unit("go", "b/b.go", &old_b_oid, &key),
+            "the deleted b/b.go's superseded unit row (blob {old_b_oid}) must be dropped"
+        );
+        let probe = store.probe_batch();
+        assert_eq!(
+            probe.language_fact_set("go", &key),
+            Some(after.clone()),
+            "the batched probe's language fact set equals the facade's"
+        );
+        let expected_rows: Vec<(String, String)> = expected_refs
+            .iter()
+            .map(|(rel, oid)| (rel.clone(), oid.clone()))
+            .collect();
+        let mut fragments: Vec<(String, String)> = probe
+            .language_unit_fragments("go", &key)
+            .into_iter()
+            .map(|(frag, _)| (frag.rel_path, frag.blob_oid))
+            .collect();
+        fragments.sort();
+        assert_eq!(
+            fragments, expected_rows,
+            "every stored Go unit row is a current file (no superseded old-blob or deleted row)"
+        );
+        assert_eq!(
+            store.language_refs("go", &key),
+            expected_refs,
+            "FactStore::language_refs matches the replaced set"
+        );
+        let store_root = store.root.clone();
+        drop(probe);
+        drop(store);
+        // The ReadTxn language-refs iteration sees the same current rows.
+        let db = Store::open(&store_root.join(FACTS_DB)).expect("open the fact store database");
+        let read = db.read().expect("read the fact store");
+        let ref_key = LanguageRefKey {
+            format: key.format,
+            jsonl_schema: key.jsonl_schema.clone(),
+            projection: key.projection.clone(),
+            config_digest: key.config.clone(),
+            lang: "go".to_string(),
+        };
+        assert_eq!(
+            read.iter_language_refs(&ref_key)
+                .expect("iterate go language refs"),
+            expected_rows,
+            "ReadTxn::iter_language_refs sees exactly the current Go refs"
+        );
+        drop(read);
+        drop(db);
+
+        // Oracle: a full `--force` scan of the same tree against a fresh fact
+        // store produces the same Go fact set — units, refs and scaffolding.
+        let facts_db = store_root.join(FACTS_DB);
+        let _ = std::fs::remove_file(&facts_db);
+        let _ = std::fs::remove_file(store_root.join("facts.db-wal"));
+        let _ = std::fs::remove_file(store_root.join("facts.db-shm"));
+        let force_log = scan(&["scan", ".", "--force"]);
+        assert!(
+            force_log.contains("forced rebuild"),
+            "the oracle scan must be a forced full scan: {force_log}"
+        );
+        let forced = fact_set_of("go");
+        assert_eq!(
+            after, forced,
+            "the scanner run's Go fact set must equal a full --force scan's (units, refs, scaffolding)"
+        );
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A changed-tree scanner run replaces only the changed language's stored
+    /// fact set and spares every other language's: after editing one Go file,
+    /// deleting another and adding a third, the scan spawns only the Go
+    /// frontend, the unchanged Markdown and misc fact sets in the shared store —
+    /// units, refs and module scaffolding — are identical before and after,
+    /// while the Go set reflects the change. A replacement that clobbers
+    /// another language's stored rows, refs or scaffolding fails here.
+    /// Real scratch `/tmp` repo + candidate binary + spawned Go frontend + fact
+    /// store + git: e2e.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp repo/spawned apg/go frontend/fact store/git); run via cargo test-e2e"]
+    fn scanner_run_language_fact_set_replacement_spares_other_languages() {
+        use apg::cache::{LanguageFactSet, Manifest};
+        use apg::testutil::{ApgCommand, Repo};
+        use std::collections::BTreeMap;
+
+        let repo = Repo::new("factset-spares-other-languages");
+        let home = std::env::temp_dir().join(format!(
+            "apg-factset-spares-other-languages-home-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_string_lossy().into_owned();
+        let scan = |args: &[&str]| -> String {
+            let out = ApgCommand::new(args)
+                .cwd(&repo.root)
+                .env("HOME", &home_s)
+                .output();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let spawns = |log: &str| -> Vec<String> {
+            log.lines()
+                .filter_map(|line| {
+                    line.strip_prefix("[scan] running ")
+                        .and_then(|rest| rest.strip_suffix(" frontend..."))
+                        .map(str::to_string)
+                })
+                .collect()
+        };
+        let cache_key = || -> apg::cache::CacheKey {
+            let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared store");
+            let bytes = store
+                .scan(worktree_id(&repo.root))
+                .expect("the scan records a scan row");
+            postcard::from_bytes::<ScanRecord>(&bytes)
+                .expect("decode the scan row")
+                .cache_key
+        };
+        let fact_set_of = |lang: &str| -> Option<LanguageFactSet> {
+            let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared store");
+            let bytes = store
+                .scan(worktree_id(&repo.root))
+                .expect("the scan records a scan row");
+            let key = postcard::from_bytes::<ScanRecord>(&bytes)
+                .expect("decode the scan row")
+                .cache_key;
+            store.language_fact_set(lang, &key)
+        };
+        let refs_of = |lang: &str| -> BTreeMap<String, String> {
+            let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared store");
+            store.language_refs(lang, &cache_key())
+        };
+        let unit_rows = |lang: &str| -> Vec<(String, String)> {
+            let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared store");
+            let probe = store.probe_batch();
+            let mut rows: Vec<(String, String)> = probe
+                .language_unit_fragments(lang, &cache_key())
+                .into_iter()
+                .map(|(frag, _)| (frag.rel_path, frag.blob_oid))
+                .collect();
+            rows.sort();
+            rows
+        };
+
+        // Fixture: Go (the changed language) beside Markdown and misc (the
+        // languages the replacement must spare).
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write("a/a.go", "package a\n\nfunc Leaf() int { return 1 }\n");
+        repo.write(
+            "b/b.go",
+            "package b\n\nimport \"scratch/a\"\n\nfunc Use() int { return a.Leaf() }\n",
+        );
+        repo.write("c/keep.go", "package c\n\nfunc Keep() int { return 7 }\n");
+        repo.write("README.md", "# scratch\n\nspare other languages fixture\n");
+        repo.commit_all("fixture: Go + Markdown tree");
+        assert!(repo.is_clean(), "the fixture tree must be clean");
+
+        // Cold scan establishes the baseline fact set for every present language.
+        let cold_log = scan(&["scan", "."]);
+        for lang in ["go", "md", "misc"] {
+            assert!(
+                spawns(&cold_log).iter().any(|l| l == lang),
+                "the cold scan must spawn the present-file language {lang}: {cold_log}"
+            );
+        }
+        let old_key = cache_key();
+        let spared = ["md", "misc"];
+        let before: BTreeMap<&str, LanguageFactSet> = spared
+            .iter()
+            .map(|lang| {
+                (
+                    *lang,
+                    fact_set_of(lang)
+                        .unwrap_or_else(|| panic!("the cold scan records the {lang} fact set")),
+                )
+            })
+            .collect();
+        let before_refs: BTreeMap<&str, BTreeMap<String, String>> =
+            spared.iter().map(|lang| (*lang, refs_of(lang))).collect();
+        let before_rows: BTreeMap<&str, Vec<(String, String)>> =
+            spared.iter().map(|lang| (*lang, unit_rows(lang))).collect();
+        for lang in spared {
+            assert!(
+                !before[lang].refs.is_empty() && !before_rows[lang].is_empty(),
+                "the {lang} baseline fact set must hold its rows: {:?}",
+                before[lang]
+            );
+            assert!(
+                before[lang].scaffolding.is_some(),
+                "the {lang} baseline fact set must hold its module scaffolding: {:?}",
+                before[lang]
+            );
+        }
+        let before_go = fact_set_of("go").expect("the cold scan records the go fact set");
+        let old_a_oid = before_go.refs["a/a.go"].clone();
+
+        // Change only Go files: edit a/a.go, delete b/b.go, add d/d.go; every
+        // other language's files stay untouched.
+        repo.write("a/a.go", "package a\n\nfunc Leaf() int { return 2 }\n");
+        std::fs::remove_file(repo.root.join("b/b.go")).expect("delete b/b.go");
+        {
+            let git = git2::Repository::open(&repo.root).unwrap();
+            let mut index = git.index().unwrap();
+            index.update_all(["*"], None).unwrap();
+            index.write().unwrap();
+        }
+        repo.write("d/d.go", "package d\n\nfunc New() int { return 9 }\n");
+        repo.commit_all("change a/a.go, delete b/b.go, add d/d.go");
+
+        // The changed-tree scanner run spawns only Go — every spared language's
+        // frontend is skipped, never re-emitted.
+        let log = scan(&["scan", "."]);
+        assert!(
+            log.contains("[scan] incremental:"),
+            "the changed tree must take the scanner-run path: {log}"
+        );
+        assert_eq!(
+            spawns(&log),
+            vec!["go".to_string()],
+            "a Go-only change must spawn only the Go frontend, sparing md/misc: {log}"
+        );
+        let key = cache_key();
+        assert_eq!(key, old_key, "the cache key is stable across the Go change");
+
+        // Every spared language's stored fact set is untouched: its units, refs
+        // and module scaffolding, its refs row and its stored unit rows still
+        // read the same before and after Go's replacement.
+        for lang in spared {
+            let after = fact_set_of(lang)
+                .unwrap_or_else(|| panic!("the {lang} fact set survives the Go replacement"));
+            assert_eq!(
+                after, before[lang],
+                "the spared {lang} fact set (units, refs, scaffolding) must be untouched by the Go replacement"
+            );
+            assert_eq!(
+                refs_of(lang),
+                before_refs[lang],
+                "FactStore::language_refs({lang}) must be untouched by the Go replacement"
+            );
+            assert_eq!(
+                unit_rows(lang),
+                before_rows[lang],
+                "the stored {lang} unit rows must be untouched by the Go replacement"
+            );
+            let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared store");
+            let probe = store.probe_batch();
+            assert_eq!(
+                probe.language_fact_set(lang, &key),
+                Some(before[lang].clone()),
+                "FactProbe::language_fact_set({lang}) must be untouched by the Go replacement"
+            );
+            assert!(
+                !after
+                    .units
+                    .keys()
+                    .any(|rel| rel.ends_with(".go") || rel == "d/d.go"),
+                "no Go unit may leak into the spared {lang} fact set: {:?}",
+                after.units
+            );
+        }
+
+        // The changed language's set reflects the change: current Go refs and
+        // units replace the superseded ones.
+        let after_go = fact_set_of("go").expect("the Go fact set survives its replacement");
+        let manifest = Manifest::build(&repo.root);
+        let expected_go: BTreeMap<String, String> = ["a/a.go", "c/keep.go", "d/d.go"]
+            .into_iter()
+            .map(|rel| {
+                (
+                    rel.to_string(),
+                    manifest.oid(rel).expect("manifest oid").to_string(),
+                )
+            })
+            .collect();
+        assert_ne!(
+            old_a_oid, expected_go["a/a.go"],
+            "the edit changes a/a.go's blob OID"
+        );
+        assert_eq!(
+            after_go.refs, expected_go,
+            "the Go refs are exactly the current Go files"
+        );
+        assert_eq!(
+            after_go.units, expected_go,
+            "the Go units are exactly the current Go files"
+        );
+        assert!(
+            !after_go.refs.contains_key("b/b.go") && !after_go.units.contains_key("b/b.go"),
+            "the deleted b/b.go's superseded Go rows must be dropped"
+        );
+        assert_ne!(
+            after_go, before_go,
+            "the changed Go fact set must differ from its baseline"
+        );
+        assert_eq!(
+            FactStore::resolve(&repo.apg_root())
+                .expect("resolve the shared store")
+                .language_refs("go", &key),
+            expected_go,
+            "FactStore::language_refs(go) matches the replaced set"
+        );
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A changed-language incremental scan publishes the same database a
+    /// `--force` full scan of the same tree publishes, row for row on every
+    /// table `show_tables()` reports (NODE and REL alike) — including the
+    /// skipped languages' reused facts and module scaffolding.
+    ///
+    /// A scratch `/tmp` Go + Markdown tree (plus the fixture's `.gitignore`
+    /// misc stream) is cold-scanned, then one Go file is edited, one Go file
+    /// removed and one Go file added. The non-force changed-tree scan must take
+    /// the incremental path and spawn only the Go frontend; its published
+    /// `db.lbug` is copied aside, then a `--force` scan of the same tree into the
+    /// repo's own `db.lbug` is compared against it. The oracle serialises every
+    /// row of every table with its multiplicity (the wall-clock `Scan`
+    /// `scanned_at` and the rel properties encoding normalised), and a
+    /// non-vacuity check requires the oracle to see populated tables and actual
+    /// rows rather than an empty-table equality.
+    /// Scratch `/tmp` repo + candidate binary + spawned Go frontend: e2e.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp repo/spawned apg/go frontend/fact store/db.lbug/git); run via cargo test-e2e"]
+    fn incremental_scan_equals_force_scan_on_every_table() {
+        use apg::testutil::{ApgCommand, Repo};
+        use std::collections::BTreeMap;
+
+        /// Every row of every table in a DB file, keyed by
+        /// `"<NODE|REL>:<table>:<cells>"` with its multiplicity so a lost or
+        /// duplicated row fails. The `Scan` row's wall-clock `scanned_at` and
+        /// the rel properties encoding are normalised so the two arms compare
+        /// semantics rather than storage detail.
+        fn every_table_snapshot(path: &std::path::Path) -> BTreeMap<String, usize> {
+            let db = lbug::Database::new(path, apg::testutil::fixture_db_config().read_only(true))
+                .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+            let conn = lbug::Connection::new(&db).unwrap();
+            let (names, tables) =
+                apg::splice::query_rows(&conn, "CALL show_tables() RETURN name, type").unwrap();
+            let name_i = apg::splice::column_index(&names, "name").unwrap();
+            let type_i = apg::splice::column_index(&names, "type").unwrap();
+            let mut out: BTreeMap<String, usize> = BTreeMap::new();
+            for table_row in tables {
+                let table = apg::splice::cell(&table_row, name_i);
+                let kind = apg::splice::cell(&table_row, type_i);
+                let (tnames, trows) =
+                    apg::splice::query_rows(&conn, &format!("CALL table_info('{table}') RETURN *"))
+                        .unwrap();
+                let prop_i = apg::splice::column_index(&tnames, "name").unwrap();
+                let mut props: Vec<String> =
+                    trows.iter().map(|r| apg::splice::cell(r, prop_i)).collect();
+                props.sort();
+                let (_, rows) = if kind == "REL" {
+                    let mut columns: Vec<String> = vec!["a.fqn".into(), "b.fqn".into()];
+                    columns.extend(props.iter().map(|p| format!("r.`{p}`")));
+                    apg::splice::query_rows(
+                        &conn,
+                        &format!("MATCH (a)-[r:{table}]->(b) RETURN {}", columns.join(", ")),
+                    )
+                    .unwrap()
+                } else {
+                    let columns: Vec<String> = props.iter().map(|p| format!("n.`{p}`")).collect();
+                    apg::splice::query_rows(
+                        &conn,
+                        &format!("MATCH (n:{table}) RETURN {}", columns.join(", ")),
+                    )
+                    .unwrap()
+                };
+                for mut cells in rows {
+                    if table == "Scan"
+                        && let Some(i) = props.iter().position(|p| p == "scanned_at")
+                    {
+                        cells[i] = "<scanned-at>".to_string();
+                    }
+                    if kind == "REL"
+                        && let Some(i) = props.iter().position(|p| p == "properties")
+                    {
+                        cells[2 + i] = apg::layers::properties_json(
+                            &apg::layers::properties_from_json(&cells[2 + i]).unwrap(),
+                        );
+                    }
+                    *out.entry(format!("{kind}:{table}:{}", cells.join("|")))
+                        .or_default() += 1;
+                }
+            }
+            drop(conn);
+            drop(db);
+            out
+        }
+
+        let repo = Repo::new("incremental-equals-force-every-table");
+        let home = std::env::temp_dir().join(format!(
+            "apg-incremental-equals-force-every-table-home-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_string_lossy().into_owned();
+        let db_path = repo.root.join("apg/.trans/db.lbug");
+        let scan = |args: &[&str]| -> String {
+            let out = ApgCommand::new(args)
+                .cwd(&repo.root)
+                .env("HOME", &home_s)
+                .output();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let spawns = |log: &str| -> Vec<String> {
+            log.lines()
+                .filter_map(|line| {
+                    line.strip_prefix("[scan] running ")
+                        .and_then(|rest| rest.strip_suffix(" frontend..."))
+                        .map(str::to_string)
+                })
+                .collect()
+        };
+
+        // Fixture: Go (the changed language) beside Markdown and misc (the
+        // skipped languages whose facts must survive and land identically).
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write(
+            "a/a.go",
+            "package a\n\n// Item is the struct the changed package exports.\n\
+             type Item struct{ N int }\n\nfunc Leaf() int { return 1 }\n",
+        );
+        repo.write(
+            "b/b.go",
+            "package b\n\nimport (\n\t\"fmt\"\n\n\t\"scratch/a\"\n)\n\n\
+             func Use() a.Item {\n\tvar it a.Item\n\tit.N = a.Leaf()\n\t\
+             fmt.Sprint(it)\n\treturn it\n}\n",
+        );
+        repo.write("c/keep.go", "package c\n\nfunc Keep() int { return 7 }\n");
+        repo.write("d/old.go", "package d\n\nfunc Old() int { return 3 }\n");
+        repo.write("README.md", "# scratch\n\nincremental parity fixture\n");
+        repo.commit_all("fixture: Go + Markdown tree");
+        assert!(repo.is_clean(), "the fixture tree must be clean");
+
+        // The cold scan establishes the baseline and full-loads.
+        let cold_log = scan(&["scan", "."]);
+        for lang in ["go", "md", "misc"] {
+            assert!(
+                spawns(&cold_log).iter().any(|l| l == lang),
+                "the cold scan must spawn the present-file language {lang}: {cold_log}"
+            );
+        }
+        assert!(
+            cold_log.contains("[load] writing parquet load files"),
+            "the cold scan must full-load: {cold_log}"
+        );
+
+        // Change one language's files: edit a/a.go, delete d/old.go, add
+        // d/new.go; Markdown and misc files stay untouched.
+        repo.write(
+            "a/a.go",
+            "package a\n\n// Item is the struct the changed package exports.\n\
+             type Item struct{ N int }\n\nfunc Leaf() int { return 2 }\n",
+        );
+        std::fs::remove_file(repo.root.join("d/old.go")).expect("delete d/old.go");
+        {
+            let git = git2::Repository::open(&repo.root).unwrap();
+            let mut index = git.index().unwrap();
+            index.update_all(["*"], None).unwrap();
+            index.write().unwrap();
+        }
+        repo.write("d/new.go", "package d\n\nfunc New() int { return 9 }\n");
+        repo.commit_all("change a/a.go, delete d/old.go, add d/new.go");
+        assert!(repo.is_clean(), "the changed tree must be clean");
+
+        // A non-force changed-tree scan takes the incremental path and spawns
+        // only the changed language's frontend.
+        let log = scan(&["scan", "."]);
+        assert!(
+            log.contains("[scan] incremental:"),
+            "the changed tree must take the incremental path: {log}"
+        );
+        assert!(
+            !log.contains("forced rebuild"),
+            "the changed-tree scan must not be a forced rebuild: {log}"
+        );
+        assert_eq!(
+            spawns(&log),
+            vec!["go".to_string()],
+            "a Go-only change must spawn only the Go frontend, sparing md/misc: {log}"
+        );
+
+        // Copy the incremental scan's published database aside so the --force
+        // oracle lands in its own db.lbug file.
+        let snapshot_dir = std::env::temp_dir().join(format!(
+            "apg-incremental-equals-force-every-table-snapshot-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&snapshot_dir);
+        std::fs::create_dir_all(&snapshot_dir).unwrap();
+        let incremental_db = snapshot_dir.join("incremental.lbug");
+        std::fs::copy(&db_path, &incremental_db).unwrap_or_else(|e| {
+            panic!(
+                "copy {} to {}: {e}",
+                db_path.display(),
+                incremental_db.display()
+            )
+        });
+        let incremental = every_table_snapshot(&incremental_db);
+
+        // The oracle: a --force scan of the same tree into the repo's db.lbug.
+        let force_log = scan(&["scan", ".", "--force"]);
+        assert!(
+            force_log.contains("forced rebuild"),
+            "the oracle scan must be a forced full scan: {force_log}"
+        );
+        let forced = every_table_snapshot(&db_path);
+
+        // Non-vacuity: both sides must populate every interesting table and
+        // carry the changed-language rows, so an empty equality cannot pass.
+        for (arm, snap) in [("incremental", &incremental), ("--force", &forced)] {
+            assert!(
+                !snap.is_empty(),
+                "the {arm} every-table oracle must enumerate rows: {snap:?}"
+            );
+            for prefix in [
+                "NODE:Language:",
+                "NODE:Module:",
+                "NODE:File:",
+                "NODE:Struct:",
+                "NODE:Function:",
+                "NODE:UnresolvedTarget:",
+                "NODE:Scan:",
+                "REL:Contains:",
+                "REL:Calls:",
+                "REL:Uses:",
+                "REL:UnresolvedCall:",
+            ] {
+                assert!(
+                    snap.keys().any(|k| k.starts_with(prefix)),
+                    "the {arm} every-table oracle must enumerate a populated {prefix} table: {snap:?}"
+                );
+            }
+            for needle in [
+                "go.scratch/a.Leaf",
+                "go.scratch/a.Item",
+                "go.scratch/b.Use",
+                "go.scratch/c.Keep",
+                "go.scratch/d.New",
+                "README.md",
+            ] {
+                assert!(
+                    snap.keys().any(|k| k.contains(needle)),
+                    "the {arm} every-table oracle must carry `{needle}`: {snap:?}"
+                );
+            }
+            assert!(
+                !snap.keys().any(|k| k.contains("go.scratch/d.Old")),
+                "the {arm} every-table oracle must not carry the deleted d/old.go symbol: {snap:?}"
+            );
+        }
+
+        // Every table, every row, with multiplicity: the changed-language
+        // incremental scan's database must equal the --force scan's.
+        let mut discrepancies: Vec<String> = Vec::new();
+        for (row, count) in &incremental {
+            match forced.get(row) {
+                Some(other) if other == count => {}
+                Some(other) => {
+                    discrepancies.push(format!("count {row}: incremental {count}, --force {other}"))
+                }
+                None => discrepancies.push(format!("only incremental: {row} x{count}")),
+            }
+        }
+        for (row, count) in &forced {
+            if !incremental.contains_key(row) {
+                discrepancies.push(format!("only --force: {row} x{count}"));
+            }
+        }
+        assert!(
+            discrepancies.is_empty(),
+            "the changed-language incremental scan's database must equal a --force scan on every \
+             table; {} discrepanc(ies):\n{}",
+            discrepancies.len(),
+            discrepancies.join("\n")
+        );
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&snapshot_dir);
+    }
+
+    /// requirements.requirement.prepare-targets-a-language-without-a-complete-fact-set:
+    /// the prepare path decides reuse from each language's stored fact set — a
+    /// language whose stored set is absent or incomplete is a scan target, while
+    /// a language with a complete set is reused.
+    ///
+    /// A scratch `/tmp` Go + Markdown tree cold-scans and records a complete fact
+    /// set for every present language. The test then empties the Go
+    /// language-refs row while leaving every Go unit row (and the whole Markdown
+    /// fact set) in place, so the Go set is incomplete against its observed files
+    /// yet a per-file `has_unit` reuse check would still trust every Go unit.
+    /// `prepare` must promote every Go file into its target set and keep every
+    /// Markdown file a reuse candidate — the per-language decision, never a
+    /// per-file one.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp repo/spawned apg/go frontend/fact store); run via cargo test-e2e"]
+    fn prepare_targets_a_language_without_a_complete_fact_set() {
+        use apg::cache::{CacheKey, ScanConfigKey, language_fact_set_complete};
+        use apg::testutil::{ApgCommand, Repo};
+        use std::collections::BTreeMap;
+
+        let repo = Repo::new("prepare-targets-incomplete-fact-set");
+        let home = std::env::temp_dir().join(format!(
+            "apg-prepare-targets-incomplete-fact-set-home-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_string_lossy().into_owned();
+
+        // Fixture: Go (the language whose stored fact set is made incomplete)
+        // beside Markdown (the language with a complete fact set to reuse).
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write("a/a.go", "package a\n\nfunc A() int { return 1 }\n");
+        repo.write("b/b.go", "package b\n\nfunc B() int { return 2 }\n");
+        repo.write("README.md", "# scratch\n\nreuse the complete language\n");
+        repo.commit_all("fixture: Go + Markdown tree");
+        assert!(repo.is_clean(), "the fixture tree must be clean");
+
+        // The cold full scan records every present language's complete fact set
+        // and reports the language selection the prepare's cache key derives
+        // from.
+        let cold = ApgCommand::new(&["scan", "."])
+            .cwd(&repo.root)
+            .env("HOME", &home_s)
+            .output();
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        let cold_err = String::from_utf8_lossy(&cold.stderr).into_owned();
+        let languages: Vec<String> = cold_err
+            .lines()
+            .find_map(|line| line.strip_prefix("Languages: "))
+            .expect("the scan reports its language selection")
+            .split(", ")
+            .map(str::to_string)
+            .collect();
+
+        let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared fact store");
+        let record: ScanRecord = postcard::from_bytes(
+            &store
+                .scan(worktree_id(&repo.root))
+                .expect("the cold scan records this worktree's scan row"),
+        )
+        .expect("decode the scan record");
+        let config = ScanConfigKey {
+            languages,
+            classification: apg::cache::classification_digest(
+                apg::classify::ApgConfig::load(&repo.root).as_ref(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            CacheKey::compute(&config),
+            record.cache_key,
+            "the fixture must rebuild the cold scan's cache key"
+        );
+
+        // Baseline: both languages carry a complete stored fact set.
+        let go_before = store
+            .language_fact_set("go", &record.cache_key)
+            .expect("the cold scan records the go fact set");
+        let md_before = store
+            .language_fact_set("md", &record.cache_key)
+            .expect("the cold scan records the md fact set");
+        let go_observed: BTreeMap<String, String> = go_before.refs.clone();
+        let md_observed: BTreeMap<String, String> = md_before.refs.clone();
+        assert_eq!(
+            go_before.units, go_observed,
+            "a baseline fact set has units equal to its refs"
+        );
+        assert!(
+            !go_observed.is_empty() && !md_observed.is_empty(),
+            "both languages' baseline fact sets hold their observed files"
+        );
+        assert!(
+            language_fact_set_complete("go", Some(&go_before), &go_observed),
+            "the cold scan's go fact set must be complete"
+        );
+        assert!(
+            language_fact_set_complete("md", Some(&md_before), &md_observed),
+            "the cold scan's md fact set must be complete"
+        );
+        // Every Go unit row survives the corruption below: a per-file `has_unit`
+        // reuse check would still trust all of them.
+        for (rel, oid) in &go_observed {
+            assert!(
+                store.has_unit("go", rel, oid, &record.cache_key),
+                "the baseline stores a go unit row for {rel}"
+            );
+        }
+
+        // Corrupt ONE language's stored fact set: empty the go language-refs row
+        // so the go set no longer matches its observed files, leaving its unit
+        // rows and the md fact set untouched.
+        store
+            .put_language_refs("go", &record.cache_key, &BTreeMap::new())
+            .unwrap();
+        store.save_index().unwrap();
+        let go_corrupted = store
+            .language_fact_set("go", &record.cache_key)
+            .expect("the incomplete go fact set is still a stored set");
+        assert_eq!(
+            go_corrupted.units, go_observed,
+            "the corruption keeps every go unit row"
+        );
+        assert!(
+            go_corrupted.refs.is_empty(),
+            "the corruption empties the go language-refs row: {:?}",
+            go_corrupted.refs
+        );
+        assert!(
+            !language_fact_set_complete("go", Some(&go_corrupted), &go_observed),
+            "the corrupted go fact set must be incomplete"
+        );
+        let md_after = store
+            .language_fact_set("md", &record.cache_key)
+            .expect("the md fact set survives the go corruption");
+        assert_eq!(
+            md_after, md_before,
+            "the md fact set must stay complete and untouched"
+        );
+        assert!(
+            language_fact_set_complete("md", Some(&md_after), &md_observed),
+            "the md fact set must remain complete"
+        );
+        drop(store);
+
+        // Prepare over the unchanged tree (db.lbug present, so no full-scan
+        // fallback): the incomplete go set targets every Go file, the complete md
+        // set stays reused.
+        let prepared = apg::incremental::prepare(&repo.root, &repo.apg_root(), &config, false);
+        assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
+        let reused: BTreeSet<String> = prepared
+            .reuse_candidates
+            .iter()
+            .map(|f| f.rel.clone())
+            .collect();
+        for file in go_observed.keys() {
+            assert!(
+                prepared.targets_rel.contains(file),
+                "an incomplete fact set must target its language's observed file ({file}): {:?}",
+                prepared.targets_rel
+            );
+            assert!(
+                !reused.contains(file),
+                "a targeted file is re-emitted, never spliced ({file}): {reused:?}"
+            );
+        }
+        for file in md_observed.keys() {
+            assert!(
+                !prepared.targets_rel.contains(file),
+                "a complete fact set must be reused, not targeted ({file}): {:?}",
+                prepared.targets_rel
+            );
+            assert!(
+                reused.contains(file),
+                "a complete language's file stays a reuse candidate ({file}): {reused:?}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);

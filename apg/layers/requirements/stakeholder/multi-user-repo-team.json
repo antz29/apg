@@ -109,6 +109,16 @@
       "kind": "requires",
       "target": "requirements.requirement.whole-base-delta-matches-the-forced-rebuild",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.language-fact-set-is-the-unit-of-storage",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scanner-run-spares-other-language-fact-sets",
+      "properties": {}
     }
   ],
   "in": []

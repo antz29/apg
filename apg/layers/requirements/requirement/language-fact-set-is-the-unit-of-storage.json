@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "language-fact-set-is-the-unit-of-storage",
+  "body": "The fact store holds one current fact set per language, carrying that language's file units, module scaffolding and refs, so each language's stored facts form one replaceable set.",
+  "properties": {
+    "feature": "scan-store-per-language-facts"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.multi-user-repo-team",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.fact-store-persistence",
+      "properties": {}
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "constraint",
   "name": "fact-probe-batching-preserves-store-semantics",
-  "body": "The per-file fact-store probes of a scan loop read one committed snapshot under a shared read transaction, leaving probe keys, rows, matching rules and store format unchanged, so reuse decisions and the assembled graph equal a per-read probe's.",
+  "body": "A scan reads its per-language fact-store probes under one shared read transaction, so its reuse decisions and assembled graph equal a per-probe read's; each scanner run replaces its language's fact set wholesale and drops superseded entries.",
   "properties": {},
   "out": [],
   "in": []

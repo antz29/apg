@@ -962,4 +962,793 @@ mod unit {
         let collection = collectable(&all_reached);
         assert!(collection.is_empty(), "{collection:?}");
     }
+
+    /// Wholesale replacement names only the replaced language: its outcome
+    /// drops only that language's superseded entries (and reads nothing from
+    /// any other language's stored set), leaving every other language's stored
+    /// fact set untouched — whether the other language's set differs or the
+    /// replaced language has no stored set at all.
+    #[test]
+    fn wholesale_replacement_spares_other_language_fact_sets_table() {
+        let entries = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(path, oid)| ((*path).to_string(), (*oid).to_string()))
+                .collect()
+        };
+        let scaffolding = |lang: &str, module: &str| ModuleScaffolding {
+            modules: vec![module.to_string()],
+            edges: vec![],
+            languages: vec![lang.to_string()],
+            language_edges: vec![(lang.to_string(), module.to_string())],
+            files: BTreeMap::new(),
+        };
+        let stored_rust = LanguageFactSet {
+            lang: "rust".into(),
+            units: entries(&[("src/a.rs", "old-a"), ("src/b.rs", "old-b")]),
+            scaffolding: Some(scaffolding("rust", "rust.apg")),
+            refs: entries(&[("src/a.rs", "old-a"), ("src/b.rs", "old-b")]),
+        };
+        let stored_py = LanguageFactSet {
+            lang: "py".into(),
+            units: entries(&[("pkg/m.py", "py-m")]),
+            scaffolding: Some(scaffolding("py", "py.pkg")),
+            refs: entries(&[("pkg/m.py", "py-m")]),
+        };
+        let emitted_rust = LanguageFactSet {
+            lang: "rust".into(),
+            units: entries(&[("src/a.rs", "new-a")]),
+            scaffolding: Some(scaffolding("rust", "rust.apg.extra")),
+            refs: entries(&[("src/a.rs", "new-a")]),
+        };
+        let make_view = |other_py: &LanguageFactSet| FactSetView {
+            fact_sets: BTreeMap::from([
+                ("rust".to_string(), stored_rust.clone()),
+                ("py".to_string(), other_py.clone()),
+            ]),
+            observed: BTreeMap::from([
+                ("rust".to_string(), entries(&[("src/a.rs", "new-a")])),
+                ("py".to_string(), entries(&[("pkg/m.py", "py-m")])),
+            ]),
+        };
+
+        let view = make_view(&stored_py);
+        let replacement = fact_set_replacement_decision("rust", &emitted_rust, &view);
+
+        assert_eq!(replacement.lang, "rust");
+        assert_eq!(replacement.fact_set, emitted_rust);
+        assert_eq!(
+            replacement.dropped_units,
+            entries(&[("src/a.rs", "old-a"), ("src/b.rs", "old-b")])
+        );
+        assert_eq!(
+            replacement.dropped_refs,
+            entries(&[("src/a.rs", "old-a"), ("src/b.rs", "old-b")])
+        );
+        assert!(replacement.dropped_scaffolding);
+        assert!(!replacement.dropped_units.contains_key("pkg/m.py"));
+        assert!(!replacement.dropped_refs.contains_key("pkg/m.py"));
+
+        // The decision reads no other language's stored set: a different `py`
+        // set yields the same outcome, and `py`'s stored set stays untouched.
+        assert_eq!(view.fact_sets.get("py"), Some(&stored_py));
+        let mut other_py = stored_py.clone();
+        other_py.units = entries(&[("pkg/other.py", "other")]);
+        assert_eq!(
+            fact_set_replacement_decision("rust", &emitted_rust, &make_view(&other_py)),
+            replacement
+        );
+
+        // A language with no stored set is replaced with nothing dropped, still
+        // sparing the other language's stored set.
+        let mut absent_view = view.clone();
+        absent_view.fact_sets.remove("rust");
+        let fresh = fact_set_replacement_decision("rust", &emitted_rust, &absent_view);
+        assert_eq!(
+            fresh,
+            FactSetReplacement {
+                lang: "rust".into(),
+                fact_set: emitted_rust.clone(),
+                ..FactSetReplacement::default()
+            }
+        );
+        assert_eq!(absent_view.fact_sets.get("py"), Some(&stored_py));
+    }
+
+    /// A scanner run for language L drops L's superseded fact entries: stored
+    /// units and refs whose path is absent from the emitted set or whose blob
+    /// OID differs from the emitted one, and a stored module scaffolding that
+    /// is absent from or differs from the emitted set. The replacement's
+    /// dropped sets are exactly those superseded stored entries, and the
+    /// resulting stored fact set equals the emitted one.
+    #[test]
+    fn superseded_fact_entries_are_dropped_table() {
+        struct Case<'a> {
+            name: &'a str,
+            stored_units: &'a [(&'a str, &'a str)],
+            stored_refs: &'a [(&'a str, &'a str)],
+            stored_scaffolding: Option<&'a str>,
+            emitted_units: &'a [(&'a str, &'a str)],
+            emitted_refs: &'a [(&'a str, &'a str)],
+            emitted_scaffolding: Option<&'a str>,
+            dropped_units: &'a [(&'a str, &'a str)],
+            dropped_refs: &'a [(&'a str, &'a str)],
+            dropped_scaffolding: bool,
+        }
+        let entries = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(path, oid)| ((*path).to_string(), (*oid).to_string()))
+                .collect()
+        };
+        let scaffolding = |module: &str| ModuleScaffolding {
+            modules: vec![module.to_string()],
+            edges: vec![],
+            languages: vec!["rust".to_string()],
+            language_edges: vec![("rust".to_string(), module.to_string())],
+            files: BTreeMap::new(),
+        };
+        let cases = [
+            Case {
+                name: "unchanged entries are not dropped",
+                stored_units: &[("src/a.rs", "oid-a")],
+                stored_refs: &[("src/a.rs", "oid-a")],
+                stored_scaffolding: Some("rust.apg"),
+                emitted_units: &[("src/a.rs", "oid-a")],
+                emitted_refs: &[("src/a.rs", "oid-a")],
+                emitted_scaffolding: Some("rust.apg"),
+                dropped_units: &[],
+                dropped_refs: &[],
+                dropped_scaffolding: false,
+            },
+            Case {
+                name: "changed OID drops the superseded unit and ref",
+                stored_units: &[("src/a.rs", "old-a")],
+                stored_refs: &[("src/a.rs", "old-a")],
+                stored_scaffolding: Some("rust.apg"),
+                emitted_units: &[("src/a.rs", "new-a")],
+                emitted_refs: &[("src/a.rs", "new-a")],
+                emitted_scaffolding: Some("rust.apg"),
+                dropped_units: &[("src/a.rs", "old-a")],
+                dropped_refs: &[("src/a.rs", "old-a")],
+                dropped_scaffolding: false,
+            },
+            Case {
+                name: "removed path is dropped",
+                stored_units: &[("src/a.rs", "oid-a"), ("src/b.rs", "oid-b")],
+                stored_refs: &[("src/a.rs", "oid-a"), ("src/b.rs", "oid-b")],
+                stored_scaffolding: Some("rust.apg"),
+                emitted_units: &[("src/a.rs", "oid-a")],
+                emitted_refs: &[("src/a.rs", "oid-a")],
+                emitted_scaffolding: Some("rust.apg"),
+                dropped_units: &[("src/b.rs", "oid-b")],
+                dropped_refs: &[("src/b.rs", "oid-b")],
+                dropped_scaffolding: false,
+            },
+            Case {
+                name: "added path is not dropped",
+                stored_units: &[("src/a.rs", "oid-a")],
+                stored_refs: &[("src/a.rs", "oid-a")],
+                stored_scaffolding: Some("rust.apg"),
+                emitted_units: &[("src/a.rs", "oid-a"), ("src/c.rs", "oid-c")],
+                emitted_refs: &[("src/a.rs", "oid-a"), ("src/c.rs", "oid-c")],
+                emitted_scaffolding: Some("rust.apg"),
+                dropped_units: &[],
+                dropped_refs: &[],
+                dropped_scaffolding: false,
+            },
+            Case {
+                name: "changed OID, removed path and added path together",
+                stored_units: &[("src/a.rs", "old-a"), ("src/b.rs", "old-b")],
+                stored_refs: &[("src/a.rs", "old-a"), ("src/b.rs", "old-b")],
+                stored_scaffolding: Some("rust.apg"),
+                emitted_units: &[("src/a.rs", "new-a"), ("src/c.rs", "new-c")],
+                emitted_refs: &[("src/a.rs", "new-a"), ("src/c.rs", "new-c")],
+                emitted_scaffolding: Some("rust.apg"),
+                dropped_units: &[("src/a.rs", "old-a"), ("src/b.rs", "old-b")],
+                dropped_refs: &[("src/a.rs", "old-a"), ("src/b.rs", "old-b")],
+                dropped_scaffolding: false,
+            },
+            Case {
+                name: "refs are dropped independently of units",
+                stored_units: &[("src/a.rs", "old-a")],
+                stored_refs: &[("src/a.rs", "old-a"), ("src/b.rs", "old-b")],
+                stored_scaffolding: Some("rust.apg"),
+                emitted_units: &[("src/a.rs", "new-a")],
+                emitted_refs: &[("src/a.rs", "new-a")],
+                emitted_scaffolding: Some("rust.apg"),
+                dropped_units: &[("src/a.rs", "old-a")],
+                dropped_refs: &[("src/a.rs", "old-a"), ("src/b.rs", "old-b")],
+                dropped_scaffolding: false,
+            },
+            Case {
+                name: "superseded scaffolding is dropped",
+                stored_units: &[("src/a.rs", "oid-a")],
+                stored_refs: &[("src/a.rs", "oid-a")],
+                stored_scaffolding: Some("rust.apg"),
+                emitted_units: &[("src/a.rs", "oid-a")],
+                emitted_refs: &[("src/a.rs", "oid-a")],
+                emitted_scaffolding: Some("rust.apg.extra"),
+                dropped_units: &[],
+                dropped_refs: &[],
+                dropped_scaffolding: true,
+            },
+            Case {
+                name: "absent stored scaffolding is not dropped",
+                stored_units: &[("src/a.rs", "oid-a")],
+                stored_refs: &[("src/a.rs", "oid-a")],
+                stored_scaffolding: None,
+                emitted_units: &[("src/a.rs", "oid-a")],
+                emitted_refs: &[("src/a.rs", "oid-a")],
+                emitted_scaffolding: Some("rust.apg"),
+                dropped_units: &[],
+                dropped_refs: &[],
+                dropped_scaffolding: false,
+            },
+            Case {
+                name: "emitted set without scaffolding drops stored scaffolding",
+                stored_units: &[("src/a.rs", "oid-a")],
+                stored_refs: &[("src/a.rs", "oid-a")],
+                stored_scaffolding: Some("rust.apg"),
+                emitted_units: &[("src/a.rs", "oid-a")],
+                emitted_refs: &[("src/a.rs", "oid-a")],
+                emitted_scaffolding: None,
+                dropped_units: &[],
+                dropped_refs: &[],
+                dropped_scaffolding: true,
+            },
+            Case {
+                name: "removed all entries drops every stored unit and ref",
+                stored_units: &[("src/a.rs", "oid-a"), ("src/b.rs", "oid-b")],
+                stored_refs: &[("src/a.rs", "oid-a"), ("src/b.rs", "oid-b")],
+                stored_scaffolding: Some("rust.apg"),
+                emitted_units: &[],
+                emitted_refs: &[],
+                emitted_scaffolding: Some("rust.apg"),
+                dropped_units: &[("src/a.rs", "oid-a"), ("src/b.rs", "oid-b")],
+                dropped_refs: &[("src/a.rs", "oid-a"), ("src/b.rs", "oid-b")],
+                dropped_scaffolding: false,
+            },
+        ];
+
+        for case in &cases {
+            let stored = LanguageFactSet {
+                lang: "rust".into(),
+                units: entries(case.stored_units),
+                scaffolding: case.stored_scaffolding.map(scaffolding),
+                refs: entries(case.stored_refs),
+            };
+            let emitted = LanguageFactSet {
+                lang: "rust".into(),
+                units: entries(case.emitted_units),
+                scaffolding: case.emitted_scaffolding.map(scaffolding),
+                refs: entries(case.emitted_refs),
+            };
+            let view = FactSetView {
+                fact_sets: BTreeMap::from([("rust".to_string(), stored)]),
+                observed: BTreeMap::from([("rust".to_string(), emitted.units.clone())]),
+            };
+
+            let replacement = fact_set_replacement_decision("rust", &emitted, &view);
+
+            assert_eq!(replacement.lang, "rust", "{}", case.name);
+            assert_eq!(
+                replacement.dropped_units,
+                entries(case.dropped_units),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                replacement.dropped_refs,
+                entries(case.dropped_refs),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                replacement.dropped_scaffolding, case.dropped_scaffolding,
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                replacement.fact_set, emitted,
+                "resulting stored fact set equals the emitted set: {}",
+                case.name
+            );
+        }
+    }
+
+    /// Language fact-set completeness is judged at language granularity: a
+    /// language's stored fact set is complete only as a whole against its
+    /// observed files and module scaffolding — an absent set, a missing, extra
+    /// or stale unit or ref, or a missing or foreign-language scaffolding all
+    /// read incomplete, while the exactly matching whole set reads complete.
+    #[test]
+    fn language_fact_set_completeness_is_per_language_table() {
+        let entries = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(path, oid)| ((*path).to_string(), (*oid).to_string()))
+                .collect()
+        };
+        let scaffolding = |lang: &str, module: &str| ModuleScaffolding {
+            modules: vec![module.to_string()],
+            edges: vec![],
+            languages: vec![lang.to_string()],
+            language_edges: vec![(lang.to_string(), module.to_string())],
+            files: BTreeMap::new(),
+        };
+        let observed = entries(&[("src/a.rs", "oid-a"), ("src/b.rs", "oid-b")]);
+        let complete = LanguageFactSet {
+            lang: "rust".into(),
+            units: observed.clone(),
+            scaffolding: Some(scaffolding("rust", "rust.apg")),
+            refs: observed.clone(),
+        };
+        assert!(
+            language_fact_set_complete("rust", Some(&complete), &observed),
+            "the exactly matching whole set is complete"
+        );
+
+        let cases = vec![
+            ("absent set is incomplete", None, false),
+            (
+                "missing unit is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    set.units.remove("src/b.rs");
+                    set
+                }),
+                false,
+            ),
+            (
+                "missing ref is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    set.refs.remove("src/b.rs");
+                    set
+                }),
+                false,
+            ),
+            (
+                "extra unit is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    set.units.insert("src/c.rs".into(), "oid-c".into());
+                    set
+                }),
+                false,
+            ),
+            (
+                "extra ref is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    set.refs.insert("src/c.rs".into(), "oid-c".into());
+                    set
+                }),
+                false,
+            ),
+            (
+                "stale unit OID is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    set.units.insert("src/a.rs".into(), "old-a".into());
+                    set
+                }),
+                false,
+            ),
+            (
+                "stale ref OID is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    set.refs.insert("src/a.rs".into(), "old-a".into());
+                    set
+                }),
+                false,
+            ),
+            (
+                "missing scaffolding is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    set.scaffolding = None;
+                    set
+                }),
+                false,
+            ),
+            (
+                "empty-language scaffolding is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    if let Some(scaffolding) = set.scaffolding.as_mut() {
+                        scaffolding.languages.clear();
+                        scaffolding.language_edges.clear();
+                    }
+                    set
+                }),
+                false,
+            ),
+            (
+                "foreign-language scaffolding is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    set.scaffolding = Some(scaffolding("py", "rust.apg"));
+                    set
+                }),
+                false,
+            ),
+            (
+                "foreign-module scaffolding is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    set.scaffolding = Some(scaffolding("rust", "py.pkg"));
+                    set
+                }),
+                false,
+            ),
+            (
+                "foreign language edge is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    if let Some(scaffolding) = set.scaffolding.as_mut() {
+                        scaffolding.language_edges = vec![("rust".into(), "py.pkg".into())];
+                    }
+                    set
+                }),
+                false,
+            ),
+            (
+                "set for another language is incomplete",
+                Some({
+                    let mut set = complete.clone();
+                    set.lang = "py".into();
+                    set
+                }),
+                false,
+            ),
+        ];
+
+        for (name, fact_set, expected) in &cases {
+            assert_eq!(
+                language_fact_set_complete("rust", fact_set.as_ref(), &observed),
+                *expected,
+                "{name}"
+            );
+        }
+    }
+
+    /// Prepare targets every language whose stored fact set is absent or
+    /// incomplete and reuses every language whose stored fact set is complete:
+    /// a language is targeted when it has no stored set or its set is partial
+    /// (missing unit or ref, missing, foreign or mislabelled scaffolding),
+    /// stale (a differing unit or ref OID) or superseded (an extra stored
+    /// entry), while a complete language is omitted from the target set.
+    #[test]
+    fn prepare_targets_a_language_without_a_complete_fact_set_table() {
+        let entries = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(path, oid)| ((*path).to_string(), (*oid).to_string()))
+                .collect()
+        };
+        let scaffolding = |lang: &str, module: &str| ModuleScaffolding {
+            modules: vec![module.to_string()],
+            edges: vec![],
+            languages: vec![lang.to_string()],
+            language_edges: vec![(lang.to_string(), module.to_string())],
+            files: BTreeMap::new(),
+        };
+        let complete = |lang: &str, file: &str, oid: &str, module: &str| {
+            let entries = entries(&[(file, oid)]);
+            LanguageFactSet {
+                lang: lang.into(),
+                units: entries.clone(),
+                scaffolding: Some(scaffolding(lang, module)),
+                refs: entries,
+            }
+        };
+        let languages = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(|name| (*name).to_string()).collect()
+        };
+
+        let rust_observed = entries(&[("src/a.rs", "oid-a")]);
+        let py_observed = entries(&[("pkg/m.py", "py-m")]);
+        let complete_view = FactSetView {
+            fact_sets: BTreeMap::from([
+                (
+                    "rust".to_string(),
+                    complete("rust", "src/a.rs", "oid-a", "rust.apg"),
+                ),
+                (
+                    "py".to_string(),
+                    complete("py", "pkg/m.py", "py-m", "py.pkg"),
+                ),
+            ]),
+            observed: BTreeMap::from([
+                ("rust".to_string(), rust_observed),
+                ("py".to_string(), py_observed),
+            ]),
+        };
+
+        let cases: Vec<(&str, FactSetView, BTreeSet<String>)> = vec![
+            (
+                "complete sets for every language are reused, nothing targeted",
+                complete_view.clone(),
+                languages(&[]),
+            ),
+            (
+                "empty view targets nothing",
+                FactSetView::default(),
+                languages(&[]),
+            ),
+            (
+                "absent stored fact set is targeted while complete languages are reused",
+                {
+                    let mut view = complete_view.clone();
+                    view.fact_sets.remove("rust");
+                    view
+                },
+                languages(&["rust"]),
+            ),
+            (
+                "languages observed with no stored set are targeted",
+                FactSetView {
+                    fact_sets: BTreeMap::new(),
+                    observed: complete_view.observed.clone(),
+                },
+                languages(&["rust", "py"]),
+            ),
+            (
+                "missing stored unit is targeted",
+                {
+                    let mut view = complete_view.clone();
+                    view.fact_sets
+                        .get_mut("rust")
+                        .unwrap()
+                        .units
+                        .remove("src/a.rs");
+                    view
+                },
+                languages(&["rust"]),
+            ),
+            (
+                "missing stored ref is targeted",
+                {
+                    let mut view = complete_view.clone();
+                    view.fact_sets
+                        .get_mut("rust")
+                        .unwrap()
+                        .refs
+                        .remove("src/a.rs");
+                    view
+                },
+                languages(&["rust"]),
+            ),
+            (
+                "stale stored unit OID is targeted",
+                {
+                    let mut view = complete_view.clone();
+                    view.fact_sets
+                        .get_mut("rust")
+                        .unwrap()
+                        .units
+                        .insert("src/a.rs".into(), "old-a".into());
+                    view
+                },
+                languages(&["rust"]),
+            ),
+            (
+                "stale stored ref OID is targeted",
+                {
+                    let mut view = complete_view.clone();
+                    view.fact_sets
+                        .get_mut("rust")
+                        .unwrap()
+                        .refs
+                        .insert("src/a.rs".into(), "old-a".into());
+                    view
+                },
+                languages(&["rust"]),
+            ),
+            (
+                "extra stored unit is targeted",
+                {
+                    let mut view = complete_view.clone();
+                    view.fact_sets
+                        .get_mut("rust")
+                        .unwrap()
+                        .units
+                        .insert("src/extra.rs".into(), "oid-extra".into());
+                    view
+                },
+                languages(&["rust"]),
+            ),
+            (
+                "missing scaffolding is targeted",
+                {
+                    let mut view = complete_view.clone();
+                    view.fact_sets.get_mut("rust").unwrap().scaffolding = None;
+                    view
+                },
+                languages(&["rust"]),
+            ),
+            (
+                "foreign-language scaffolding is targeted",
+                {
+                    let mut view = complete_view.clone();
+                    view.fact_sets.get_mut("rust").unwrap().scaffolding =
+                        Some(scaffolding("py", "rust.apg"));
+                    view
+                },
+                languages(&["rust"]),
+            ),
+            (
+                "set labelled for another language is targeted",
+                {
+                    let mut view = complete_view.clone();
+                    view.fact_sets.get_mut("rust").unwrap().lang = "py".into();
+                    view
+                },
+                languages(&["rust"]),
+            ),
+            (
+                "stored set with no observed files is targeted",
+                {
+                    let mut view = complete_view.clone();
+                    view.observed.remove("rust");
+                    view
+                },
+                languages(&["rust"]),
+            ),
+            (
+                "every incomplete language is targeted and complete ones omitted",
+                {
+                    let mut view = complete_view.clone();
+                    view.fact_sets.remove("py");
+                    view.observed
+                        .insert("go".to_string(), entries(&[("main.go", "go-main")]));
+                    view
+                },
+                languages(&["py", "go"]),
+            ),
+        ];
+
+        for (name, view, expected) in &cases {
+            assert_eq!(&target_languages(view), expected, "{name}");
+        }
+    }
+}
+
+mod int {
+    use super::*;
+
+    /// The decision tables compose over one injected fact-set view: a complete
+    /// language is reused, an incomplete and an absent language are targeted,
+    /// and each targeted language's wholesale replacement drops exactly its own
+    /// superseded entries, spares the complete language's set, and yields a set
+    /// the completeness judgement then reads complete — so a re-run of
+    /// `target_languages` over the replaced view reuses every language.
+    #[test]
+    fn fact_set_decision_tables_over_injected_view() {
+        let entries = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(path, oid)| ((*path).to_string(), (*oid).to_string()))
+                .collect()
+        };
+        let scaffolding = |lang: &str, module: &str| ModuleScaffolding {
+            modules: vec![module.to_string()],
+            edges: vec![],
+            languages: vec![lang.to_string()],
+            language_edges: vec![(lang.to_string(), module.to_string())],
+            files: BTreeMap::new(),
+        };
+        let languages = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(|name| (*name).to_string()).collect()
+        };
+
+        let rust_observed = entries(&[("src/a.rs", "oid-a"), ("src/b.rs", "oid-b")]);
+        let py_observed = entries(&[("pkg/m.py", "new-m"), ("pkg/n.py", "new-n")]);
+        let go_observed = entries(&[("main.go", "go-main")]);
+
+        let complete_rust = LanguageFactSet {
+            lang: "rust".into(),
+            units: rust_observed.clone(),
+            scaffolding: Some(scaffolding("rust", "rust.apg")),
+            refs: rust_observed.clone(),
+        };
+        let stale_py = LanguageFactSet {
+            lang: "py".into(),
+            units: entries(&[("pkg/m.py", "old-m"), ("pkg/old.py", "old-oid")]),
+            scaffolding: Some(scaffolding("py", "py.pkg.old")),
+            refs: entries(&[("pkg/m.py", "old-m"), ("pkg/old.py", "old-oid")]),
+        };
+
+        let view = FactSetView {
+            fact_sets: BTreeMap::from([
+                ("rust".to_string(), complete_rust.clone()),
+                ("py".to_string(), stale_py.clone()),
+            ]),
+            observed: BTreeMap::from([
+                ("rust".to_string(), rust_observed.clone()),
+                ("py".to_string(), py_observed.clone()),
+                ("go".to_string(), go_observed.clone()),
+            ]),
+        };
+
+        // The completeness judgement is what the target selection reads: the
+        // complete `rust` set is omitted, the stale `py` set and the absent `go`
+        // set are targeted.
+        assert!(language_fact_set_complete(
+            "rust",
+            view.fact_sets.get("rust"),
+            &rust_observed
+        ));
+        assert!(!language_fact_set_complete(
+            "py",
+            view.fact_sets.get("py"),
+            &py_observed
+        ));
+        assert!(!language_fact_set_complete(
+            "go",
+            view.fact_sets.get("go"),
+            &go_observed
+        ));
+        let targets = target_languages(&view);
+        assert_eq!(targets, languages(&["py", "go"]));
+
+        // Each targeted language is replaced wholesale from its emitted set,
+        // derived from what the scan observed for that language.
+        let emitted =
+            |lang: &str, observed: &BTreeMap<String, String>, module: &str| LanguageFactSet {
+                lang: lang.into(),
+                units: observed.clone(),
+                scaffolding: Some(scaffolding(lang, module)),
+                refs: observed.clone(),
+            };
+        let py_emitted = emitted("py", &py_observed, "py.pkg");
+        let go_emitted = emitted("go", &go_observed, "go.main");
+
+        let py_replacement = fact_set_replacement_decision("py", &py_emitted, &view);
+        assert_eq!(py_replacement.lang, "py");
+        assert_eq!(py_replacement.fact_set, py_emitted);
+        assert_eq!(
+            py_replacement.dropped_units,
+            entries(&[("pkg/m.py", "old-m"), ("pkg/old.py", "old-oid")])
+        );
+        assert_eq!(
+            py_replacement.dropped_refs,
+            entries(&[("pkg/m.py", "old-m"), ("pkg/old.py", "old-oid")])
+        );
+        assert!(py_replacement.dropped_scaffolding);
+        assert!(!py_replacement.dropped_units.contains_key("src/a.rs"));
+        assert!(!py_replacement.dropped_refs.contains_key("src/a.rs"));
+
+        let go_replacement = fact_set_replacement_decision("go", &go_emitted, &view);
+        assert_eq!(
+            go_replacement,
+            FactSetReplacement {
+                lang: "go".into(),
+                fact_set: go_emitted.clone(),
+                ..FactSetReplacement::default()
+            }
+        );
+
+        // Replacing the targeted languages spares the complete language's
+        // stored set, and every language's replacement reads complete against
+        // its observed files — so the next target selection reuses them all.
+        let mut replaced = view.clone();
+        replaced
+            .fact_sets
+            .insert("py".into(), py_replacement.fact_set.clone());
+        replaced
+            .fact_sets
+            .insert("go".into(), go_replacement.fact_set.clone());
+        assert_eq!(replaced.fact_sets.get("rust"), Some(&complete_rust));
+        for (lang, observed) in &replaced.observed {
+            assert!(
+                language_fact_set_complete(lang, replaced.fact_sets.get(lang), observed),
+                "{lang} reads complete after its replacement"
+            );
+        }
+        assert_eq!(target_languages(&replaced), languages(&[]));
+    }
 }

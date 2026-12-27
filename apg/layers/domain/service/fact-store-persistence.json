@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "fact-store-persistence",
-  "body": "The capability that persists a scan's facts in one redb write transaction, keeps each worktree's own refs and scan record, and collects every body beyond the reach of the live manifests and scaffolding.",
+  "body": "The capability that replaces each scanned language's fact set wholesale in one redb write transaction, drops its superseded entries, spares every other language, keeps per-worktree refs and scan records, and collects unreachable bodies.",
   "properties": {},
   "out": [
     {
@@ -58,6 +58,46 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.scaffolding-record-replaced-when-incomplete",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.language-fact-set-is-the-unit-of-storage",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scanner-run-replaces-the-language-fact-set",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scanner-run-drops-superseded-fact-entries",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scanner-run-spares-other-language-fact-sets",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.language-fact-set-equals-a-full-scan",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.language-fact-set-invariants-are-unit-and-int-tested",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.shared-fact-store",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.language-fact-set",
       "properties": {}
     }
   ],

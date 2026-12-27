@@ -41,13 +41,14 @@ use serde::de::DeserializeOwned;
 use crate::cache::body::BodyId;
 
 /// The fact store's explicit format version: the rebuild predicate. This
-/// generation carries the digest-addressed unit and scaffolding keys — the
-/// JSONL schema and projection versions folded into the key beside the config
-/// digest, and the scaffolding key further addressed by its observed
-/// file-set digest — so a store written at format 2 is dropped and rebuilt on
-/// open. [`crate::cache::CacheKey`] folds this constant in its `format` field,
-/// so no pre-change scan row or refs set is ever mixed with the new encoding.
-pub const FACTS_FORMAT_VERSION: u32 = 3;
+/// generation carries the per-language fact set: the digest-addressed unit,
+/// scaffolding and language-refs keys — the JSONL schema and projection
+/// versions folded into each key beside the config digest, and the scaffolding
+/// key further addressed by its observed file-set digest — so a store written at
+/// format 3 is dropped and rebuilt on open. [`crate::cache::CacheKey`] folds
+/// this constant in its `format` field, so no pre-change scan row or refs set is
+/// ever mixed with the new encoding.
+pub const FACTS_FORMAT_VERSION: u32 = 4;
 
 /// How long [`Store::begin_write`] waits for a competing writer before failing
 /// with [`contention_error`].
@@ -115,15 +116,30 @@ pub struct ScaffoldingKey {
     pub inputs_digest: String,
 }
 
+/// One language's reference-set identity: facts format, JSONL schema and
+/// projection versions, config digest, and language. The language-refs table
+/// keys each row on these canonical postcard bytes followed by the
+/// repo-relative path, so one language's rows are a contiguous byte prefix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct LanguageRefKey {
+    pub format: u32,
+    pub jsonl_schema: String,
+    pub projection: String,
+    pub config_digest: String,
+    pub lang: String,
+}
+
 /// The declared tables. Keys are canonical bytes: worktree-scoped rows key on
 /// the 16-byte [`WorktreeId`] (refs prepend the `/`-joined repo-relative path),
-/// typed keys are postcard-encoded, and every body or encoded value is bytes.
+/// typed keys are postcard-encoded (language refs append the repo-relative
+/// path), and every body or encoded value is bytes.
 const META: TableDefinition<&str, u32> = TableDefinition::new("meta");
 const BODIES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("bodies");
 const UNITS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("units");
 const REFS: TableDefinition<&[u8], &str> = TableDefinition::new("refs");
 const SCANS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("scans");
 const SCAFFOLDING: TableDefinition<&[u8], &[u8]> = TableDefinition::new("scaffolding");
+const LANGUAGE_REFS: TableDefinition<&[u8], &str> = TableDefinition::new("language_refs");
 const DEPS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("deps");
 const SIGNATURES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("signatures");
 const OVERLOADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("overloads");
@@ -141,6 +157,7 @@ pub fn table_names() -> Vec<&'static str> {
         REFS.name(),
         SCANS.name(),
         SCAFFOLDING.name(),
+        LANGUAGE_REFS.name(),
         DEPS.name(),
         SIGNATURES.name(),
         OVERLOADS.name(),
@@ -545,6 +562,109 @@ impl WriteTxn {
         Ok(())
     }
 
+    /// Replaces one language's whole stored language-refs set: every existing
+    /// row under `key` is dropped, then each `path -> blob OID` entry is
+    /// inserted. Other languages and other keys are untouched.
+    pub fn replace_language_refs(
+        &self,
+        key: &LanguageRefKey,
+        entries: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let prefix = to_bytes(key)?;
+        let mut table = self.txn.open_table(LANGUAGE_REFS)?;
+        let mut stale: Vec<Vec<u8>> = Vec::new();
+        for row in table.range(prefix.as_slice()..)? {
+            let (row_key, _) = row?;
+            let row_key = row_key.value();
+            if !row_key.starts_with(&prefix) {
+                break;
+            }
+            stale.push(row_key.to_vec());
+        }
+        for row_key in stale {
+            table.remove(row_key.as_slice())?;
+        }
+        for (rel, oid) in entries {
+            let mut row_key = Vec::with_capacity(prefix.len() + rel.len());
+            row_key.extend_from_slice(&prefix);
+            row_key.extend_from_slice(rel.as_bytes());
+            table.insert(row_key.as_slice(), oid.as_str())?;
+        }
+        Ok(())
+    }
+
+    /// Drops one language's whole stored fact set under `key`: every fact unit,
+    /// module scaffolding and language-refs row for that language identity,
+    /// leaving every other language's rows untouched.
+    pub fn drop_language_fact_set(&self, key: &LanguageRefKey) -> Result<()> {
+        let prefix = to_bytes(key)?;
+        let mut language_refs = self.txn.open_table(LANGUAGE_REFS)?;
+        let mut stale: Vec<Vec<u8>> = Vec::new();
+        for row in language_refs.range(prefix.as_slice()..)? {
+            let (row_key, _) = row?;
+            let row_key = row_key.value();
+            if !row_key.starts_with(&prefix) {
+                break;
+            }
+            stale.push(row_key.to_vec());
+        }
+        for row_key in stale {
+            language_refs.remove(row_key.as_slice())?;
+        }
+        drop(language_refs);
+
+        let matches =
+            |format: u32, jsonl_schema: &str, projection: &str, config_digest: &str, lang: &str| {
+                format == key.format
+                    && jsonl_schema == key.jsonl_schema
+                    && projection == key.projection
+                    && config_digest == key.config_digest
+                    && lang == key.lang
+            };
+
+        let mut units = self.txn.open_table(UNITS)?;
+        let mut stale_units: Vec<Vec<u8>> = Vec::new();
+        for row in units.iter()? {
+            let (row_key, _) = row?;
+            let row_key = row_key.value();
+            let unit: UnitKey = from_bytes(row_key)?;
+            if matches(
+                unit.format,
+                &unit.jsonl_schema,
+                &unit.projection,
+                &unit.config_digest,
+                &unit.lang,
+            ) {
+                stale_units.push(row_key.to_vec());
+            }
+        }
+        for row_key in stale_units {
+            units.remove(row_key.as_slice())?;
+        }
+        drop(units);
+
+        let mut scaffolding = self.txn.open_table(SCAFFOLDING)?;
+        let mut stale_scaffolding: Vec<Vec<u8>> = Vec::new();
+        for row in scaffolding.iter()? {
+            let (row_key, _) = row?;
+            let row_key = row_key.value();
+            let record: ScaffoldingKey = from_bytes(row_key)?;
+            if matches(
+                record.format,
+                &record.jsonl_schema,
+                &record.projection,
+                &record.config_digest,
+                &record.lang,
+            ) {
+                stale_scaffolding.push(row_key.to_vec());
+            }
+        }
+        for row_key in stale_scaffolding {
+            scaffolding.remove(row_key.as_slice())?;
+        }
+        Ok(())
+    }
+
     /// Applies only the changed refs rows for one worktree: upserts each
     /// `path -> OID` and removes each vanished path. The worktree's rows stay
     /// contiguous; nothing else is touched.
@@ -799,6 +919,34 @@ impl ReadTxn {
             entries.push((rel, value.value().to_string()));
         }
         Ok(entries)
+    }
+
+    /// One language's `path -> blob OID` refs, scoped by the language-ref key
+    /// so other languages' rows and other keys are untouched.
+    pub fn language_refs(&self, key: &LanguageRefKey) -> Result<BTreeMap<String, String>> {
+        let Some(table) = read_table(&self.txn, LANGUAGE_REFS)? else {
+            return Ok(BTreeMap::new());
+        };
+        let prefix = to_bytes(key)?;
+        let base = prefix.len();
+        let mut entries = BTreeMap::new();
+        for row in table.range(prefix.as_slice()..)? {
+            let (row_key, value) = row?;
+            let row_key = row_key.value();
+            if !row_key.starts_with(&prefix) {
+                break;
+            }
+            let rel = std::str::from_utf8(&row_key[base..])
+                .context("a language-refs key carries a non-UTF-8 path")?
+                .to_string();
+            entries.insert(rel, value.value().to_string());
+        }
+        Ok(entries)
+    }
+
+    /// One language's ref rows, in repo-relative path order.
+    pub fn iter_language_refs(&self, key: &LanguageRefKey) -> Result<Vec<(String, String)>> {
+        Ok(self.language_refs(key)?.into_iter().collect())
     }
 
     /// One worktree's current scan row bytes.

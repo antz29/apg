@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::cache::{CacheKey, FactStore, Manifest, ScanConfigKey, worktree_id};
+use crate::cache::{
+    CacheKey, FactSetView, FactStore, LanguageFactSet, Manifest, ScanConfigKey, worktree_id,
+};
 use crate::delta::{self, Delta, FullScanReason, ScanRecord};
 use crate::git::{RepoStatusSource, StatusCollection, StatusSource};
 use crate::graph::{Graph, NodeKind};
@@ -462,6 +464,17 @@ pub fn prepare_with_status(
     prepare_impl(scan_root, apg_root, config, force, Some(status))
 }
 
+/// The languages this scan targets because their stored fact set is absent or
+/// incomplete against their observed files: the pure per-language targeting
+/// decision over the injected fact-set view
+/// ([`crate::cache::target_languages`]). A language with a complete stored fact
+/// set is reused and absent from the result. Pure — no store, git or
+/// filesystem read; the view carries every language's stored set and observed
+/// files.
+pub fn prepare_language_targets(view: &FactSetView) -> BTreeSet<String> {
+    crate::cache::target_languages(view)
+}
+
 fn prepare_impl(
     scan_root: &Path,
     apg_root: &Path,
@@ -600,49 +613,73 @@ fn prepare_impl(
         targets_rel.extend(state.overloads.peer_files(f));
     }
 
+    // The per-language fact-set view: each language's observed files (the
+    // current manifest entries, repo-relative path -> blob OID, outside the
+    // tool-owned layout and `.terraform` trees) beside its whole stored fact
+    // set read under one probe snapshot (absent when the store holds none).
+    let mut observed_files: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (rel, oid) in &manifest.entries {
+        // The tool-owned top-level `apg/` layout mirrors
+        // `warm::tool_owned_layout` (private): the structural scanner prunes
+        // it and the ingestor blacklists it, so it never carries a fact unit
+        // and must enter neither set; likewise a `.terraform`-segment path.
+        if pruned_path(rel) {
+            continue;
+        }
+        observed_files
+            .entry(language_of(rel).to_string())
+            .or_default()
+            .insert(rel.clone(), oid.clone());
+    }
+    let store = FactStore::at(store_root.clone()).load();
+    let fact_sets: BTreeMap<String, LanguageFactSet> = {
+        let probe = store.probe_batch();
+        observed_files
+            .keys()
+            .filter_map(|lang| {
+                probe
+                    .language_fact_set(lang, &cache_key)
+                    .map(|set| (lang.clone(), set))
+            })
+            .collect()
+    };
+    let view = FactSetView {
+        fact_sets,
+        observed: observed_files,
+    };
+    let target_langs = prepare_language_targets(&view);
+
     // Reuse candidates: files present in the CURRENT manifest that are byte-
-    // identical to the recorded OID and outside the target set. A candidate the
-    // store holds no fact unit for cannot be spliced (an unchanged file's unit
-    // may be reclaimed by the store's cache-miss path), so it is promoted into
-    // the target set and its frontend re-emits it — the per-file completeness
-    // `warm::warm_prepared` enforces. The promotion lands BEFORE the whole-
-    // language sql target extension and the full-scan decision so both see it.
+    // identical to the recorded OID and outside the target set. A language whose
+    // stored fact set is absent or incomplete is a scan target: every observed
+    // file of that language is promoted into the target set and its frontend
+    // re-emits it — the whole-language completeness `warm::warm_prepared`
+    // enforces. A language with no running frontend (`config.languages`) is a
+    // permanent phantom target exactly like the tool-owned layout, so its files
+    // enter neither set. The promotion lands BEFORE the whole-language sql
+    // target extension and the full-scan decision so both see it.
     let mut reuse_candidates = Vec::new();
     if let Some(recorded) = &recorded {
-        let store = FactStore::at(store_root.clone()).load();
-        let probe = store.probe_batch();
         for (rel, oid) in &manifest.entries {
-            // The tool-owned top-level `apg/` layout mirrors
-            // `warm::tool_owned_layout` (private): the structural scanner prunes
-            // it and the ingestor blacklists it, so it never carries a fact unit
-            // and must enter neither set; likewise a `.terraform`-segment path.
-            if pruned_path(rel) {
+            if pruned_path(rel) || targets_rel.contains(rel) || deleted.contains(rel) {
                 continue;
             }
-            if targets_rel.contains(rel) || deleted.contains(rel) {
+            let lang = language_of(rel);
+            if target_langs.contains(lang) {
+                let bucket = crate::frontends::language_bucket(lang);
+                if config
+                    .languages
+                    .iter()
+                    .any(|l| crate::frontends::language_bucket(l) == bucket)
+                {
+                    targets_rel.insert(rel.clone());
+                }
                 continue;
             }
             let Some(prev_oid) = recorded.oid(rel) else {
                 continue; // new-but-not-changed cannot happen; be conservative
             };
             if prev_oid != oid {
-                continue;
-            }
-            let lang = language_of(rel);
-            if !probe.has_unit(lang, rel, oid, &cache_key) {
-                // A unit-less file is only re-emittable by a frontend this scan
-                // runs (`config.languages`): when its language has no running
-                // frontend it is a permanent phantom target exactly like the
-                // tool-owned layout, so leave it in neither set.
-                let bucket = crate::frontends::language_bucket(lang);
-                if !config
-                    .languages
-                    .iter()
-                    .any(|l| crate::frontends::language_bucket(l) == bucket)
-                {
-                    continue;
-                }
-                targets_rel.insert(rel.clone());
                 continue;
             }
             reuse_candidates.push(ReuseFile {
@@ -680,7 +717,6 @@ fn prepare_impl(
     // (language bucket, tool-owned layout pruned) matches pass 2b's read. A
     // record attesting no root (a legacy row) keeps the existing contract.
     {
-        let store = FactStore::at(store_root.clone()).load();
         let configured: BTreeSet<&str> = config
             .languages
             .iter()
@@ -690,53 +726,69 @@ fn prepare_impl(
         let observed = crate::frontends::present_languages(
             manifest.entries.keys().filter(|rel| !pruned_path(rel)),
         );
-        // Every language root a reused unit names as an unresolved target.
+        // Every language root a reused unit names as an unresolved target: one
+        // whole-language read of each reused language's stored units, restricted
+        // to that language's reused candidates' `(rel, oid)`.
+        let mut shadowed: BTreeSet<String> = BTreeSet::new();
+        let mut reused_by_lang: BTreeMap<&str, BTreeSet<(&str, &str)>> = BTreeMap::new();
+        for f in &reuse_candidates {
+            reused_by_lang
+                .entry(f.lang.as_str())
+                .or_default()
+                .insert((f.rel.as_str(), f.oid.as_str()));
+        }
         let probe = store.probe_batch();
-        let shadowed: BTreeSet<String> = reuse_candidates
-            .iter()
-            .filter_map(|f| probe.candidate(&f.lang, &f.rel, &f.oid, &cache_key))
-            .flat_map(|(frag, _)| frag.nodes)
-            .filter(|n| n.kind == "unresolved")
-            .map(|n| n.fqn)
-            .collect();
+        for (cand_lang, keys) in &reused_by_lang {
+            for (frag, _) in probe.language_unit_fragments(cand_lang, &cache_key) {
+                if keys.contains(&(frag.rel_path.as_str(), frag.blob_oid.as_str())) {
+                    shadowed.extend(
+                        frag.nodes
+                            .into_iter()
+                            .filter(|n| n.kind == "unresolved")
+                            .map(|n| n.fqn),
+                    );
+                }
+            }
+        }
         for lang in &observed {
             if !configured.contains(lang.as_str())
                 || crate::frontends::should_spawn_language(lang, &target_languages, false)
             {
                 continue;
             }
-            let digest = crate::cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
+            let record = view
+                .fact_sets
+                .get(lang)
+                .and_then(|fs| fs.scaffolding.as_ref());
             let reproducible = !shadowed.contains(lang)
-                && store
-                    .scaffolding(lang, &cache_key, &digest)
-                    .is_some_and(|record| {
-                        let prefix = format!("{lang}.");
-                        // Rooted at this language: its own root (the legacy
-                        // spelling of a root module) or a `<lang>.`-prefixed FQN.
-                        let rooted = |fqn: &str| fqn == lang.as_str() || fqn.starts_with(&prefix);
-                        (record.languages.iter().all(|l| l == lang)
-                            && record.modules.iter().all(|m| rooted(m))
-                            && record
-                                .language_edges
+                && record.is_some_and(|record| {
+                    let prefix = format!("{lang}.");
+                    // Rooted at this language: its own root (the legacy
+                    // spelling of a root module) or a `<lang>.`-prefixed FQN.
+                    let rooted = |fqn: &str| fqn == lang.as_str() || fqn.starts_with(&prefix);
+                    (record.languages.iter().all(|l| l == lang)
+                        && record.modules.iter().all(|m| rooted(m))
+                        && record
+                            .language_edges
+                            .iter()
+                            .all(|(from, to)| from == lang && rooted(to)))
+                        && {
+                            let files: Vec<(String, String, String)> = reuse_candidates
                                 .iter()
-                                .all(|(from, to)| from == lang && rooted(to)))
-                            && {
-                                let files: Vec<(String, String, String)> = reuse_candidates
-                                    .iter()
-                                    .filter(|f| {
-                                        crate::frontends::language_bucket(&f.lang) == lang.as_str()
-                                    })
-                                    .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
-                                    .collect();
-                                crate::warm::record_reproduces_language_modules(
-                                    lang,
-                                    &record.modules,
-                                    &files,
-                                    &store,
-                                    &cache_key,
-                                )
-                            }
-                    });
+                                .filter(|f| {
+                                    crate::frontends::language_bucket(&f.lang) == lang.as_str()
+                                })
+                                .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
+                                .collect();
+                            crate::warm::record_reproduces_language_modules(
+                                lang,
+                                &record.modules,
+                                &files,
+                                &store,
+                                &cache_key,
+                            )
+                        }
+                });
             if !reproducible {
                 targets_rel.extend(
                     manifest

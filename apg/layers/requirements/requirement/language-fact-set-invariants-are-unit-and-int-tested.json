@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "language-fact-set-invariants-are-unit-and-int-tested",
+  "body": "The store's language-fact-set invariants, covering wholesale replacement, superseded-entry drop, untouched other languages and language-level completeness, run as pure unit and int decision tables.",
+  "properties": {
+    "feature": "scan-store-per-language-facts"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.fact-store-persistence",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-fact-set-reuse",
+      "properties": {}
+    }
+  ]
+}

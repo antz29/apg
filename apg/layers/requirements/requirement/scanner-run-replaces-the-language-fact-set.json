@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "scanner-run-replaces-the-language-fact-set",
+  "body": "A scanner run for language L replaces L's stored fact set wholesale with its emitted file units, scaffolding and refs.",
+  "properties": {
+    "feature": "scan-store-per-language-facts"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.fact-store-persistence",
+      "properties": {}
+    }
+  ]
+}

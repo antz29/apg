@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "planned-node-realizes-through-the-cached-fact-assembly",
-  "body": "A scan replaces a planned node's placeholder with the declaration its cached fact unit carries at that FQN for all four kinds, so the assembled database carries the real node while a still-planned placeholder keeps its row and edges.",
+  "body": "A scan replaces a planned node's placeholder with the declaration its stored fact set carries at that FQN for all four kinds, so the assembled database carries the real node while a still-planned placeholder keeps its row and edges.",
   "properties": {
     "feature": "planned-node-realization"
   },

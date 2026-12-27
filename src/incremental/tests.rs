@@ -436,4 +436,69 @@ mod unit {
             |_: &str, _: &str, _: &str| true
         ));
     }
+
+    /// The `prepare_language_targets` seam over an injected fact-set view: an
+    /// observed language whose stored fact set matches its observed files and
+    /// carries its own rooted module scaffolding is reused (absent from the
+    /// targets), an observed language with no stored fact set at all is
+    /// targeted, and a language whose stored set is incomplete (a missing unit)
+    /// is targeted too.
+    #[test]
+    fn prepare_language_targets_reuses_complete_and_targets_incomplete_languages() {
+        use std::collections::BTreeMap;
+
+        let scaffolding = |lang: &str, module: &str| crate::cache::ModuleScaffolding {
+            modules: vec![module.to_string()],
+            edges: vec![],
+            languages: vec![lang.to_string()],
+            language_edges: vec![(lang.to_string(), module.to_string())],
+            files: BTreeMap::new(),
+        };
+        let entries = |path: &str, oid: &str| -> BTreeMap<String, String> {
+            BTreeMap::from([(path.to_string(), oid.to_string())])
+        };
+        let complete = |lang: &str, path: &str, oid: &str, module: &str| {
+            let map = entries(path, oid);
+            crate::cache::LanguageFactSet {
+                lang: lang.into(),
+                units: map.clone(),
+                scaffolding: Some(scaffolding(lang, module)),
+                refs: map,
+            }
+        };
+        let languages = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(|name| (*name).to_string()).collect()
+        };
+
+        let rust_observed = entries("src/lib.rs", "oid-rust");
+        let go_observed = entries("main.go", "oid-go");
+        let py_observed = entries("pkg/m.py", "oid-py");
+
+        let view = crate::cache::FactSetView {
+            fact_sets: BTreeMap::from([
+                (
+                    "rust".to_string(),
+                    complete("rust", "src/lib.rs", "oid-rust", "rust.apg"),
+                ),
+                (
+                    // Incomplete: the stored unit is missing.
+                    "py".to_string(),
+                    crate::cache::LanguageFactSet {
+                        lang: "py".into(),
+                        units: BTreeMap::new(),
+                        scaffolding: Some(scaffolding("py", "py.pkg")),
+                        refs: py_observed.clone(),
+                    },
+                ),
+            ]),
+            observed: BTreeMap::from([
+                ("rust".to_string(), rust_observed),
+                // Observed with no stored fact set at all.
+                ("go".to_string(), go_observed),
+                ("py".to_string(), py_observed),
+            ]),
+        };
+
+        assert_eq!(prepare_language_targets(&view), languages(&["go", "py"]));
+    }
 }

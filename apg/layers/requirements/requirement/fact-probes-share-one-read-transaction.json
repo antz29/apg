@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "fact-probes-share-one-read-transaction",
-  "body": "A scan reads the per-file fact-store probes of each loop under one shared read transaction, so its read-transaction count follows the loops rather than the files.",
+  "body": "A scan reads its per-language fact-store probes under one shared read transaction, so its read-transaction count follows the languages rather than the files.",
   "properties": {
     "feature": "scan-performance"
   },

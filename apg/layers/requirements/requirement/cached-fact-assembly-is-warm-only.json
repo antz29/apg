@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cached-fact-assembly-is-warm-only",
-  "body": "Cached-fact assembly builds the full graph for the warm path alone, rebuilding a worktree's database from the shared store when a committed scan record's content key matches the tree.",
+  "body": "Cached-fact assembly builds the full graph for the warm path alone, rebuilding a worktree's database from the shared store when a committed scan record's content key matches the tree and every language's fact set is complete.",
   "properties": {},
   "out": [],
   "in": [
@@ -14,6 +14,11 @@
     {
       "kind": "requires",
       "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-fact-set-reuse",
       "properties": {}
     }
   ]

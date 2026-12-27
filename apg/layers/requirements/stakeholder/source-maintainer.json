@@ -314,6 +314,11 @@
       "kind": "requires",
       "target": "requirements.requirement.e2e-test-binary-resolves-the-invoking-checkout",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.language-fact-set-invariants-are-unit-and-int-tested",
+      "properties": {}
     }
   ],
   "in": []

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "language-refs-rows-use-a-postcard-encoded-key-prefix",
+  "body": "`language_refs` rows are keyed by a postcard-encoded `LanguageRefKey` byte prefix followed by the repository-relative path. `ReadTxn::language_refs` re-serialises the caller's key with the same postcard encoding and slices each row key at that prefix length; `iter_language_refs` delegates to `language_refs` and returns the entries in path order. Limit: the stored row layout is tied to the postcard encoding of the key struct, so a change to the key's fields or encoding changes the row layout, and the prefix split depends on the caller producing byte-identical prefix bytes rather than decoding the stored key. Upgrade to an explicit length-prefixed or delimited row key when the encoding tie or prefix-length split proves unsuitable.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.cache.store.WriteTxn.replace_language_refs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

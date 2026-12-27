@@ -1,26 +1,32 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::cache::{CacheKey, FactStore, FileFragment, FileIndex, Manifest, ModuleScaffolding};
+use crate::cache::{
+    CacheKey, FactSetView, FactStore, FileFragment, FileIndex, LanguageFactSet, Manifest,
+    ModuleScaffolding, fact_set_replacement_decision, target_languages,
+};
 use crate::delta::ScanRecord;
 use crate::graph::Graph;
 
 use super::language::language_of;
 use super::prepare::State;
 
-/// Records the just-completed scan into the shared store: writes the new
-/// manifest, the scan record, each file's fact unit, and the portable indexes.
+/// Records the just-completed scan into the shared store: replaces each
+/// emitted language's fact set wholesale (file units, module scaffolding and
+/// language refs), and writes the new manifest, the scan record and the
+/// portable indexes.
 ///
 /// `targets_rel` is the FINAL re-emission target set (checkout-relative)
 /// — the SAME set that drove the DB splice, threaded through and never
 /// re-derived. `delta` is the explicit delta-mode discriminator, chosen
-/// independently of `targets_rel.is_empty()`: on the delta path only the
-/// re-emitted/target files' units are (re)written and the stored state is
-/// merged — with an empty target set the merge is a no-op that keeps the
-/// stored `deps`/`signatures`/`overloads` untouched; on a full scan every
-/// located file's unit is written so the shared store stays complete and
-/// reusable. A target the assembled graph does not carry is skipped — a stale
-/// unit would be a correctness bug, not a saving.
+/// independently of `targets_rel.is_empty()`: on the delta path each emitted
+/// language's stored fact set is replaced wholesale from the target-only graph
+/// while a skipped language's stored set is left untouched, and the stored
+/// state is merged — with an empty target set the merge is a no-op that keeps
+/// the stored `deps`/`signatures`/`overloads` untouched; on a full scan each
+/// emitted language's fact set is replaced wholesale from the complete graph.
+/// A path the assembled graph does not carry is skipped — a stale unit would be
+/// a correctness bug, not a saving.
 ///
 /// This function's work ends at the one record commit
 /// ([`FactStore::save_index`]). The post-commit hand-off is the **scan driver's**
@@ -59,79 +65,21 @@ pub fn record(
         BTreeMap::new()
     };
 
-    // Per-file fact units for every located file in the assembled graph, derived
-    // from ONE per-file index rather than an `O(F*(N+E))`
-    // per-file graph scan.
-    let index = FileIndex::build(graph);
     let full_scan = !delta;
-    let mut files: BTreeSet<String> = BTreeSet::new();
-    for node in graph.nodes.values() {
-        if let Some(loc) = &node.location {
-            files.insert(loc.path.to_string_lossy().into_owned());
-        }
-    }
-    for abs in &files {
-        let rel = crate::cache::rel_path_of(scan_root, abs);
-        // Target-scoped recording: with a target set in force
-        // write ONLY the re-emitted/target files' units — an unchanged non-target
-        // file keeps the unit a previous scan recorded. The full-scan path keeps
-        // writing every located file's unit. A target path the assembled graph
-        // does not carry is skipped, never written as a stale unit.
-        if !full_scan && !targets_rel.contains(&rel) {
-            continue;
-        }
-        let Some(oid) = manifest.oid(&rel) else {
-            continue;
-        };
-        let lang = language_of(rel.as_str());
-        let frag = FileFragment::from_index(&index, abs, &rel, oid, lang);
-        store.put(&frag, &writer_root, cache_key)?;
-    }
-    // The per-file units cannot carry a language's
-    // pure-intermediate modules or its `Module -> Module` hierarchy, so record
-    // that scaffolding alongside them. A later partial scan that skips a
-    // language replays it, keeping the assembled graph a full rebuild's
-    // equal. This runs BEFORE the manifest/scan-record save, so a scaffolding
-    // write failure aborts the recording and the next scan takes the full-scan
-    // fallback rather than reusing an incomplete store.
-    //
-    // A record is addressed by the digest of the file set the writing scan
-    // observed, so a changed/added/removed file or a schema/projection/config
-    // bump re-addresses it. A full scan's graph is complete (spawned languages
-    // emit their full scaffolding), so a language with no record for exactly
-    // these inputs is written wholesale from that extraction; one already
-    // recorded for these inputs is the record this scan observed, so it is
-    // never rewritten from the assembly (a warm scan that ran no frontend must
-    // not persist its own replay). The delta path's graph is target-only, so
-    // each spawned language's extraction is merged into the record stored for
-    // the PRE-delta inputs and written back under the current input digest — a
-    // partially-emitting frontend (COBOL) must not lose its untouched modules,
-    // while a module whose every file was re-emitted and that the delta no
-    // longer carries is retired.
-    let scaffolding = ModuleScaffolding::extract(graph, scan_root);
-    if full_scan {
-        for (lang, extracted) in &scaffolding {
-            let digest = ModuleScaffolding::inputs_digest(lang, &manifest.entries);
-            if store.scaffolding(lang, cache_key, &digest).is_none() {
-                store.put_scaffolding(lang, extracted, cache_key, &digest)?;
-            }
-        }
-    } else {
-        for (lang, delta) in &scaffolding {
-            let digest = ModuleScaffolding::inputs_digest(lang, &manifest.entries);
-            let previous = ModuleScaffolding::inputs_digest(lang, &stored_refs);
-            let stored = store
-                .scaffolding(lang, cache_key, &previous)
-                .unwrap_or_default();
-            let merged = merge_scaffolding(stored.clone(), delta, targets_rel);
-            // A one-file body edit merges to the stored record, but the digest
-            // still moved: re-key the row under the current digest so a skipped
-            // language's replay finds it instead of promoting every file.
-            if merged != stored || digest != previous {
-                store.put_scaffolding(lang, &merged, cache_key, &digest)?;
-            }
-        }
-    }
+    // Replace each emitted language's stored fact set wholesale inside this same
+    // held write transaction: every superseded unit, scaffolding body and ref of
+    // that language is dropped and its emitted facts written in their place,
+    // while every other language's stored fact set is untouched.
+    replace_language_fact_sets(
+        &mut store,
+        cache_key,
+        &writer_root,
+        scan_root,
+        graph,
+        manifest,
+        targets_rel,
+        full_scan,
+    )?;
     if full_scan {
         store.put_refs(id, &manifest.entries)?;
     } else {
@@ -181,11 +129,153 @@ pub fn record(
     store.put_signatures(id, &postcard::to_allocvec(&state.signatures)?)?;
     store.put_overloads(id, &postcard::to_allocvec(&state.overloads)?)?;
 
-    // ONE commit: the per-file units, scaffolding, refs/registry, the scan row
+    // ONE commit: the replaced language fact sets, refs/registry, the scan row
     // and the delta rows land together. The scan driver clears the intent and
     // runs the collector after `run_pipeline` returns (the hand-off stays out of
     // this commit and out of the measured ingest-assembly window).
     store.save_index()?;
+    Ok(())
+}
+
+/// Replaces, in the held record transaction, the stored fact set of every
+/// language this run emitted facts for: its file units, module scaffolding and
+/// language refs are dropped and rewritten from the emitted facts wholesale, so
+/// no superseded entry survives, while every other language's fact set is left
+/// untouched. A language whose stored fact set is already complete against its
+/// emitted observed files is skipped (a warm replay persists nothing), and one
+/// targeted on the delta path whose files all departed has its stored set
+/// dropped. Nothing commits here — the writes join [`record`]'s one transaction,
+/// committed by [`FactStore::save_index`].
+#[allow(clippy::too_many_arguments)]
+fn replace_language_fact_sets(
+    store: &mut FactStore,
+    cache_key: &CacheKey,
+    writer_root: &str,
+    scan_root: &Path,
+    graph: &Graph,
+    manifest: &Manifest,
+    targets_rel: &BTreeSet<String>,
+    full_scan: bool,
+) -> anyhow::Result<()> {
+    // The per-file fact units for every located file in the assembled graph,
+    // grouped by language, derived from ONE per-file index rather than an
+    // `O(F*(N+E))` per-file graph scan.
+    let index = FileIndex::build(graph);
+    let mut files: BTreeSet<String> = BTreeSet::new();
+    for node in graph.nodes.values() {
+        if let Some(loc) = &node.location {
+            files.insert(loc.path.to_string_lossy().into_owned());
+        }
+    }
+    let mut fragments: BTreeMap<String, Vec<FileFragment>> = BTreeMap::new();
+    let mut units: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for abs in &files {
+        let rel = crate::cache::rel_path_of(scan_root, abs);
+        let Some(oid) = manifest.oid(&rel) else {
+            continue;
+        };
+        let lang = language_of(rel.as_str()).to_string();
+        let frag = FileFragment::from_index(&index, abs, &rel, oid, &lang);
+        units
+            .entry(lang.clone())
+            .or_default()
+            .insert(rel.clone(), oid.to_string());
+        fragments.entry(lang).or_default().push(frag);
+    }
+
+    // The emitted scaffolding, run through the delta normalizer with an EMPTY
+    // stored baseline: a scanner run replaces a language's stored scaffolding
+    // wholesale from its emitted extraction instead of merging into the stored
+    // record.
+    let scaffolding: BTreeMap<String, ModuleScaffolding> =
+        ModuleScaffolding::extract(graph, scan_root)
+            .into_iter()
+            .map(|(lang, extracted)| {
+                (
+                    lang,
+                    merge_scaffolding(ModuleScaffolding::default(), &extracted, targets_rel),
+                )
+            })
+            .collect();
+
+    // The languages this run emitted facts for: the graph's located-file
+    // languages, any language its extraction roots, and — on the delta path — the
+    // languages of the re-emission targets, so a language whose files all
+    // departed has its stored fact set dropped rather than left behind.
+    let mut languages: BTreeSet<String> = units.keys().cloned().collect();
+    languages.extend(scaffolding.keys().cloned());
+    if !full_scan {
+        languages.extend(
+            targets_rel
+                .iter()
+                .map(|rel| language_of(rel.as_str()).to_string()),
+        );
+    }
+
+    // The observed file set per language: the manifest entries the language
+    // owns outside the pruned tool layout and `.terraform` trees — the same set
+    // its scaffolding digest hashes.
+    let observed: BTreeMap<String, BTreeMap<String, String>> = languages
+        .iter()
+        .map(|lang| {
+            let entries = manifest
+                .entries
+                .iter()
+                .filter(|(rel, _)| {
+                    *rel != "apg"
+                        && !rel.starts_with("apg/")
+                        && !rel
+                            .split('/')
+                            .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
+                        && language_of(rel.as_str()) == lang.as_str()
+                })
+                .map(|(rel, oid)| (rel.clone(), oid.clone()))
+                .collect();
+            (lang.clone(), entries)
+        })
+        .collect();
+
+    // The stored fact sets for those languages, read together under ONE shared
+    // read snapshot before the first write replaces any of them; an absent set
+    // is absent from the view and therefore targeted.
+    let mut fact_sets: BTreeMap<String, LanguageFactSet> = BTreeMap::new();
+    {
+        let probe = store.probe_batch();
+        for lang in &languages {
+            if let Some(stored) = probe.language_fact_set(lang, cache_key) {
+                fact_sets.insert(lang.clone(), stored);
+            }
+        }
+    }
+    let view = FactSetView {
+        fact_sets,
+        observed,
+    };
+
+    // Wholesale replacement per target language: the language's whole stored set
+    // is dropped first (every superseded unit, scaffolding and ref), then the
+    // emitted set is written in its place; a language already complete against
+    // its observed files is left as it is.
+    for lang in target_languages(&view) {
+        let emitted = LanguageFactSet {
+            lang: lang.clone(),
+            units: units.get(&lang).cloned().unwrap_or_default(),
+            scaffolding: scaffolding.get(&lang).cloned(),
+            refs: view.observed.get(&lang).cloned().unwrap_or_default(),
+        };
+        let replacement = fact_set_replacement_decision(&lang, &emitted, &view);
+        store.drop_language_fact_set(&lang, cache_key)?;
+        if let Some(frags) = fragments.get(&lang) {
+            for frag in frags {
+                store.put(frag, writer_root, cache_key)?;
+            }
+        }
+        if let Some(scaf) = &replacement.fact_set.scaffolding {
+            let digest = ModuleScaffolding::inputs_digest(&lang, &manifest.entries);
+            store.put_scaffolding(&lang, scaf, cache_key, &digest)?;
+        }
+        store.put_language_refs(&lang, cache_key, &replacement.fact_set.refs)?;
+    }
     Ok(())
 }
 
@@ -195,10 +285,9 @@ pub fn record(
 ///
 /// A full scan's graph is complete (spawned languages emit their full
 /// scaffolding), so a record already present for exactly these inputs is
-/// written over rather than kept — the [`record`] full-scan `is_none()` guard
-/// exists to protect the warm replay, not a present record from a genuine
-/// full rebuild. The caller invokes this immediately before [`record`], which
-/// then observes the fresh row and keeps it.
+/// written over rather than kept — [`record`] then replaces each emitted
+/// language's fact set wholesale from the same graph. The caller invokes this
+/// immediately before [`record`] on a non-warm full scan.
 ///
 /// The whole replacement is one commit: a failure leaves the store's committed
 /// state untouched (the held transaction never commits), so the caller skips

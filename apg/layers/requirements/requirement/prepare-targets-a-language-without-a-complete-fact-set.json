@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "prepare-targets-a-language-without-a-complete-fact-set",
+  "body": "A scan treats a language with no stored fact set or an incomplete one as a scan target, and reuses a language with a complete fact set.",
+  "properties": {
+    "feature": "scan-store-per-language-facts"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-fact-set-reuse",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "fact-set-completeness",
+  "body": "The whole-set judgement of a language's stored fact set against its observed files and module scaffolding: complete when the set carries every unit and its own scaffolding, incomplete otherwise.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.language-fact-set",
+      "properties": {}
+    }
+  ]
+}

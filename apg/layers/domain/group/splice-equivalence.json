@@ -67,6 +67,16 @@
       "kind": "contains",
       "target": "domain.service.skipped-language-reuse",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.language-fact-set",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.language-fact-set-reuse",
+      "properties": {}
     }
   ],
   "in": []

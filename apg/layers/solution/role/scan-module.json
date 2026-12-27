@@ -447,6 +447,11 @@
       "kind": "is-role",
       "source": "solution.component.language-spawn-selector",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.language-fact-set-reuse",
+      "properties": {}
     }
   ]
 }

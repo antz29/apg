@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "prepare-probes-no-fact-units-per-file",
+  "body": "The prepare path decides reuse from each language's stored fact set and runs no per-file `has_unit` or `candidate` probe loop.",
+  "properties": {
+    "feature": "scan-store-per-language-facts"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-fact-set-reuse",
+      "properties": {}
+    }
+  ]
+}

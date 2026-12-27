@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "replace-scaffolding-is-unreferenced-by-production-code",
+  "body": "`rust.apg.incremental.record.replace_scaffolding` is unreferenced by production code — only the e2e scenario `rust.splice_e2e.e2e.replace_scaffolding_restores_a_chain_less_namespace_record` calls it — because full-scan fact-set replacement now runs through `record`'s one transaction. Limit: an unreferenced production function and an e2e scenario that no plan task owns for removal or reconciliation. Upgrade when a task owns removing the function or reconciling the e2e scenario.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.incremental.record.replace_scaffolding",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "skipped-language-facts-survive-from-the-store",
-  "body": "A skipped language's facts survive the scan from the fact store or seed, so the assembled graph carries every skipped language's nodes and edges with the completeness of a rebuild.",
+  "body": "A skipped language's facts survive the scan untouched from its stored fact set or seed, so the assembled graph carries every skipped language's nodes and edges with the completeness of a rebuild.",
   "properties": {
     "feature": "scan-spawn-changed-languages"
   },

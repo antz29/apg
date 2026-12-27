@@ -18,6 +18,7 @@ mod unit {
             "bodies",
             "deps",
             "intents",
+            "language_refs",
             "meta",
             "overloads",
             "refs",
@@ -28,7 +29,7 @@ mod unit {
             "worktrees",
         ];
         assert_eq!(declared, expected);
-        assert_eq!(declared.len(), 11);
+        assert_eq!(declared.len(), 12);
     }
 
     #[test]
@@ -231,5 +232,41 @@ mod unit {
         let key = ref_key(worktree, "src/main.rs");
         assert_eq!(&key[..16], &worktree);
         assert_eq!(&key[16..], b"src/main.rs");
+    }
+
+    #[test]
+    fn a_language_ref_key_round_trips() {
+        let key = |lang: &str| LanguageRefKey {
+            format: FACTS_FORMAT_VERSION,
+            jsonl_schema: "jsonl-schema".into(),
+            projection: "projection".into(),
+            config_digest: "cfg-digest".into(),
+            lang: lang.into(),
+        };
+        let rust = to_bytes(&key("rust")).expect("encode the language-ref key");
+        assert_eq!(
+            from_bytes::<LanguageRefKey>(&rust).expect("decode the language-ref key"),
+            key("rust")
+        );
+
+        // A row key is the encoded key bytes then the repo-relative path, so
+        // paths under one key share its prefix and the split recovers each.
+        let row_key = |prefix: &[u8], rel: &str| {
+            let mut bytes = prefix.to_vec();
+            bytes.extend_from_slice(rel.as_bytes());
+            bytes
+        };
+        let lib = row_key(&rust, "src/lib.rs");
+        let main = row_key(&rust, "src/main.rs");
+        assert!(lib.starts_with(&rust));
+        assert!(main.starts_with(&rust));
+        assert_eq!(&lib[rust.len()..], b"src/lib.rs");
+        assert_eq!(&main[rust.len()..], b"src/main.rs");
+
+        // A key differing in one field (here the language) has a distinct
+        // prefix, so another language's rows never fall under this one.
+        let go = to_bytes(&key("go")).expect("encode the language-ref key");
+        assert_ne!(go, rust);
+        assert!(!row_key(&go, "src/lib.rs").starts_with(&rust));
     }
 }
