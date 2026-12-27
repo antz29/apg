@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "help-text-test-single-line-pins",
-  "body": "The help-text unit test pins exact single-line substrings of the `apg --help` Sessions/Write-then-durable block in `src/lib.rs`; re-wrapping that block changes those spans and requires a matching update. Upgrade to a whitespace-normalised comparison when the help block is reformatted.",
+  "body": "The help-text unit test pins exact single-line substrings of `apg --help` — the Sessions/Write-then-durable block and the `--force` line's \"the present-file languages' frontends\" phrasing — against `src/lib.rs`; re-wrapping or rewording those lines changes the spans and requires a matching pin update in the same change-set. Upgrade to a whitespace-normalised comparison when the help block is reformatted.",
   "properties": {},
   "out": [
     {

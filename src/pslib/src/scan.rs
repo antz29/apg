@@ -610,8 +610,9 @@ pub(crate) fn is_ps_source(path: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ps1" | "psm1" | "psd1"))
 }
 
-/// Every claimed source at or below `dir`. Build, VCS, worktree and the top-level `apg/`
-/// layout trees are pruned.
+/// Every claimed source at or below `dir`. The exact `target`, `node_modules`, `.git` and
+/// `.worktrees` trees, any `.terraform` tree in any letter case, and the top-level `apg/`
+/// layout are pruned.
 fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -624,7 +625,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
             let pruned = matches!(
                 name.as_str(),
                 "target" | "node_modules" | ".git" | ".worktrees"
-            );
+            ) || name.eq_ignore_ascii_case(".terraform");
             if pruned || (dir == root && name == "apg") {
                 continue;
             }

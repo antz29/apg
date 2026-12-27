@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "changed-language-scan-spawns-only-targeted-frontends",
+  "body": "A changed-tree scan spawns only the installed frontends whose language has a changed, added or removed file since the last scan, plus the cascade languages that gain a stage-2 target, so an unrelated language spawns no frontend.",
+  "properties": {
+    "feature": "scan-spawn-changed-languages"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-spawn-selection",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-orchestration",
+      "properties": {}
+    }
+  ]
+}

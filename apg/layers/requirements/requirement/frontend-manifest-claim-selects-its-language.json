@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "frontend-manifest-claim-selects-its-language",
+  "body": "A changed or present manifest selects both its frontend's language and its `language_of` stream: go.mod or go.work selects go, Cargo.toml selects rust, package.json selects ts, .sln or .csproj selects csharp, and .sqlproj selects sql.",
+  "properties": {
+    "feature": "scan-spawn-changed-languages"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-spawn-selection",
+      "properties": {}
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "ps-label-change-helper-harness-frontend",
-  "body": "The ps_label_change_splices_like_force helper's tests run against the worktree-staged frontends directory, which contains psfrontend; the Rust and Python frontends are not needed for these PS-only tests.",
+  "body": "The ps_label_change_splices_like_force helper's tests run against the worktree-staged frontends directory, which contains psfrontend; the Rust and Python frontends are not needed for these PS-only tests. Its spawn assertion accepts only the `ps` language, matching the fixture's PowerShell-only sources; widen it when the fixture adds another scanned language.",
   "properties": {},
   "out": [
     {

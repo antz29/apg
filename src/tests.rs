@@ -11,8 +11,8 @@ mod unit {
     /// line unchanged. It also pins the per-worktree live session model — lazy
     /// start, one held connection with one queue, idle close, the hidden
     /// `apg session serve --worktree <path>` process and the write-then-durable
-    /// `--durable` request — and the `--force` rebuild text against the
-    /// database-only artifact.
+    /// `--durable` request — the `--force` rebuild text against the
+    /// database-only artifact, and the per-language scan spawn rule.
     #[test]
     fn help_text_documents_strict_surface_and_preserves_review() {
         let help = help_text();
@@ -162,8 +162,9 @@ mod unit {
         );
         // scan-force phase-01 task-3: the SCAN OPTIONS block documents `--force`
         // as the from-scratch rebuild that discards the database (`db.lbug`)
-        // and re-runs every frontend (never a warm/incremental fact reuse); the
-        // retired `graph.jsonl` export is not named.
+        // and re-runs the present-file languages' frontends (never a
+        // warm/incremental fact reuse); the retired `graph.jsonl` export is not
+        // named.
         let scan_options = help
             .lines()
             .skip_while(|l| !l.contains("SCAN OPTIONS:"))
@@ -188,8 +189,13 @@ mod unit {
             "the --force line does not name the retired graph.jsonl export: {force_line}"
         );
         assert!(
-            force_line.contains("re-run every frontend") && force_line.contains("fact cache"),
-            "the --force line names the frontend re-run over the shared fact cache: {force_line}"
+            force_line.contains("re-run the present-file languages' frontends")
+                && force_line.contains("recorded facts"),
+            "the --force line names the present-file languages' frontend re-run over the fact store: {force_line}"
+        );
+        assert!(
+            !force_line.contains("re-run every frontend"),
+            "the --force line drops the retired every-frontend re-run wording: {force_line}"
         );
         // The scan is flagless: the retired runtime source filters
         // (`--language`, `--exclude-path`, `--module`, positional blacklist)
@@ -210,10 +216,35 @@ mod unit {
             !scan_options.contains("<blacklist"),
             "the retired positional blacklist is gone: {scan_options}"
         );
+        // phase-02 task-5: the scan help states the per-language spawn rule —
+        // a changed-tree scan spawns only the changed languages' frontends, a
+        // first or forced scan spawns the present-file languages, and a
+        // warm-complete hit spawns none — instead of every installed frontend
+        // running on every scan.
         assert!(
-            scan_options.contains("Every installed frontend")
-                && scan_options.contains("whole base tree"),
-            "the scan options document the flagless whole-base surface: {scan_options}"
+            scan_options.contains("Each scan spawns per language")
+                && scan_options.contains("a changed-tree scan spawns only the installed")
+                && scan_options
+                    .contains("frontends whose language owns a changed, added or removed file"),
+            "the scan options document the changed-tree per-language spawn rule: {scan_options}"
+        );
+        assert!(
+            scan_options.contains("a first or forced scan spawns")
+                && scan_options.contains("the present-file languages"),
+            "the scan options document the first/forced present-file spawn rule: {scan_options}"
+        );
+        assert!(
+            scan_options.contains("a warm-complete hit spawns none"),
+            "the scan options document the warm-complete skip: {scan_options}"
+        );
+        assert!(
+            !scan_options.contains("Every installed frontend runs over the whole base tree"),
+            "the scan options no longer claim every installed frontend runs on every scan: {scan_options}"
+        );
+        assert!(
+            scan_options
+                .contains("Every installed frontend, once spawned, scans the whole base tree"),
+            "the scan options scope the whole-base scan to an already-spawned frontend: {scan_options}"
         );
         // phase-09: `--durable` is documented on the CLI read surfaces —
         // `apg query` (usage line), `apg scan` (SCAN OPTIONS) and the

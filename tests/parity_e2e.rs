@@ -225,7 +225,8 @@ fn log_path(repo: &Repo) -> PathBuf {
 /// Runs a forced scan of `repo` with an optional `APG_FRONTEND_POOL` bound set
 /// on the child (the safe per-child env override — never `set_var` in the test
 /// process) and returns the run log. `--force` is a true rebuild, so each run
-/// spawns the whole installed frontend set exactly once.
+/// spawns the present-file language set exactly once, not the whole installed
+/// frontend set.
 fn scan_pooled(repo: &Repo, pool: Option<&str>) -> String {
     let args = ["scan", ".", "--force"];
     let mut cmd = ApgCommand::new(&args).cwd(&repo.root);
@@ -265,41 +266,62 @@ fn running_frontends(log: &str) -> Vec<String> {
         .collect()
 }
 
-/// Asserts every installed frontend named by the log ran exactly once (the
-/// installed set — never completion order), and returns that installed list.
-fn assert_every_installed_frontend_ran(log: &str) -> Vec<String> {
+/// Asserts a `--force` scan spawned exactly the installed frontends whose
+/// language has a present file in the fixture (`present_files` — the fixture's
+/// present tracked paths): under the per-language spawn rule a forced scan
+/// spawns only the present-file languages, never the whole installed set, and
+/// runs each spawned language exactly once. Returns that expected spawned list
+/// in the installed `Languages:` order.
+fn assert_every_installed_frontend_ran(log: &str, present_files: &[&str]) -> Vec<String> {
     let declared = declared_languages(log);
     assert!(
         !declared.is_empty(),
         "the scan log must name the installed frontends"
     );
+    let present_rel: Vec<String> = present_files.iter().map(|rel| (*rel).to_string()).collect();
+    let present = apg::frontends::present_languages(present_rel.iter());
+    let expected: Vec<String> = declared
+        .iter()
+        .filter(|lang| present.contains(apg::frontends::language_bucket(lang)))
+        .cloned()
+        .collect();
+    assert!(
+        !expected.is_empty(),
+        "the fixture must have at least one present-file language: present_files={present_files:?}, declared={declared:?}"
+    );
     let ran = running_frontends(log);
-    let declared_set: BTreeSet<_> = declared.iter().cloned().collect();
+    let expected_set: BTreeSet<_> = expected.iter().cloned().collect();
     let ran_set: BTreeSet<_> = ran.iter().cloned().collect();
     assert_eq!(
-        ran_set, declared_set,
-        "every installed frontend must run: declared={declared:?}, ran={ran:?}"
+        ran_set, expected_set,
+        "a forced scan must spawn exactly the present-file language frontends: present_files={present_files:?}, expected={expected:?}, ran={ran:?}"
     );
     assert_eq!(
         ran.len(),
-        declared.len(),
-        "a forced full scan runs each installed frontend exactly once: declared={declared:?}, ran={ran:?}"
+        expected.len(),
+        "a forced scan runs each spawned language frontend exactly once: expected={expected:?}, ran={ran:?}"
     );
-    declared
+    expected
 }
 
 /// Asserts the run log's spawned `running <lang> frontend...` lines are exactly
-/// the declared `Languages:` list **in that order** — the languages-ordered
-/// replay [`apg::frontends::run_frontend_batches`] guarantees at every batch
-/// join, whatever order the workers finished in — and returns that order.
-fn assert_running_frontends_follow_languages_order(log: &str) -> Vec<String> {
-    let declared = assert_every_installed_frontend_ran(log);
+/// the expected spawned set derived from the fixture's present-file languages
+/// (`present_files` via [`apg::frontends::present_languages`], never the whole
+/// installed set), each spawned language exactly once, **in installed
+/// `Languages:` order** — the languages-ordered replay
+/// [`apg::frontends::run_frontend_batches`] guarantees at every batch join,
+/// whatever order the workers finished in — and returns that order.
+fn assert_running_frontends_follow_languages_order(
+    log: &str,
+    present_files: &[&str],
+) -> Vec<String> {
+    let expected = assert_every_installed_frontend_ran(log, present_files);
     let ran = running_frontends(log);
     assert_eq!(
-        ran, declared,
-        "the run log must replay every frontend in the installed `Languages:` order, never completion order: declared={declared:?}, ran={ran:?}"
+        ran, expected,
+        "the run log must replay every spawned frontend exactly once in the installed `Languages:` order, never completion order: expected={expected:?}, ran={ran:?}"
     );
-    declared
+    expected
 }
 
 /// True when the snapshot holds any language-rooted symbol (Module/Struct/
@@ -404,10 +426,10 @@ mod e2e {
     /// e2e tier -- real I/O: one scratch structural-only tree scanned twice
     /// through the frontend pool, once at its default bound and once pinned to a
     /// pool-of-one (`APG_FRONTEND_POOL=1` on the child). Both runs are forced
-    /// true rebuilds, so both spawn the whole installed set and produce a
-    /// complete graph; the two code graphs must be parity-equal, and every
-    /// installed frontend — including one that claims nothing on this
-    /// structural-only fixture — must appear in the run log.
+    /// true rebuilds, so both spawn only the fixture's present-file language
+    /// frontends (`md`, `sh`, `yaml` and `misc`) exactly once, in installed
+    /// `Languages:` order, and produce a complete graph; the two code graphs
+    /// must be parity-equal.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary); run via cargo test-e2e"]
     fn pooled_and_pool_of_one_scans_are_parity_equal_and_every_installed_frontend_runs() {
@@ -439,12 +461,31 @@ mod e2e {
         );
         assert!(pooled.matches(&serial));
 
-        // Every installed frontend ran, in both runs, over the same set.
-        let pooled_langs = assert_every_installed_frontend_ran(&pooled_log);
-        let serial_langs = assert_every_installed_frontend_ran(&serial_log);
+        // Both forced scans spawn the fixture's present-file language set, each
+        // language exactly once, in installed `Languages:` order.
+        let present_files = [
+            "docs/guide.md",
+            "config/app.yaml",
+            "scripts/run.sh",
+            ".gitignore",
+        ];
+        let pooled_langs =
+            assert_running_frontends_follow_languages_order(&pooled_log, &present_files);
+        let serial_langs =
+            assert_running_frontends_follow_languages_order(&serial_log, &present_files);
+        assert_eq!(
+            pooled_langs,
+            vec![
+                "md".to_string(),
+                "sh".to_string(),
+                "yaml".to_string(),
+                "misc".to_string()
+            ],
+            "a forced scan must spawn the fixture's present-file language set"
+        );
         assert_eq!(
             pooled_langs, serial_langs,
-            "both forced full scans must run the same installed frontend set"
+            "both forced full scans must spawn the same present-file language set"
         );
 
         // The fixture's shell content really graphed ...
@@ -457,23 +498,11 @@ mod e2e {
             pooled.nodes
         );
 
-        // ... and being structural-only, at least one installed frontend ran
-        // while claiming nothing: the "including an empty one" case.
-        let empty: Vec<&String> = pooled_langs
-            .iter()
-            .filter(|lang| !has_language_symbols(&pooled, lang))
-            .collect();
-        assert!(
-            !empty.is_empty(),
-            "at least one installed frontend must run yet claim nothing on the structural-only fixture (the 'including an empty one' case); installed={pooled_langs:?}"
-        );
-
         eprintln!(
-            "pool parity: default bound {default_bound}, pool-of-one bound {pool_one_bound}, {} nodes / {} edges, {} installed frontends, empty: {:?}",
+            "pool parity: default bound {default_bound}, pool-of-one bound {pool_one_bound}, {} nodes / {} edges, present-file languages: {:?}",
             pooled.nodes.len(),
             pooled.edges.len(),
-            pooled_langs.len(),
-            empty
+            pooled_langs,
         );
 
         let _ = std::fs::remove_dir_all(&repo.root);
@@ -481,10 +510,14 @@ mod e2e {
 
     /// e2e tier -- real I/O: one scratch structural tree rebuilt with `--force`
     /// once through a pool-of-one (`APG_FRONTEND_POOL=1`) and then repeatedly
-    /// through concurrent bounds of two and four. The fixture's `md`, `sh` and
-    /// `yaml` streams all produce nodes, and the markdown stream is deliberately
-    /// the heaviest, so a batch's workers have unequal run times and the order
-    /// they finish in can differ from the order the pool replays.
+    /// through concurrent bounds of two and four. Under the per-language spawn
+    /// rule a forced scan spawns only the fixture's present-file language
+    /// frontends (`md`, `sh`, `yaml`, `json` and `misc` — five languages, so
+    /// bounds of two and four still partition them into several batches). The
+    /// fixture's `md`, `sh` and `yaml` streams all produce nodes, and the
+    /// markdown stream is deliberately the heaviest, so a batch's workers have
+    /// unequal run times and the order they finish in can differ from the order
+    /// the pool replays.
     ///
     /// Two properties are asserted:
     /// 1. **Completion-order independence of the graph** — every concurrent run
@@ -492,9 +525,10 @@ mod e2e {
     ///    difference), so the assembly never depends on which worker finished
     ///    first.
     /// 2. **The deterministic languages order is observed** — every run's log
-    ///    replays the installed `Languages:` order in its `running … frontend...`
-    ///    lines, and that sequence is identical across all runs: a run-stable
-    ///    artifact, independent of scheduler timing.
+    ///    replays the spawned present-file language set in the installed
+    ///    `Languages:` order in its `running … frontend...` lines, and that
+    ///    sequence is identical across all runs: a run-stable artifact,
+    ///    independent of scheduler timing.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary); run via cargo test-e2e"]
     fn pooled_scan_assembles_the_same_graph_whichever_frontend_finishes_first() {
@@ -508,12 +542,32 @@ mod e2e {
             doc.push_str(&format!("## Section {n}\n\ntext\n\n"));
         }
         repo.write("docs/big.md", &doc);
+        repo.write("data/items.json", "{\n  \"items\": [\"one\", \"two\"]\n}\n");
         repo.commit_all("uneven markdown workload");
 
         // The reference graph and log: a forced full rebuild at a pool-of-one.
         let serial_log = scan_pooled(&repo, Some("1"));
         let serial = snapshot(&repo);
-        let declared = assert_running_frontends_follow_languages_order(&serial_log);
+        let present_files = [
+            "docs/guide.md",
+            "config/app.yaml",
+            "scripts/run.sh",
+            "docs/big.md",
+            "data/items.json",
+            ".gitignore",
+        ];
+        let declared = assert_running_frontends_follow_languages_order(&serial_log, &present_files);
+        assert_eq!(
+            declared,
+            vec![
+                "md".to_string(),
+                "sh".to_string(),
+                "yaml".to_string(),
+                "json".to_string(),
+                "misc".to_string(),
+            ],
+            "a forced scan must spawn the fixture's present-file language set in installed `Languages:` order"
+        );
 
         assert!(
             !serial.nodes.is_empty(),
@@ -532,11 +586,12 @@ mod e2e {
                 serial.nodes
             );
         }
-        // Bounds of two and four partition the installed set into more than one
-        // batch, so concurrent workers really run (not a single serial batch).
+        // Bounds of two and four partition the spawned present-file language set
+        // (five languages) into more than one batch, so concurrent workers really
+        // run (not a single serial batch).
         assert!(
             declared.len() > 4,
-            "a bounded pool of two or four must span several batches; installed={declared:?}"
+            "a bounded pool of two or four must span several batches; spawned={declared:?}"
         );
 
         // Repeated concurrent runs at two bounds, each a full `--force` rebuild.
@@ -555,7 +610,7 @@ mod e2e {
                     "run {rep} at pool bound {bound} must assemble the pool-of-one graph"
                 );
 
-                let ran = assert_running_frontends_follow_languages_order(&log);
+                let ran = assert_running_frontends_follow_languages_order(&log, &present_files);
                 assert_eq!(
                     ran, declared,
                     "run {rep} at pool bound {bound} must replay the same languages order as the pool-of-one run"
@@ -570,7 +625,7 @@ mod e2e {
         }
 
         eprintln!(
-            "completion-order independence: {} installed frontends, producing streams md/sh/yaml, graph {} nodes / {} edges stable across pool-of-one and bounds 2 and 4",
+            "completion-order independence: {} spawned present-file languages, producing streams md/sh/yaml/json/misc, graph {} nodes / {} edges stable across pool-of-one and bounds 2 and 4",
             declared.len(),
             serial.nodes.len(),
             serial.edges.len()
@@ -579,14 +634,18 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&repo.root);
     }
 
-    /// e2e tier -- real I/O: one scratch structural-only tree scanned twice
-    /// through an ISOLATED frontends dir carrying the real bundled
-    /// `structfrontend` beside a `terraformfrontend` stub. The stub first exits
-    /// zero (an empty, harmless frontend — the clean reference), then exits
-    /// non-zero (a failing one). The failing run reports and skips `terraform`,
-    /// still writes the same `md`/`sh`/`yaml` graph as the clean reference, and
-    /// contributes no `terraform` code — so one frontend's failure degrades the
-    /// graph instead of aborting or emptying it.
+    /// e2e tier -- real I/O: one scratch tree (structural content plus a
+    /// present `infra/main.tf`) scanned twice through an ISOLATED frontends dir
+    /// carrying the real bundled `structfrontend` beside a `terraformfrontend`
+    /// stub. The `.tf` file makes `terraform` a present-file language, so both
+    /// `--force` scans spawn the present-file language set
+    /// (`md`/`sh`/`yaml`/`misc`/`terraform`, each exactly once) — the structural
+    /// streams served by `structfrontend`, `terraform` by the stub. The stub
+    /// first exits zero (an empty, harmless frontend — the clean reference),
+    /// then exits non-zero (a failing one). The failing run reports and skips
+    /// `terraform`, still writes the same `md`/`sh`/`yaml`/`misc` graph as the
+    /// clean reference, and contributes no `terraform` code — so one frontend's
+    /// failure degrades the graph instead of aborting or emptying it.
     ///
     /// The stub replaces a real per-language frontend, so the scenario spawns
     /// no language toolchain and runs in the hermetic `scripts/gate.sh --e2e`
@@ -599,13 +658,20 @@ mod e2e {
             use std::os::unix::fs::PermissionsExt;
 
             let repo = structural_repo("parity-fail");
+            // A present `.tf` file makes `terraform` a present-file language,
+            // so a `--force` scan spawns it (under the stub) alongside the
+            // structural streams.
+            repo.write(
+                "infra/main.tf",
+                "variable \"name\" {\n  default = \"demo\"\n}\n",
+            );
+            repo.commit_all("present terraform source");
 
             // The isolated frontends dir: the real bundled structural scanner
-            // (serving `md`/`sh`/`yaml` on this fixture) plus a
+            // (serving `md`/`sh`/`yaml`/`misc` on this fixture) plus a
             // `terraformfrontend` stub standing in for a per-language frontend.
-            // Terraform probes no tool at scan time and this fixture has no
-            // `.tf` content, so even a working terraform frontend claims
-            // nothing here — the stub's exit code is the only difference.
+            // Terraform probes no tool at scan time, and the stub's exit code is
+            // the only difference between the clean and failing runs.
             let staged_struct = common::apg_bin()
                 .parent()
                 .expect("apg binary has a parent")
@@ -634,6 +700,34 @@ mod e2e {
                     .env("APG_FRONTEND_DIR", fe.to_str().unwrap())
                     .output()
             };
+            let present_files = [
+                "docs/guide.md",
+                "config/app.yaml",
+                "scripts/run.sh",
+                "infra/main.tf",
+                ".gitignore",
+            ];
+            let read_log = || {
+                std::fs::read_to_string(log_path(&repo))
+                    .unwrap_or_else(|e| panic!("read scan log {}: {e}", log_path(&repo).display()))
+            };
+            let assert_spawned_present_file_set = |log: &str| {
+                let expected = assert_every_installed_frontend_ran(log, &present_files);
+                let mut expected_sorted = expected.clone();
+                expected_sorted.sort();
+                assert_eq!(
+                    expected_sorted,
+                    vec![
+                        "md".to_string(),
+                        "misc".to_string(),
+                        "sh".to_string(),
+                        "terraform".to_string(),
+                        "yaml".to_string()
+                    ],
+                    "a forced scan must spawn the present-file language set md/sh/yaml/misc/terraform"
+                );
+                expected
+            };
 
             // Clean reference: the stub exits zero and claims nothing, so the
             // scan succeeds and graphs the structural fixture only.
@@ -644,6 +738,8 @@ mod e2e {
                 "the clean reference scan (a successful, empty terraform stub) must succeed: {}",
                 String::from_utf8_lossy(&clean_out.stderr)
             );
+            let clean_log = read_log();
+            assert_spawned_present_file_set(&clean_log);
             let clean = snapshot(&repo);
             assert!(
                 !clean.nodes.is_empty(),
@@ -663,8 +759,8 @@ mod e2e {
             );
             let out = scan();
             let stderr = String::from_utf8_lossy(&out.stderr);
-            let log = std::fs::read_to_string(log_path(&repo))
-                .unwrap_or_else(|e| panic!("read scan log {}: {e}", log_path(&repo).display()));
+            let log = read_log();
+            assert_spawned_present_file_set(&log);
 
             // The failure is reported and skipped: the log's skip line names it.
             assert!(
@@ -732,7 +828,7 @@ mod e2e {
             );
 
             eprintln!(
-                "failing-frontend skip: terraform reported and skipped; {} nodes / {} edges still graphed from md/sh/yaml, matching the clean reference exactly",
+                "failing-frontend skip: terraform reported and skipped; {} nodes / {} edges still graphed from md/sh/yaml/misc, matching the clean reference exactly",
                 degraded.nodes.len(),
                 degraded.edges.len()
             );
@@ -747,18 +843,26 @@ mod e2e {
     /// (`solution.component.order-handler —implemented-by→ sh.scripts/run.sh.greet`)
     /// and a transient plan that declares a placeholder at a code FQN no source
     /// declares (`sh.scripts/future.sh.pending`). The same tree is then reached
-    /// through three independent scan paths:
+    /// through three independent scan paths, each spawning only the frontends
+    /// its per-language selection names:
     ///
-    /// (a) a **cold/full** scan of the fixture,
+    /// (a) a **cold/full** scan of the fixture — no previous database, so the
+    ///     scan spawns the present-file languages `md/sh/yaml/misc`: the
+    ///     `.gitignore` written and committed by `Repo::new` is `misc`-claimed,
+    ///     beside `docs/guide.md` (`md`), `scripts/run.sh` (`sh`) and
+    ///     `config/app.yaml` (`yaml`),
     /// (b) a post-edit **incremental** scan — the shell file is rewritten (a
     ///     comment line, so the delta/splice path runs) with every graph
-    ///     identity preserved, and a normal `apg scan` applies the delta,
+    ///     identity preserved, and a normal `apg scan` applies the delta; the
+    ///     committed shell-only edit spawns only the `sh` frontend (the `sh`
+    ///     frontend self-walks and re-emits its whole stream),
     /// (c) a **warm** scan of the unchanged final tree — the local derived
     ///     database is discarded first so the unchanged-tree fast path cannot
     ///     answer; the shared fact store's complete row drives the warm
     ///     assembly, the one path that resolves its code universe up front
-    ///     (`warm_universe`) and has no in-ingest tail,
-    /// and the reference is a `--force` full rebuild of the same final tree.
+    ///     (`warm_universe`) and has no in-ingest tail, spawning no frontend,
+    /// and the reference is a `--force` full rebuild of the same final tree,
+    /// which likewise spawns the present-file languages `md/sh/yaml/misc`.
     /// The forced rebuild runs before the warm arm because it records the
     /// complete scaffold row the warm probe reads; execution order is not the
     /// path's identity — each arm is selected by the binary, and the assertions
@@ -788,7 +892,7 @@ mod e2e {
         );
 
         // (a) Cold/full scan: no previous database, so the scan takes the full
-        //     path with every frontend re-run.
+        //     path and spawns the present-file languages md/sh/yaml/misc.
         let full_stderr = scan_capturing(&repo, false);
         let full = snapshot(&repo);
         let full_authored = authored_rows(&db_path(&repo));

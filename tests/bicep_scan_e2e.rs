@@ -667,9 +667,11 @@ impl Parity {
     }
 
     /// One parity step in the worktree: write and commit `files`, run the
-    /// incremental whole-base scan (it must take the full-load fallback, never
-    /// the splice), check `precondition(before, after)` on the bicep graphs,
-    /// then a `--force` rebuild must reproduce the incremental graph.
+    /// incremental scan (a bicep-only edit spawns only the bicep frontend — the
+    /// json/md/misc streams are skipped and their facts reused; the re-emitted
+    /// bicep scope does not cover the whole base, so the scan splices), check
+    /// `precondition(before, after)` on the bicep graphs, then a `--force`
+    /// rebuild must reproduce the incremental graph.
     fn step(&self, files: &[(&str, &str)], precondition: impl FnOnce(&[String], &[String])) {
         let before = bicep_graph(&self.wt);
         for (rel, text) in files {
@@ -680,18 +682,25 @@ impl Parity {
         let rels: Vec<&str> = files.iter().map(|(r, _)| *r).collect();
         wt_commit(&self.wt, &rels, "parity edit");
         let log = self.apg(&self.wt, &["scan", "."]);
+        let spawns: Vec<String> = log
+            .lines()
+            .filter_map(|l| {
+                l.strip_prefix("[scan] running ")
+                    .and_then(|r| r.strip_suffix(" frontend..."))
+            })
+            .map(str::to_string)
+            .collect();
         assert!(
-            log.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the whole-base incremental scan must take the full-load fallback: {log}"
+            !spawns.is_empty() && spawns.iter().all(|l| l == LANG),
+            "a bicep-only edit must spawn only the bicep frontend: {log}"
         );
         assert!(
-            !spliced(&log)
-                && !log.contains("[load] splice:")
-                && log.contains("[load] writing parquet load files"),
-            "the whole-base incremental scan must full-load, never splice: {log}"
+            spliced(&log) && log.contains("[load] splice:"),
+            "the re-emitted bicep scope no longer covers the whole base, so it must splice: {log}"
+        );
+        assert!(
+            !log.contains("[load] full-load fallback"),
+            "the targeted incremental scan must splice, never take the full-load fallback: {log}"
         );
         let incremental = bicep_graph(&self.wt);
         precondition(&before, &incremental);

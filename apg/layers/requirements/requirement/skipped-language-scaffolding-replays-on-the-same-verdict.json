@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "skipped-language-scaffolding-replays-on-the-same-verdict",
+  "body": "A skipped language's module scaffolding replays from the store on the same per-language spawn verdict that skipped its frontend, so the replay and the spawn skip never disagree.",
+  "properties": {
+    "feature": "scan-spawn-changed-languages"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.skipped-language-reuse",
+      "properties": {}
+    }
+  ]
+}

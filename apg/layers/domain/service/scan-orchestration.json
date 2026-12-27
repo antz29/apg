@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "scan-orchestration",
-  "body": "The capability that either reuses recorded state with zero frontend spawns or runs the whole installed set over the tree, each frontend exposing globs via `--list-globs` and self-walking the ignore-scoped tree, with zero runtime source filters.",
+  "body": "The capability that reuses recorded state with zero frontend spawns or spawns the languages its spawn verdict selects, each frontend exposing globs via `--list-globs` and self-walking the ignore-scoped tree, with zero runtime source filters.",
   "properties": {},
   "out": [
     {
@@ -23,6 +23,11 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.scan-cli-offers-no-runtime-source-filter",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.changed-language-scan-spawns-only-targeted-frontends",
       "properties": {}
     }
   ],

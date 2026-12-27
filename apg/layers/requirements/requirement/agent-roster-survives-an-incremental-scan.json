@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "agent-roster-survives-an-incremental-scan",
-  "body": "An incremental scan keeps every unchanged agent definition's Agent node and each task's assigned-to edge by re-emitting the unchanged roster, and a definition the frontend emits arrives from the frontend alone.",
+  "body": "An incremental scan keeps every unchanged agent definition's Agent node and each task's assigned-to edge, from the frontend's re-emitted roster or the store, and a definition the frontend emits arrives from the frontend alone.",
   "properties": {
     "feature": "task-assignment"
   },

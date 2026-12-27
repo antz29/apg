@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-time-toolchain-preflight",
-  "body": "A scan checks every installed frontend's scan-time toolchain before spawning it, and a missing toolchain fails the scan loudly with an error naming the toolchain and its language.",
+  "body": "A scan checks the scan-time toolchain of every frontend it spawns before spawning it, and a missing toolchain fails the scan loudly with an error naming the toolchain and its language.",
   "properties": {
     "feature": "frontend-dependencies"
   },

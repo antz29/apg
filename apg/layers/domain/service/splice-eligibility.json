@@ -169,6 +169,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.whole-base-delta-matches-the-forced-rebuild",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.changed-language-scan-equals-forced-rebuild",
+      "properties": {}
     }
   ],
   "in": [

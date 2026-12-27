@@ -1,0 +1,66 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "language-spawn-selection",
+  "body": "The capability that selects a scan's spawn set: changed languages from the manifest diff union git delta via the language map and claim selector, present-file languages on a first or forced scan, and the phase's target languages.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.changed-language-scan-spawns-only-targeted-frontends",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.changed-language-set-is-manifest-diff-union-git-delta",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.frontend-manifest-claim-selects-its-language",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.first-or-forced-scan-spawns-present-languages",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.per-phase-spawn-set-follows-the-targets",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spawn-verdict-is-a-pure-decision-table",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.language-spawn-set",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.graph-materialization",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.language-spawn-selector",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.scan-driver",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.language-claim-map",
+      "properties": {}
+    }
+  ]
+}

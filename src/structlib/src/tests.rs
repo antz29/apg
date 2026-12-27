@@ -596,6 +596,7 @@ mod unit {
         assert!(is_pruned_dir(".git"));
         assert!(is_pruned_dir(".worktrees"));
         assert!(is_pruned_dir(".terraform"));
+        assert!(is_pruned_dir(".Terraform"));
         assert!(!is_pruned_dir("src"));
         assert!(!is_pruned_dir(".terraformx"));
         let root = Path::new("/repo");
@@ -604,9 +605,14 @@ mod unit {
             Path::new("/repo/node_modules/x/a.sh"),
             root
         ));
-        // Terraform's downloaded module tree is pruned below the root.
+        // Terraform's downloaded module tree is pruned below the root, in any
+        // letter case.
         assert!(under_excluded_tree(
             Path::new("/repo/.terraform/modules/m/main.tf"),
+            root
+        ));
+        assert!(under_excluded_tree(
+            Path::new("/repo/.Terraform/modules/m/main.tf"),
             root
         ));
         assert!(!under_excluded_tree(Path::new("/repo/src/a.sh"), root));

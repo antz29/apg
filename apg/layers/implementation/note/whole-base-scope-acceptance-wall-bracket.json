@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "whole-base-scope-acceptance-wall-bracket",
-  "body": "The wall guard in whole_base_scope_delta_takes_the_full_load_and_matches_a_rebuild is a test-side noise bracket (committed_wall <= force_wall * 2 + 1s), not an exact timing contract — on the small fixture the delta arm inherently carries extra stage-1/delta assembly (~2.3 s vs ~1.4 s for --force), so a literal <= cannot pass; tighten it if e2e timing stabilises. The small-scope CLI arm reaches the gate's false branch through a previous database carrying 8 ghost File rows, because every installed frontend self-walks and emits the whole base on a delta scan, so no natural CLI delta has a scope below its base; upgrade to a natural skipped-language fixture if one becomes reachable.",
+  "body": "The wall guard in whole_base_scope_delta_takes_the_full_load_and_matches_a_rebuild is a test-side noise bracket (committed_wall <= force_wall * 2 + 1s), not an exact timing contract — on the small fixture the delta arm inherently carries extra stage-1/delta assembly (~2.3 s vs ~1.4 s for --force), so a literal <= cannot pass; tighten it if e2e timing stabilises. The small-scope CLI arm keeps a previous database carrying 8 ghost File rows as an explicit false-branch fixture of the whole-base scope decision: a one-file markdown delta spawns only the md stream under the per-language spawn rule, so its re-emitted scope falls below the base count and a natural skipped-language delta reaches the gate's false branch; the ghost-File arm stays as a retained fixture rather than a necessity.",
   "properties": {},
   "out": [
     {

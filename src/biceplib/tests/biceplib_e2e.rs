@@ -520,6 +520,7 @@ mod e2e {
             "node_modules/x.bicep",
             "target/x.bicep",
             ".terraform/x.bicep",
+            ".Terraform/x.bicep",
             ".worktrees/x.bicep",
             "apg/x.bicep",
         ] {

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-frontends-run-in-a-bounded-parallel-pool",
-  "body": "Installed frontends run concurrently in a memory-bounded pool with a deterministic merge order, so the assembled nodes and edges match a serial run and every installed frontend runs.",
+  "body": "A scan's selected frontends run concurrently in a memory-bounded pool with a deterministic merge order, so the assembled nodes and edges match a serial run.",
   "properties": {
     "feature": "scan-performance"
   },

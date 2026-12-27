@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.small-scope-delta-takes-the-splice",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.changed-language-scan-equals-forced-rebuild",
+      "properties": {}
     }
   ],
   "in": [

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "parity-scan-helper-doc-stale-force-wording",
+  "body": "The `scan` helper's doc comment in `tests/parity_e2e.rs` describes `--force` as re-running every frontend, while a `--force` rebuild spawns only the present-file languages' frontends; the wording is outside the Phase 5 task scopes and remains stale. Upgrade by rewriting the doc comment to the present-file language rule when the helper is next touched.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.scan",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

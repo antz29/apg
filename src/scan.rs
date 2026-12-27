@@ -328,8 +328,11 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             );
         }
 
-        // The scan is flagless and whole-base: every installed frontend runs. The
-        // bundled structural stream ids and the agent-definition frontend are
+        // The scan is whole-base, but the per-language spawn verdict
+        // (`should_spawn_language`) decides which installed frontends run: a
+        // changed-tree scan spawns only the changed languages' frontends, a first
+        // or forced scan the present-file languages, and a warm-complete hit none.
+        // The bundled structural stream ids and the agent-definition frontend are
         // enumerated by `available_languages` itself, so they are included here
         // without a detection walk.
         let languages: Vec<String> = available;
@@ -506,7 +509,10 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         // git delta + correctness fallbacks, the impact target set, and the
         // fact-reuse candidates. `full_scan: Some(reason)` falls through to the
         // full pipeline (the correctness reference). The target set drives the fact
-        // splice in `run_pipeline`; every frontend runs over the whole base tree.
+        // splice in `run_pipeline`; the per-language spawn verdict
+        // (`should_spawn_language`) selects which installed frontends run — only
+        // the changed languages' frontends on a changed-tree scan, the present-file
+        // languages on a first or forced scan, none on a warm-complete hit.
         //
         // Warm-cache seed: when the shared store already holds a
         // COMPLETE recorded scan for exactly this HEAD, prepare from the recorded
@@ -629,25 +635,43 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         // The pool's concurrency bound, resolved once for both passes.
         let frontend_bound = frontend_pool_bound_from_env();
 
-        // Stage 1: every installed frontend runs over the whole base on every
-        // changed-tree scan (full or incremental) — no per-language target filter.
-        // A warm-complete hit is a pure reuse of the recorded row, so zero
-        // frontends run (see `should_spawn_language`). The signature early-cutoff
-        // is applied AFTER this pass: the stage-1 stream yields the changed files'
-        // new exported signatures, and only a genuine signature change pulls the
-        // reverse-dependency closure into stage 2. A body-only change ends after
-        // stage 1.
+        // Stage 1 selects the installed frontends whose language has a target in
+        // the phase's target-language set (`should_spawn_language`): the changed
+        // languages on a changed-tree scan, the present-file languages on a first
+        // or forced scan, and none on a warm-complete hit (a pure reuse of the
+        // recorded row). Stage 2 selects only the cascade and whole-language
+        // target languages. The signature early-cutoff is applied AFTER stage 1:
+        // the stage-1 stream yields the changed files' new exported signatures,
+        // and only a genuine signature change pulls the reverse-dependency closure
+        // into stage 2. A body-only change ends after stage 1.
         let mut phase = 1u32;
         let mut targets_rel = incremental.targets_rel.clone();
+        // The current phase's target-language set: stage 1 is the changed-tree
+        // target set (present-file languages on a first or forced scan), stage 2
+        // only the languages of the targets that entered on the cascade (the
+        // cascade targets and the whole-language widening).
+        let mut phase_targets = if incremental.full_scan.is_some() {
+            crate::frontends::present_languages(base_set.iter())
+        } else {
+            crate::frontends::changed_languages(&targets_rel)
+        };
         loop {
-            if crate::frontends::should_spawn_language(warm_complete) {
-                // Run the WHOLE installed set through the pool. `run_frontend_batches`
-                // returns its per-language outcomes in `languages` order (worker
-                // completion order never leaks), so the timing entries and the
-                // failure list are recorded in canonical order; each `FrontendRun`
-                // carries the spawn's own elapsed time, measured inside its worker.
+            let selected: Vec<String> = languages
+                .iter()
+                .filter(|lang| {
+                    crate::frontends::should_spawn_language(lang, &phase_targets, warm_complete)
+                })
+                .cloned()
+                .collect();
+            if !selected.is_empty() {
+                // Run only the selected target-language frontends through the pool.
+                // `run_frontend_batches` returns its per-language outcomes in
+                // `selected` order (worker completion order never leaks), so the
+                // timing entries and the failure list are recorded in canonical
+                // order; each `FrontendRun` carries the spawn's own elapsed time,
+                // measured inside its worker.
                 let runs = run_frontend_batches(
-                    &languages,
+                    &selected,
                     frontend_bound,
                     &project_dir,
                     &ignore_paths,
@@ -670,7 +694,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                         None => failed.push(lang),
                     }
                 }
-            } else if phase == 1 {
+            } else if phase == 1 && warm_complete {
                 // Warm-complete hit: a pure reuse of the recorded row, so the pool
                 // is driven with ZERO spawns (never a per-language subset).
                 for lang in &languages {
@@ -716,16 +740,19 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 "[scan] signature change cascades to {} dependent file(s)",
                 extra.len()
             ));
-            targets_rel.extend(extra);
+            let cascade = extra;
+            targets_rel.extend(cascade.iter().cloned());
             let whole_sql = crate::frontends::whole_language_targets(
                 &targets_rel,
                 incremental.manifest.entries.keys(),
             );
+            // Stage 2 re-spawns only the languages of the cascade targets and the
+            // whole-language widening; a stage-1 language with no new target keeps
+            // its stage-1 spool.
+            let mut stage2_targets = cascade;
+            stage2_targets.extend(whole_sql.iter().cloned());
+            phase_targets = crate::frontends::changed_languages(&stage2_targets);
             targets_rel.extend(whole_sql);
-            // Stage 2 re-spawns the languages that gained targets over the UNION
-            // (stage-1 ∪ cascade), with the spools accumulated above: a language
-            // that gained targets is dropped and re-spawned so its stream covers
-            // the union exactly once.
             phase = 2;
         }
         // The frontend phase covers the whole spawn loop — both the stage-1 pass
@@ -742,29 +769,30 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 .filter(|f| !targets_rel.contains(&f.rel))
                 .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
                 .collect();
-            // The languages whose frontend was skipped this scan: every language
-            // with reused facts that has NO file in the final target set. Derived
-            // from the SAME final target set that drives the spawn skip and the DB
-            // splice, so the scaffolding replay and the spawn skip can never
-            // disagree; a language with any target is spawned and emits its own
-            // (fresh) scaffolding.
+            // The languages whose frontend was skipped this scan: every reused
+            // language whose frontend the per-language spawn verdict
+            // (`should_spawn_language`) does not spawn. Derived from the SAME final
+            // target-language set that drove the spawn selection, so the
+            // scaffolding replay and the spawn skip can never disagree; a language
+            // with any target is spawned and emits its own (fresh) scaffolding.
             //
             // Warm-cache completeness: every configured language
             // was skipped, so EVERY language's scaffolding must be replayed from the
-            // store — the empty-target-set case below.
+            // store.
             let skipped_langs: BTreeSet<String> = if warm_complete {
                 languages.iter().cloned().collect()
-            } else if targets_rel.is_empty() {
-                BTreeSet::new()
             } else {
-                let with_targets: BTreeSet<&str> = targets_rel
-                    .iter()
-                    .map(|rel| incremental::language_of(rel))
-                    .collect();
+                let target_languages = crate::frontends::changed_languages(&targets_rel);
                 files
                     .iter()
                     .map(|(_, lang, _)| lang)
-                    .filter(|lang| !with_targets.contains(lang.as_str()))
+                    .filter(|lang| {
+                        !crate::frontends::should_spawn_language(
+                            lang,
+                            &target_languages,
+                            warm_complete,
+                        )
+                    })
                     .cloned()
                     .collect()
             };

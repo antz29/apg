@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "spawned-language-ids",
+  "body": "The language ids of the installed frontends a phase spawns: the changed languages on a changed-tree scan or the present-file languages on a first or forced scan, filtered to the phase's target languages.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.language-spawn-set",
+      "properties": {}
+    }
+  ]
+}

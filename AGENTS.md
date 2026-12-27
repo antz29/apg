@@ -45,12 +45,16 @@ files — the system of record at rest).
   schema** (see `SPEC.md` §2). It emits
   *facts only*: declarations, references, edges. It never computes FQNs and
   never does graph assembly.
-- The **ingestor** (`src/ingest.rs`) spawns the scanner, resolves identity
-  (canonical FQN), builds the graph, and bulk-loads LadybugDB. The durable
-  `apg/layers/**` node files are the system of record at rest;
-  `apg/.trans/db.lbug` is the one derived representation — the query index and
-  the code-identity/freshness source — rebuilt from the node files and the
-  scanned code.
+- The **ingestor** (`src/ingest.rs`) spawns the frontends its per-language
+  selection names — a changed-tree scan spawns only the installed frontends
+  whose language owns a changed, added or removed file (the manifest diff union
+  the git delta), a first or `--force` scan the present-file languages, and a
+  warm-complete hit none — resolves identity (canonical FQN), builds the graph,
+  and bulk-loads LadybugDB. A skipped language's facts and module scaffolding
+  survive from the fact store. The durable `apg/layers/**` node files are the
+  system of record at rest; `apg/.trans/db.lbug` is the one derived
+  representation — the query index and the code-identity/freshness source —
+  rebuilt from the node files and the scanned code.
 - Build: `build.rs` compiles the frontends (`gcc`/`g++` tree-sitter for C++,
   `go build` for Go, `javac` for Java, `cargo build` for the Rust frontend —
   `src/rustlib`, a separate Cargo project, pinned to a rust-analyzer release
@@ -464,9 +468,14 @@ The project builds a single `apg` binary (package `apg`):
 - `apg scan [dir] [--no-progress] [--force] [--durable]`
   — run the pipeline over the whole scan root; produces `apg/.trans/db.lbug`
   (derived from the durable `apg/layers/**` node files and the scanned code)
-  and `apg/.trans/apg-frontend.log`. Every installed frontend runs, and their
-  graphs merge into one database (a multi-language repo like a Go backend + TS
-  frontend gets a single `apg/.trans/db.lbug`). Each frontend's opaque ids are
+  and `apg/.trans/apg-frontend.log`. Only the installed frontends its
+  per-language selection names run: a changed-tree scan spawns the changed
+  languages' frontends (the manifest diff union the git delta), a first or
+  `--force` scan the present-file languages, and a warm-complete hit none; a
+  skipped language's facts and module scaffolding survive from the fact store.
+  The spawned frontends' graphs merge into one database (a multi-language repo
+  like a Go backend + TS frontend gets a single `apg/.trans/db.lbug`). Each
+  frontend's opaque ids are
   namespaced per language (`--id-prefix`), and the ingestor classifies
   `code_type` and renders FQNs per record (a `lang_switch` control record
   precedes each frontend's stream). A scan excludes only the built-in prunes —
@@ -484,8 +493,9 @@ The project builds a single `apg` binary (package `apg`):
   [`SCANNER.md`](SCANNER.md)). `--force` is a true rebuild: it discards `db.lbug` (with
   its `wal`/`shm` sidecars) before scanning, and bypasses
   the two reuse paths — the unchanged-tree fast path and the shared fact
-  store's warm-cache and incremental fact reuse — so every frontend re-runs
-  rather than assembling from recorded facts; the store itself and
+  store's warm-cache and incremental fact reuse — so the present-file
+  languages' frontends re-run rather than assembling from recorded facts; the
+  store itself and
   `apg/layers/**` (the system of record) are left untouched, and without the
   flag both reuse paths behave exactly as before. `--durable` (boolean, default
   false; `--durable=false` opts out) is a durable read-side barrier: it waits
@@ -1769,12 +1779,16 @@ An `apg/config.json` (or a legacy `apg.json` at the project root) carries the sc
   frontend options live in `apg/config.json`'s
   `frontends.<id>` maps and are forwarded to each frontend through
   `APG_CONFIG` (see [`SCANNER.md`](SCANNER.md)).
-- **Multi-language repos** (a Go backend + TS frontend, say): every installed
-  frontend runs on every scan over the whole scan root, and their graphs merge
-  into one database (a repo with only Go still runs the other installed
-  frontends, which claim nothing). Opaque ids are namespaced per language
-  (`--id-prefix`, `g1`/`t1`/…); a `lang_switch` control record before each
-  stream drives per-record `code_type` classification and FQN rendering.
+- **Multi-language repos** (a Go backend + TS frontend, say): a scan spawns only
+  the installed frontends its per-language selection names — a changed-tree
+  scan the changed languages' frontends (the manifest diff union the git
+  delta), a first or `--force` scan the present-file languages, and a
+  warm-complete hit none — and a skipped language's facts survive from the fact
+  store; the spawned frontends' graphs merge into one database (each frontend
+  scans over the whole scan root, claiming the files its declared globs match).
+  Opaque ids are namespaced per language (`--id-prefix`, `g1`/`t1`/…); a
+  `lang_switch` control record before each stream drives per-record `code_type`
+  classification and FQN rendering.
 - To see what the scanner couldn't resolve: `MATCH (f)-[:UnresolvedCall]->(u) RETURN u.fqn AS target, count(f) AS n ORDER BY n DESC LIMIT 20`
 
 ### Other tools

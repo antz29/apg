@@ -318,10 +318,12 @@ pub struct ReusePlan {
     pub files: Vec<(String, String, String)>,
     /// The current scan root the cached units are re-based onto.
     pub reader_root: String,
-    /// The languages whose frontend is skipped entirely this scan (empty target
-    /// set on a partial scan). Their module scaffolding is replayed from the
-    /// store into the assembled graph — the SAME per-language
-    /// verdict the spawn skip uses, never re-derived.
+    /// The languages whose frontend is skipped entirely this scan — any
+    /// language the `should_spawn_language` per-language verdict skips (a
+    /// changed-tree scan spawns only the languages owning a changed, added or
+    /// removed file; a warm-complete hit spawns none). Their module
+    /// scaffolding is replayed from the store into the assembled graph — the
+    /// SAME per-language verdict the spawn skip uses, never re-derived.
     pub skipped_langs: BTreeSet<String>,
 }
 
@@ -468,6 +470,16 @@ fn prepare_impl(
     status: Option<&StatusCollection>,
 ) -> Prepared {
     let cache_key = CacheKey::compute(config);
+    // Built-in-pruned paths never carry a fact unit or a declaration: the
+    // tool-owned top-level `apg/` layout, and any `.terraform` directory (in
+    // any letter case) the frontends prune.
+    let pruned_path = |rel: &str| {
+        rel == "apg"
+            || rel.starts_with("apg/")
+            || rel
+                .split('/')
+                .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
+    };
     // The current manifest: from the caller's one collection when it supplied
     // one, else the standalone whole-tree/index capture.
     let manifest_of = |root: &Path| match status {
@@ -603,8 +615,8 @@ fn prepare_impl(
             // The tool-owned top-level `apg/` layout mirrors
             // `warm::tool_owned_layout` (private): the structural scanner prunes
             // it and the ingestor blacklists it, so it never carries a fact unit
-            // and must enter neither set.
-            if rel == "apg" || rel.starts_with("apg/") {
+            // and must enter neither set; likewise a `.terraform`-segment path.
+            if pruned_path(rel) {
                 continue;
             }
             if targets_rel.contains(rel) || deleted.contains(rel) {
@@ -622,7 +634,12 @@ fn prepare_impl(
                 // runs (`config.languages`): when its language has no running
                 // frontend it is a permanent phantom target exactly like the
                 // tool-owned layout, so leave it in neither set.
-                if !config.languages.iter().any(|l| l == lang) {
+                let bucket = crate::frontends::language_bucket(lang);
+                if !config
+                    .languages
+                    .iter()
+                    .any(|l| crate::frontends::language_bucket(l) == bucket)
+                {
                     continue;
                 }
                 targets_rel.insert(rel.clone());
@@ -655,26 +672,24 @@ fn prepare_impl(
     // first and never replaces a present node). Promote every one of its
     // observed files into the target set so its frontend runs and re-emits (and
     // re-records) that language — the prepare-side analog of
-    // `warm::warm_prepared`'s record fallback. Only a partial scan (a non-empty
-    // target set) can skip a language — an empty target set runs every frontend
-    // unfiltered — so an empty set is left untouched, and the `inputs_digest`
-    // file-set spelling (language bucket, tool-owned layout pruned) matches
-    // pass 2b's read. A record attesting no root (a legacy row) keeps the
-    // existing contract.
-    if !targets_rel.is_empty() {
+    // `warm::warm_prepared`'s record fallback. Only a language the per-language
+    // spawn verdict (`should_spawn_language`) skips is checked/replayed; the
+    // target and observed language sets map through `language_of` plus
+    // `manifest_language`, bucketed, exactly like the verdict, so the replay and
+    // the spawn skip never disagree. The `inputs_digest` file-set spelling
+    // (language bucket, tool-owned layout pruned) matches pass 2b's read. A
+    // record attesting no root (a legacy row) keeps the existing contract.
+    {
         let store = FactStore::at(store_root.clone()).load();
         let configured: BTreeSet<&str> = config
             .languages
             .iter()
             .map(|l| crate::frontends::language_bucket(l))
             .collect();
-        let with_targets: BTreeSet<&str> = targets_rel.iter().map(|rel| language_of(rel)).collect();
-        let observed: BTreeSet<&str> = manifest
-            .entries
-            .keys()
-            .filter(|rel| *rel != "apg" && !rel.starts_with("apg/"))
-            .map(|rel| language_of(rel))
-            .collect();
+        let target_languages = crate::frontends::changed_languages(&targets_rel);
+        let observed = crate::frontends::present_languages(
+            manifest.entries.keys().filter(|rel| !pruned_path(rel)),
+        );
         // Every language root a reused unit names as an unresolved target.
         let probe = store.probe_batch();
         let shadowed: BTreeSet<String> = reuse_candidates
@@ -684,8 +699,10 @@ fn prepare_impl(
             .filter(|n| n.kind == "unresolved")
             .map(|n| n.fqn)
             .collect();
-        for lang in observed {
-            if !configured.contains(lang) || with_targets.contains(lang) {
+        for lang in &observed {
+            if !configured.contains(lang.as_str())
+                || crate::frontends::should_spawn_language(lang, &target_languages, false)
+            {
                 continue;
             }
             let digest = crate::cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
@@ -696,7 +713,7 @@ fn prepare_impl(
                         let prefix = format!("{lang}.");
                         // Rooted at this language: its own root (the legacy
                         // spelling of a root module) or a `<lang>.`-prefixed FQN.
-                        let rooted = |fqn: &str| fqn == lang || fqn.starts_with(&prefix);
+                        let rooted = |fqn: &str| fqn == lang.as_str() || fqn.starts_with(&prefix);
                         (record.languages.iter().all(|l| l == lang)
                             && record.modules.iter().all(|m| rooted(m))
                             && record
@@ -706,7 +723,9 @@ fn prepare_impl(
                             && {
                                 let files: Vec<(String, String, String)> = reuse_candidates
                                     .iter()
-                                    .filter(|f| f.lang == lang)
+                                    .filter(|f| {
+                                        crate::frontends::language_bucket(&f.lang) == lang.as_str()
+                                    })
                                     .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
                                     .collect();
                                 crate::warm::record_reproduces_language_modules(
@@ -724,7 +743,13 @@ fn prepare_impl(
                         .entries
                         .keys()
                         .filter(|rel| {
-                            *rel != "apg" && !rel.starts_with("apg/") && language_of(rel) == lang
+                            !pruned_path(rel) && {
+                                let bucket = crate::frontends::language_bucket(language_of(rel));
+                                bucket == lang.as_str()
+                                    || crate::incremental::manifest_language(rel).is_some_and(|m| {
+                                        crate::frontends::language_bucket(m) == lang.as_str()
+                                    })
+                            }
                         })
                         .cloned(),
                 );

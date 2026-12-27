@@ -135,11 +135,14 @@ mod e2e {
         // where `prepare` decides it: with a non-empty target set an absent
         // `db.lbug`, an unreadable one, or one carrying pending state (a dirty
         // row or a pending-removal identity) forces the full scan — no
-        // unusable previous database may seed the full-universe seam. An EMPTY
-        // target set emits every fact, so the full spool is already the
-        // universe and reuse stays available; a clean database keeps the
-        // ordinary delta.
-        use apg::cache::{CacheKey, Manifest, ScanConfigKey};
+        // unusable previous database may seed the full-universe seam. Under the
+        // per-language spawn rule an unchanged language is skipped, so its
+        // scaffolding must replay from the store (the `record` helper writes a
+        // complete `go` scaffolding record): a skipped language's files are not
+        // promoted into the target set, so an EMPTY target set leaves the full
+        // spool as the universe and reuse stays available; a clean database
+        // keeps the ordinary delta.
+        use apg::cache::{CacheKey, Manifest, ModuleScaffolding, ScanConfigKey};
         use apg::delta::{FullScanReason, ScanRecord};
 
         let config = ScanConfigKey {
@@ -200,6 +203,22 @@ mod e2e {
                 };
                 facts.put(&frag, &manifest.root, &key).unwrap();
             }
+            // A complete `go` language scaffolding record under the current
+            // input digest, so the skipped-language replay check finds `go`
+            // reproducible and promotes none of its files into the target set.
+            facts
+                .put_scaffolding(
+                    "go",
+                    &ModuleScaffolding {
+                        modules: vec!["go.a".into()],
+                        languages: vec!["go".into()],
+                        language_edges: vec![("go".into(), "go.a".into())],
+                        ..Default::default()
+                    },
+                    &key,
+                    &ModuleScaffolding::inputs_digest("go", &manifest.entries),
+                )
+                .unwrap();
             facts.save_index().unwrap();
             ScanRecord {
                 sha: sha.to_string(),
@@ -374,7 +393,7 @@ mod e2e {
             .map(|s| s.to_string())
             .collect();
         record(
-            &store_a, &cache_key, &scan_root, &g, &manifest, "sha-a", &targets,
+            &store_a, &cache_key, &scan_root, &g, &manifest, "sha-a", &targets, true,
         )
         .unwrap();
         let a = FactStore::at(store_a.clone()).load();
@@ -422,6 +441,7 @@ mod e2e {
             &manifest,
             "sha-b",
             &BTreeSet::new(),
+            false,
         )
         .unwrap();
         let b = FactStore::at(store_b.clone()).load();
@@ -465,7 +485,7 @@ mod e2e {
 
         let one: BTreeSet<String> = ["src/a.go".to_string()].into_iter().collect();
         record(
-            &store_b, &cache_key, &scan_root, &g, &manifest, "sha-c", &one,
+            &store_b, &cache_key, &scan_root, &g, &manifest, "sha-c", &one, true,
         )
         .unwrap();
         let c = FactStore::at(store_b.clone()).load();
@@ -490,7 +510,7 @@ mod e2e {
         // full run.
         let store_c = dir.join("store-c");
         record(
-            &store_c, &cache_key, &scan_root, &g, &manifest, "sha-d", &one,
+            &store_c, &cache_key, &scan_root, &g, &manifest, "sha-d", &one, true,
         )
         .unwrap();
         let cc = FactStore::at(store_c.clone()).load();
@@ -505,7 +525,10 @@ mod e2e {
     /// `State::from_graph` rebuild — and merges each TOUCHED language's stored
     /// module scaffolding (retiring a module whose every file was a target and
     /// that the delta no longer carries) while a SKIPPED language's record stays
-    /// byte-identical. Real temp-dir FactStore — e2e by the boundaries law.
+    /// byte-identical. A delta whose scaffolding extraction equals the stored
+    /// record still re-keys that record under the moved input digest so a
+    /// skipped-language prepare finds it instead of promoting every file. Real
+    /// temp-dir FactStore — e2e by the boundaries law.
     #[test]
     #[ignore = "e2e tier: real I/O (temp-dir FactStore on disk); run via cargo test-e2e"]
     fn delta_record_merges_the_index_and_keeps_skipped_scaffolding() {
@@ -610,6 +633,7 @@ mod e2e {
             &manifest,
             "sha-base",
             &BTreeSet::new(),
+            false,
         )
         .unwrap();
 
@@ -691,6 +715,7 @@ mod e2e {
             &post_manifest,
             "sha-delta",
             &targets,
+            true,
         )
         .unwrap();
 
@@ -850,6 +875,125 @@ mod e2e {
         assert_eq!(
             java_after, java_before,
             "a skipped language's scaffolding stays unchanged"
+        );
+
+        // An empty-target delta scan (no frontend spawned, authored-only delta
+        // graph) still takes the delta-merge arm: the stored deps/signatures/
+        // overloads and the scaffolding survive instead of being wiped by a
+        // full-scan `State::from_graph` over the empty graph.
+        let state_before = State::load(&store_root, &scan_root);
+        record(
+            &store_root,
+            &cache_key,
+            &scan_root,
+            &Graph::default(),
+            &post_manifest,
+            "sha-empty-delta",
+            &BTreeSet::new(),
+            true,
+        )
+        .unwrap();
+        let state_after = State::load(&store_root, &scan_root);
+        assert_eq!(
+            state_after.dep_edges_rel, state_before.dep_edges_rel,
+            "an empty-target delta keeps the stored dep edges"
+        );
+        assert_eq!(
+            state_after.signatures, state_before.signatures,
+            "an empty-target delta keeps the stored signatures"
+        );
+        assert_eq!(
+            scopes_as_sets(&state_after.overloads),
+            scopes_as_sets(&state_before.overloads),
+            "an empty-target delta keeps the stored overloads"
+        );
+        let after_empty = FactStore::at(store_root.clone()).load();
+        assert_eq!(
+            after_empty
+                .scaffolding("go", &cache_key, &post_digest("go"))
+                .unwrap(),
+            go,
+            "an empty-target delta keeps the touched language's scaffolding"
+        );
+        assert_eq!(
+            after_empty
+                .scaffolding("java", &cache_key, &digest("java"))
+                .unwrap(),
+            java_before,
+            "an empty-target delta keeps the skipped language's scaffolding"
+        );
+
+        // A body-only edit leaves the module scaffolding unchanged: a delta
+        // graph whose extraction equals the stored record merges to that same
+        // record (`merged == stored`) while the manifest OID moves
+        // (`digest != previous`). The record must still be re-keyed under the
+        // post-delta digest — the key a skipped-language `prepare` looks up
+        // before deciding whether to promote every file of the language.
+        let mut scaffolding_delta = Graph::default();
+        for m in ["go.root", "go.svc", "go.mixed"] {
+            scaffolding_delta.nodes.insert(
+                m.into(),
+                Node {
+                    kind: NodeKind::Module,
+                    ..Node::default()
+                },
+            );
+        }
+        scaffolding_delta
+            .contains
+            .insert(("go.root".into(), "go.svc".into()));
+        for (rel, module) in [
+            ("src/a.go", "go.svc"),
+            ("src/b.go", "go.svc"),
+            ("src/c.go", "go.mixed"),
+            ("src/d.go", "go.mixed"),
+        ] {
+            let p = abs(rel);
+            scaffolding_delta
+                .nodes
+                .insert(p.clone(), located(NodeKind::File, &p));
+            scaffolding_delta.contains.insert((module.to_string(), p));
+        }
+        let mut post2_manifest = post_manifest.clone();
+        post2_manifest
+            .entries
+            .insert("src/a.go".into(), "oid-a-edited-again".into());
+        let post2_digest =
+            |lang: &str| ModuleScaffolding::inputs_digest(lang, &post2_manifest.entries);
+        assert_ne!(
+            post2_digest("go"),
+            post_digest("go"),
+            "a second content-only edit moves the go input digest again"
+        );
+        let extracted = ModuleScaffolding::extract(&scaffolding_delta, &scan_root);
+        assert_eq!(
+            extracted
+                .get("go")
+                .expect("the delta extracts go scaffolding"),
+            &go,
+            "the delta graph extracts to the stored scaffolding (`merged == stored`)"
+        );
+        record(
+            &store_root,
+            &cache_key,
+            &scan_root,
+            &scaffolding_delta,
+            &post2_manifest,
+            "sha-rekey-delta",
+            &BTreeSet::new(),
+            true,
+        )
+        .unwrap();
+        let after_rekey = FactStore::at(store_root.clone()).load();
+        let prepare_lookup = after_rekey
+            .scaffolding("go", &cache_key, &post2_digest("go"))
+            .expect(
+                "a scaffolding-equal delta re-keys the record under the moved digest so \
+                 the skipped-language prepare lookup finds it instead of promoting every file",
+            );
+        assert_eq!(
+            prepare_lookup, go,
+            "the re-keyed record is the unchanged stored scaffolding"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1221,7 +1365,8 @@ mod e2e {
 
     /// An ordinary (non-`--force`) reuse scan must not trust a
     /// present-but-incomplete module scaffolding record: the warm probe's
-    /// completeness predicate misses, the language's frontend reruns, and the
+    /// completeness predicate misses, the untrusted Go record promotes the Go
+    /// files into the target set, the language's frontend reruns, and the
     /// published database carries the modules the record omitted — with no
     /// `spec drift` abort.
     ///
@@ -1234,10 +1379,14 @@ mod e2e {
     /// units carry loses its last recorded prefix) and every edge naming them.
     /// `db.lbug` is discarded (the fact store kept) so the scan passes the
     /// freshness fast path and reaches the warm probe. The probe must miss —
-    /// no `warm cache` line, the Go frontend runs — and the scan must publish
-    /// the dropped Modules without a `spec drift` abort. The poisoned record is
-    /// asserted module-less before the scan (the negative control): a trusted
-    /// record would have published without them.
+    /// no `warm cache` line, the Go frontend runs — and with `db.lbug`
+    /// discarded the promoted Go target set meets the absent previous database,
+    /// so the scan takes the full-scan fallback (`FullScanReason::NoPreviousDatabase`
+    /// — the `[scan] no usable previous worktree database … — full scan` line)
+    /// instead of `[scan] incremental:` and publishes the dropped Modules
+    /// without a `spec drift` abort. The poisoned record is asserted module-less
+    /// before the scan (the negative control): a trusted record would have
+    /// published without them.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/fact store/db.lbug); run via cargo test-e2e"]
     fn incomplete_record_is_not_trusted_by_a_reuse_scan() {
@@ -1348,8 +1497,14 @@ mod e2e {
             "an incomplete record must not be trusted as a warm cache: {err}"
         );
         assert!(
-            err.contains("[scan] incremental:"),
-            "the warm probe must miss into the ordinary incremental prepare, not a full-scan fallback: {err}"
+            err.contains(
+                "[scan] no usable previous worktree database (absent, unreadable, or carrying pending state) to derive the full code universe — full scan"
+            ),
+            "the untrusted record promotes the Go files and, with db.lbug discarded, the absent previous database must take the full-scan fallback: {err}"
+        );
+        assert!(
+            !err.contains("[scan] incremental:"),
+            "the promoted target set with an absent previous database must not log an incremental prepare: {err}"
         );
         assert!(
             err.contains("[scan] running go frontend"),
@@ -1593,12 +1748,16 @@ mod e2e {
     ///   into the unchanged `README.md` unit, which a warm assembly would admit
     ///   before the skipped json root.
     ///
-    /// Each arm's probe must miss (`[scan] incremental:`, no `warm cache`, the
-    /// json frontend reruns), and each arm's published Language set and code
-    /// identities must match a subsequent `--force` rebuild's. Both poisons are
-    /// then re-posed for the ordinary `prepare`: with a changed `README.md` as
-    /// the sole stage-1 target, a foreign record or a shadowing unchanged unit
-    /// must promote the json stream out of reuse into the target set.
+    /// Each arm's untrusted record or shadowing unit promotes the json stream
+    /// and reruns the json frontend (no `warm cache`), and with `db.lbug`
+    /// discarded the absent previous database takes the full-scan fallback
+    /// (`FullScanReason::NoPreviousDatabase` — the `[scan] no usable previous
+    /// worktree database … — full scan` line) instead of `[scan] incremental:`;
+    /// each arm's published Language set and code identities must match a
+    /// subsequent `--force` rebuild's. Both poisons are then re-posed for the
+    /// ordinary `prepare`: with a changed `README.md` as the sole stage-1
+    /// target, a foreign record or a shadowing unchanged unit must promote the
+    /// json stream out of reuse into the target set.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/struct frontend/fact store/db.lbug); run via cargo test-e2e"]
     fn foreign_partial_record_never_publishes_a_wrong_language_set() {
@@ -1731,8 +1890,14 @@ mod e2e {
             "a foreign record must not be trusted as a warm cache: {foreign_err}"
         );
         assert!(
-            foreign_err.contains("[scan] incremental:"),
-            "the warm probe must miss into the ordinary incremental prepare: {foreign_err}"
+            foreign_err.contains(
+                "[scan] no usable previous worktree database (absent, unreadable, or carrying pending state) to derive the full code universe — full scan"
+            ),
+            "the foreign record promotes the json stream and, with db.lbug discarded, the absent previous database must take the full-scan fallback: {foreign_err}"
+        );
+        assert!(
+            !foreign_err.contains("[scan] incremental:"),
+            "the promoted target set with an absent previous database must not log an incremental prepare: {foreign_err}"
         );
         assert!(
             foreign_err.contains("[scan] running json frontend"),
@@ -1808,8 +1973,14 @@ mod e2e {
             "a shadowing unit must not be trusted as a warm cache: {shadow_err}"
         );
         assert!(
-            shadow_err.contains("[scan] incremental:"),
-            "the warm probe must miss into the ordinary incremental prepare: {shadow_err}"
+            shadow_err.contains(
+                "[scan] no usable previous worktree database (absent, unreadable, or carrying pending state) to derive the full code universe — full scan"
+            ),
+            "the shadowing unit promotes the json stream and, with db.lbug discarded, the absent previous database must take the full-scan fallback: {shadow_err}"
+        );
+        assert!(
+            !shadow_err.contains("[scan] incremental:"),
+            "the promoted target set with an absent previous database must not log an incremental prepare: {shadow_err}"
         );
         assert!(
             shadow_err.contains("[scan] running json frontend"),
@@ -1864,9 +2035,11 @@ mod e2e {
         // A changed README makes `md` the sole stage-1 target, so `json` keeps a
         // non-empty observed set with no target of its own and is exactly the
         // language the promotion block decides on.
-        // The whole-base scan selects every installed frontend, cobol included;
-        // the scan config folds each frontend's opaque `frontends.<id>` option
-        // maps into the key (there is no typed dialect field).
+        // The `Languages:` line lists every installed language (cobol included),
+        // which the cache key folds even though a first scan spawns only the
+        // present-file languages' frontends; the scan config also folds each
+        // selected frontend's opaque `frontends.<id>` option map into the key
+        // (there is no typed dialect field).
         let config = ScanConfigKey {
             languages: scan_languages,
             classification: apg::cache::classification_digest(
@@ -1964,14 +2137,16 @@ mod e2e {
     /// post-commit delta finish under a fixed wall bound (a serial-pass noise
     /// tolerance documented on `WALL_BOUND_MS`), and the
     /// `ingest-assembly` phase does not grow with delta width — assembly
-    /// consumes the whole emitted (whole-base) stream, so it has no delta term.
-    /// Both committed whole-base deltas take the full-load fallback
-    /// (`[load] full-load fallback: re-emitted file scope covers the whole base
-    /// — skipping the splice`, no splice), while a `--force` scan of the SAME
-    /// tree runs a from-scratch full load (`[load] Database::new`). The
-    /// measured figures are printed on one stable, greppable line for the gate
-    /// report to quote. Self-contained
-    /// (`global.constraint.self-contained-tests`): scratch `/tmp` repo only.
+    /// consumes the spawned go frontend's emitted stream (all ten Go files in
+    /// both deltas), so it has no delta term. Under the per-language spawn rule
+    /// both committed Go deltas spawn ONLY the go frontend (the misc `go.mod`
+    /// and `.gitignore` are skipped and their facts reused) and take the splice
+    /// path (`[load] splice:` / `full load skipped`, never the whole-base
+    /// full-load fallback line), while a `--force` scan of the SAME tree runs a
+    /// from-scratch full load (`[load] Database::new`). The measured figures
+    /// are printed on one stable, greppable line for the gate report to quote.
+    /// Self-contained (`global.constraint.self-contained-tests`): scratch `/tmp`
+    /// repo only.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/fact store/db.lbug); run via cargo test-e2e"]
     fn delta_scaling_bounds_and_assembly_flatness_on_a_scratch_repo() {
@@ -2038,6 +2213,18 @@ mod e2e {
             (wall_ms, assembly, db_load, stderr)
         };
 
+        // The frontends a scan spawned, read off its `[scan] running <lang>`
+        // progress lines.
+        let spawns = |err: &str| -> Vec<String> {
+            err.lines()
+                .filter_map(|l| {
+                    l.strip_prefix("[scan] running ")
+                        .and_then(|r| r.strip_suffix(" frontend..."))
+                        .map(str::to_owned)
+                })
+                .collect()
+        };
+
         // The cold full scan: no seed to splice, so it full-loads and records
         // the baseline database and fact store the deltas diff against.
         let (_, _, _, cold_err) = scan(&["scan", "."]);
@@ -2050,18 +2237,18 @@ mod e2e {
         repo.write("src/f0.go", "package src\n\nfunc F0() int { return 100 }\n");
         repo.commit_all("one-file delta");
         let (one_wall_ms, one_asm_ns, one_db_ns, one_err) = scan(&["scan", "."]);
-        assert!(
-            one_err.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "a committed one-file whole-base delta must take the full-load fallback: {one_err}"
+        assert_eq!(
+            spawns(&one_err),
+            vec!["go".to_string()],
+            "a one-file Go edit must spawn only the go frontend: {one_err}"
         );
         assert!(
-            !one_err.contains("[load] splice:")
-                && !one_err.contains("full load skipped")
-                && one_err.contains("[load] writing parquet load files"),
-            "the whole-base delta must full-load, never splice: {one_err}"
+            one_err.contains("[load] splice:") && one_err.contains("full load skipped"),
+            "a committed one-file Go delta must take the splice path: {one_err}"
+        );
+        assert!(
+            !one_err.contains("[load] full-load fallback"),
+            "the per-language delta must never take the full-load fallback: {one_err}"
         );
 
         // A WIDE committed delta: several files changed in one commit, at the
@@ -2074,18 +2261,18 @@ mod e2e {
         }
         repo.commit_all("wide delta");
         let (wide_wall_ms, wide_asm_ns, wide_db_ns, wide_err) = scan(&["scan", "."]);
-        assert!(
-            wide_err.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "a committed wide whole-base delta must also take the full-load fallback: {wide_err}"
+        assert_eq!(
+            spawns(&wide_err),
+            vec!["go".to_string()],
+            "a wide Go edit must spawn only the go frontend: {wide_err}"
         );
         assert!(
-            !wide_err.contains("[load] splice:")
-                && !wide_err.contains("full load skipped")
-                && wide_err.contains("[load] writing parquet load files"),
-            "the wide whole-base delta must full-load, never splice: {wide_err}"
+            wide_err.contains("[load] splice:") && wide_err.contains("full load skipped"),
+            "a committed wide Go delta must take the splice path: {wide_err}"
+        );
+        assert!(
+            !wide_err.contains("[load] full-load fallback"),
+            "the per-language delta must never take the full-load fallback: {wide_err}"
         );
 
         // A `--force` scan of the SAME tree: discard the index and rebuild from
@@ -2110,23 +2297,519 @@ mod e2e {
         );
 
         // (2) Assembly has NO delta term: at a fixed tracked-file scale the
-        // emitted (whole-base) stream drives `ingest-assembly`, so a six-file
-        // delta must not grow it proportionally to delta width (6x). Allow a 2x
-        // + 2 ms bracket for scheduling noise; the point is no width growth.
+        // spawned go frontend's emitted stream (all ten Go files in both
+        // deltas) drives `ingest-assembly`, so a six-file delta must not grow
+        // it proportionally to delta width (6x). Allow a 2x + 2 ms bracket for
+        // scheduling noise; the point is no width growth.
         let assembly_cap_ns = one_asm_ns.saturating_mul(2).saturating_add(2_000_000);
         assert!(
             wide_asm_ns <= assembly_cap_ns,
             "ingest-assembly must not grow with delta width: one={one_asm_ns}ns wide={wide_asm_ns}ns (cap {assembly_cap_ns}ns)"
         );
 
-        // (3) Both deltas took the full-load fallback (asserted above), the
-        // force scan the from-scratch full load. Print all figures.
+        // (3) Both deltas spliced (asserted above), the force scan ran the
+        // from-scratch full load. Print all figures.
         println!(
             "delta scaling: one_file_wall_ms={one_wall_ms} wide_wall_ms={wide_wall_ms} \
              one_assembly_ns={one_asm_ns} wide_assembly_ns={wide_asm_ns} \
-             fallback_db_load_ns={one_db_ns} force_db_load_ns={force_db_ns} \
-             wide_fallback_db_load_ns={wide_db_ns}"
+             splice_db_load_ns={one_db_ns} force_db_load_ns={force_db_ns} \
+             wide_splice_db_load_ns={wide_db_ns}"
         );
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The changed-tree per-language spawn selection: a scan spawns only the
+    /// installed frontends whose language owns a stage-1 target — the
+    /// changed/removed paths mapped through `language_of` plus the manifest claim
+    /// selector (`manifest_language`), bucketed by `language_bucket` — then only
+    /// the cascade and whole-language target languages in stage 2; a skipped
+    /// language's facts and module scaffolding survive from the fact store, and
+    /// each targeted scan's database equals a `--force` rebuild on every table.
+    ///
+    /// A scratch `/tmp` Go + SQL tree (plus the fixture's `README.md` and
+    /// `.gitignore`) has four installed present-file languages — `go`, `sql`,
+    /// `md`, `misc` — and a Go reverse-dependency cut (`b/b.go` calls `a/a.go`'s
+    /// untouched `Keep`, so `a/a.go`'s `Leaf` signature change cascades to
+    /// `b/b.go`). Four changed-tree arms:
+    ///
+    /// 1. a `README.md` edit — the plain changed-path mapping: only `md` spawns,
+    ///    while the skipped `go`/`sql`/`misc` facts and module scaffolding
+    ///    survive from the store;
+    /// 2. a `go.mod` edit — the manifest claim selector: `misc` from `language_of`
+    ///    plus `go` from `manifest_language`, so only `go` and `misc` spawn;
+    /// 3. a Go `Leaf` signature change — stage 1 spawns only `go`, the signature
+    ///    early cutoff cascades to `b/b.go`, and stage 2 re-spawns only `go`;
+    /// 4. a Go `Leaf` signature change beside a removed `Db/Other.sql` — stage 1
+    ///    spawns `go` and `sql`; the cascade pulls `b/b.go` and the SQL
+    ///    whole-language widening pulls the tracked `.sql` files, so stage 2
+    ///    re-spawns only `go` and `sql` (never `md`/`misc`), and the deleted
+    ///    file's rows are gone.
+    ///
+    /// Every targeted scan's database must equal a `--force` rebuild of the same
+    /// tree row for row across every node and rel table. Scratch `/tmp` repo +
+    /// candidate binary + spawned Go/SQL frontends: real I/O, so this is
+    /// `#[ignore]`d e2e.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go+sql frontends/fact store/db.lbug/git); run via cargo test-e2e"]
+    fn changed_tree_scan_spawns_only_target_languages() {
+        use apg::cache::{Manifest, ModuleScaffolding};
+        use apg::testutil::{ApgCommand, Repo};
+        use std::collections::BTreeMap;
+
+        /// Every row of every table in a DB file, keyed by
+        /// `"<NODE|REL>:<table>:<cells>"` with its multiplicity so a lost or
+        /// duplicated row fails. The `Scan` row's wall-clock `scanned_at` and
+        /// the rel properties encoding are normalised so the two arms compare
+        /// semantics rather than storage detail.
+        fn every_table_snapshot(path: &std::path::Path) -> BTreeMap<String, usize> {
+            let db = lbug::Database::new(path, apg::testutil::fixture_db_config().read_only(true))
+                .unwrap();
+            let conn = lbug::Connection::new(&db).unwrap();
+            let (names, tables) =
+                apg::splice::query_rows(&conn, "CALL show_tables() RETURN name, type").unwrap();
+            let name_i = apg::splice::column_index(&names, "name").unwrap();
+            let type_i = apg::splice::column_index(&names, "type").unwrap();
+            let mut out: BTreeMap<String, usize> = BTreeMap::new();
+            for table_row in tables {
+                let table = apg::splice::cell(&table_row, name_i);
+                let kind = apg::splice::cell(&table_row, type_i);
+                let (tnames, trows) =
+                    apg::splice::query_rows(&conn, &format!("CALL table_info('{table}') RETURN *"))
+                        .unwrap();
+                let prop_i = apg::splice::column_index(&tnames, "name").unwrap();
+                let mut props: Vec<String> =
+                    trows.iter().map(|r| apg::splice::cell(r, prop_i)).collect();
+                props.sort();
+                let (_, rows) = if kind == "REL" {
+                    let mut columns: Vec<String> = vec!["a.fqn".into(), "b.fqn".into()];
+                    columns.extend(props.iter().map(|p| format!("r.`{p}`")));
+                    apg::splice::query_rows(
+                        &conn,
+                        &format!("MATCH (a)-[r:{table}]->(b) RETURN {}", columns.join(", ")),
+                    )
+                    .unwrap()
+                } else {
+                    let columns: Vec<String> = props.iter().map(|p| format!("n.`{p}`")).collect();
+                    apg::splice::query_rows(
+                        &conn,
+                        &format!("MATCH (n:{table}) RETURN {}", columns.join(", ")),
+                    )
+                    .unwrap()
+                };
+                for mut cells in rows {
+                    if table == "Scan"
+                        && let Some(i) = props.iter().position(|p| p == "scanned_at")
+                    {
+                        cells[i] = "<scanned-at>".to_string();
+                    }
+                    if kind == "REL"
+                        && let Some(i) = props.iter().position(|p| p == "properties")
+                    {
+                        cells[2 + i] = apg::layers::properties_json(
+                            &apg::layers::properties_from_json(&cells[2 + i]).unwrap(),
+                        );
+                    }
+                    *out.entry(format!("{kind}:{table}:{}", cells.join("|")))
+                        .or_default() += 1;
+                }
+            }
+            drop(conn);
+            drop(db);
+            out
+        }
+
+        let repo = Repo::new("spawn-changed-languages");
+        let home = std::env::temp_dir().join(format!(
+            "apg-spawn-changed-languages-home-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_string_lossy().into_owned();
+        let db_path = repo.root.join("apg/.trans/db.lbug");
+
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write(
+            "a/a.go",
+            "package a\n\nfunc Leaf(x int) int { return x }\n\nfunc Keep() int { return 42 }\n",
+        );
+        repo.write(
+            "b/b.go",
+            "package b\n\nimport \"scratch/a\"\n\nfunc Use() int { return a.Keep() }\n",
+        );
+        repo.write(
+            "Db/Orders.sql",
+            "CREATE TABLE dbo.Orders (Id INT NOT NULL)\nGO\n",
+        );
+        repo.write(
+            "Db/Other.sql",
+            "CREATE TABLE dbo.Other (Id INT NOT NULL)\nGO\n",
+        );
+        repo.write("README.md", "# scratch\n\nspawn selection fixture\n");
+        repo.commit_all("fixture: Go + SQL + Markdown tree");
+        assert!(repo.is_clean(), "the fixture tree must be clean");
+
+        let scan = |args: &[&str]| -> String {
+            let out = ApgCommand::new(args)
+                .cwd(&repo.root)
+                .env("HOME", &home_s)
+                .output();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        // The language ids of the `[scan] running <lang> frontend...` lines, in
+        // the order the scan emitted them.
+        let spawns = |log: &str| -> Vec<String> {
+            log.lines()
+                .filter_map(|line| {
+                    line.strip_prefix("[scan] running ")
+                        .and_then(|rest| rest.strip_suffix(" frontend..."))
+                        .map(str::to_string)
+                })
+                .collect()
+        };
+        // The spawns split at the signature-cascade line: stage 1 before it,
+        // stage 2 after it (and whether the cascade line appeared at all).
+        let cascade_spawns = |log: &str| -> (Vec<String>, Vec<String>, bool) {
+            let (mut before, mut after) = (Vec::new(), Vec::new());
+            let mut cascaded = false;
+            for line in log.lines() {
+                if line.contains("signature change cascades to") {
+                    cascaded = true;
+                    continue;
+                }
+                if let Some(lang) = line
+                    .strip_prefix("[scan] running ")
+                    .and_then(|rest| rest.strip_suffix(" frontend..."))
+                {
+                    if cascaded {
+                        after.push(lang.to_string());
+                    } else {
+                        before.push(lang.to_string());
+                    }
+                }
+            }
+            (before, after, cascaded)
+        };
+        let db_fqns = |query: &str| -> BTreeSet<String> {
+            let db =
+                lbug::Database::new(&db_path, apg::testutil::fixture_db_config().read_only(true))
+                    .unwrap_or_else(|e| panic!("open {}: {e}", db_path.display()));
+            let conn = lbug::Connection::new(&db).unwrap();
+            let (_, rows) = apg::splice::query_rows(&conn, query).unwrap();
+            rows.into_iter()
+                .filter_map(|row| row.into_iter().next())
+                .collect()
+        };
+        let scaffolding_of = |lang: &str| -> Option<ModuleScaffolding> {
+            let store = FactStore::resolve(&repo.apg_root()).ok()?;
+            let bytes = store.scan(worktree_id(&repo.root))?;
+            let record: ScanRecord = postcard::from_bytes(&bytes).ok()?;
+            let manifest = Manifest::build(&repo.root);
+            let digest = ModuleScaffolding::inputs_digest(lang, &manifest.entries);
+            store.scaffolding(lang, &record.cache_key, &digest)
+        };
+        let fact_unit_present = |lang: &str, rel: &str| -> bool {
+            let Ok(store) = FactStore::resolve(&repo.apg_root()) else {
+                return false;
+            };
+            let Some(bytes) = store.scan(worktree_id(&repo.root)) else {
+                return false;
+            };
+            let Ok(record) = postcard::from_bytes::<ScanRecord>(&bytes) else {
+                return false;
+            };
+            let manifest = Manifest::build(&repo.root);
+            let Some(oid) = manifest.entries.get(rel) else {
+                return false;
+            };
+            store.has_unit(lang, rel, oid, &record.cache_key)
+        };
+        // The targeted scan currently in `db.lbug` must equal a `--force` rebuild
+        // of the same tree on every table, row for row with multiplicity.
+        let assert_force_equal = |label: &str| {
+            let targeted = every_table_snapshot(&db_path);
+            let _ = scan(&["scan", ".", "--force"]);
+            let forced = every_table_snapshot(&db_path);
+            let mut discrepancies: Vec<String> = Vec::new();
+            for (row, count) in &targeted {
+                match forced.get(row) {
+                    Some(other) if other == count => {}
+                    Some(other) => discrepancies
+                        .push(format!("count {row}: targeted {count}, --force {other}")),
+                    None => discrepancies.push(format!("only targeted: {row} x{count}")),
+                }
+            }
+            for (row, count) in &forced {
+                if !targeted.contains_key(row) {
+                    discrepancies.push(format!("only --force: {row} x{count}"));
+                }
+            }
+            assert!(
+                discrepancies.is_empty(),
+                "{label}: the targeted scan's database must equal a --force rebuild on every \
+                 table; {} discrepanc(ies):\n{}",
+                discrepancies.len(),
+                discrepancies.join("\n")
+            );
+        };
+
+        // The cold full scan: the baseline every changed-tree arm diffs against.
+        // A first scan spawns the present-file languages (go.mod claims Go beside
+        // its own misc stream), so all four fixture languages are graphed.
+        let cold_log = scan(&["scan", "."]);
+        let cold_spawns = spawns(&cold_log);
+        for lang in ["go", "sql", "md", "misc"] {
+            assert!(
+                cold_spawns.iter().any(|l| l == lang),
+                "the cold scan must spawn the present-file language {lang}: {cold_log}"
+            );
+        }
+        let cold_languages = db_fqns("MATCH (n:Language) RETURN n.fqn");
+        for lang in ["go", "sql", "md", "misc"] {
+            assert!(
+                cold_languages.contains(lang),
+                "the cold scan must publish the {lang} Language: {cold_languages:?}"
+            );
+        }
+        let cold_go_modules =
+            db_fqns("MATCH (m:Module) WHERE m.fqn STARTS WITH 'go.' RETURN m.fqn");
+        assert!(
+            cold_go_modules.contains("go.scratch/a"),
+            "the Go stream must publish its package modules: {cold_go_modules:?}"
+        );
+        let cold_sql_modules =
+            db_fqns("MATCH (m:Module) WHERE m.fqn STARTS WITH 'sql.' RETURN m.fqn");
+        assert!(
+            !cold_sql_modules.is_empty(),
+            "the SQL stream must publish its modules: {cold_sql_modules:?}"
+        );
+        let cold_go_functions =
+            db_fqns("MATCH (f:Function) WHERE f.fqn STARTS WITH 'go.' RETURN f.fqn");
+        assert!(
+            cold_go_functions.contains("go.scratch/a.Keep")
+                && cold_go_functions.contains("go.scratch/a.Leaf")
+                && cold_go_functions.contains("go.scratch/b.Use"),
+            "the Go stream must publish its functions: {cold_go_functions:?}"
+        );
+        let go_scaffold =
+            scaffolding_of("go").expect("the cold scan records the go module scaffolding");
+        assert!(
+            !go_scaffold.modules.is_empty(),
+            "the go scaffolding record carries modules: {go_scaffold:?}"
+        );
+        let sql_scaffold =
+            scaffolding_of("sql").expect("the cold scan records the sql module scaffolding");
+        assert!(
+            !sql_scaffold.modules.is_empty(),
+            "the sql scaffolding record carries modules: {sql_scaffold:?}"
+        );
+
+        // ---- (1) A plain changed path: only its language spawns ------------
+        repo.write(
+            "README.md",
+            "# scratch\n\nspawn selection fixture — edited\n",
+        );
+        repo.commit_all("edit README.md");
+        let log = scan(&["scan", "."]);
+        assert!(
+            log.contains("[scan] incremental:"),
+            "the README edit must take the delta path: {log}"
+        );
+        assert_eq!(
+            spawns(&log),
+            vec!["md".to_string()],
+            "a README.md edit must spawn only the md frontend; go, sql and misc are skipped: {log}"
+        );
+        assert!(
+            !log.contains("signature change cascades to"),
+            "a README.md edit must not cascade: {log}"
+        );
+        let languages = db_fqns("MATCH (n:Language) RETURN n.fqn");
+        for lang in ["go", "sql", "md", "misc"] {
+            assert!(
+                languages.contains(lang),
+                "the skipped {lang} Language must survive from the fact store: {languages:?}"
+            );
+        }
+        assert_eq!(
+            db_fqns("MATCH (m:Module) WHERE m.fqn STARTS WITH 'go.' RETURN m.fqn"),
+            cold_go_modules,
+            "the skipped go module scaffolding must survive from the fact store: {log}"
+        );
+        assert_eq!(
+            db_fqns("MATCH (m:Module) WHERE m.fqn STARTS WITH 'sql.' RETURN m.fqn"),
+            cold_sql_modules,
+            "the skipped sql module scaffolding must survive from the fact store: {log}"
+        );
+        assert_eq!(
+            db_fqns("MATCH (f:Function) WHERE f.fqn STARTS WITH 'go.' RETURN f.fqn"),
+            cold_go_functions,
+            "the skipped go facts must survive from the fact store: {log}"
+        );
+        assert_eq!(
+            scaffolding_of("go").as_ref(),
+            Some(&go_scaffold),
+            "the skipped go scaffolding record must survive in the store"
+        );
+        assert_eq!(
+            scaffolding_of("sql").as_ref(),
+            Some(&sql_scaffold),
+            "the skipped sql scaffolding record must survive in the store"
+        );
+        assert!(
+            fact_unit_present("go", "a/a.go") && fact_unit_present("sql", "Db/Orders.sql"),
+            "the skipped languages' fact units must survive in the store"
+        );
+        let md_scaffold = scaffolding_of("md").expect("the md spawn records the md scaffolding");
+        assert_force_equal("README.md edit");
+
+        // ---- (2) The manifest claim selector: go.mod -> misc + go ----------
+        repo.write(
+            "go.mod",
+            "module scratch\n\ngo 1.21\n\n// edited manifest\n",
+        );
+        repo.commit_all("edit go.mod");
+        let log = scan(&["scan", "."]);
+        assert!(
+            log.contains("[scan] incremental:"),
+            "the go.mod edit must take the delta path: {log}"
+        );
+        assert_eq!(
+            spawns(&log),
+            vec!["go".to_string(), "misc".to_string()],
+            "a go.mod edit must spawn go (through the manifest claim selector) and misc (its \
+             own language_of stream): {log}"
+        );
+        let languages = db_fqns("MATCH (n:Language) RETURN n.fqn");
+        assert!(
+            languages.contains("sql") && languages.contains("md"),
+            "the skipped sql/md Languages must survive: {languages:?}"
+        );
+        assert_eq!(
+            db_fqns("MATCH (m:Module) WHERE m.fqn STARTS WITH 'sql.' RETURN m.fqn"),
+            cold_sql_modules,
+            "the skipped sql module scaffolding must survive from the fact store: {log}"
+        );
+        assert_eq!(
+            scaffolding_of("sql").as_ref(),
+            Some(&sql_scaffold),
+            "the skipped sql scaffolding record must survive in the store"
+        );
+        assert_eq!(
+            scaffolding_of("md").as_ref(),
+            Some(&md_scaffold),
+            "the skipped md scaffolding record must survive in the store"
+        );
+        assert!(
+            fact_unit_present("sql", "Db/Orders.sql"),
+            "the skipped sql fact unit must survive in the store"
+        );
+        assert_force_equal("go.mod edit");
+
+        // ---- (3) The signature cascade: stage 1 go, stage 2 go ------------
+        repo.write(
+            "a/a.go",
+            "package a\n\nfunc Leaf(x, y int) int { return x + y }\n\nfunc Keep() int { return 42 }\n",
+        );
+        repo.commit_all("change the Leaf signature");
+        let log = scan(&["scan", "."]);
+        let (stage1, stage2, cascaded) = cascade_spawns(&log);
+        assert!(
+            cascaded && log.contains("[scan] signature change cascades to 1 dependent file(s)"),
+            "the Leaf signature change must cascade to the one dependent file b/b.go: {log}"
+        );
+        assert_eq!(
+            stage1,
+            vec!["go".to_string()],
+            "stage 1 must spawn only the changed language go: {log}"
+        );
+        assert_eq!(
+            stage2,
+            vec!["go".to_string()],
+            "stage 2 must re-spawn only the cascade language go: {log}"
+        );
+        let languages = db_fqns("MATCH (n:Language) RETURN n.fqn");
+        assert!(
+            languages.contains("sql") && languages.contains("md") && languages.contains("misc"),
+            "the skipped sql/md/misc Languages must survive: {languages:?}"
+        );
+        assert_eq!(
+            db_fqns("MATCH (m:Module) WHERE m.fqn STARTS WITH 'sql.' RETURN m.fqn"),
+            cold_sql_modules,
+            "the skipped sql module scaffolding must survive from the fact store: {log}"
+        );
+        assert_eq!(
+            scaffolding_of("sql").as_ref(),
+            Some(&sql_scaffold),
+            "the skipped sql scaffolding record must survive in the store"
+        );
+        assert!(
+            fact_unit_present("sql", "Db/Orders.sql"),
+            "the skipped sql fact unit must survive in the store"
+        );
+        assert_force_equal("signature change cascade");
+
+        // ---- (4) Cascade + whole-language sql widening + removed path ------
+        repo.write(
+            "a/a.go",
+            "package a\n\nfunc Leaf(x, y, z int) int { return x + y + z }\n\nfunc Keep() int { return 42 }\n",
+        );
+        std::fs::remove_file(repo.root.join("Db/Other.sql")).expect("delete Db/Other.sql");
+        {
+            let git = git2::Repository::open(&repo.root).unwrap();
+            let mut index = git.index().unwrap();
+            index.update_all(["*"], None).unwrap();
+            index.write().unwrap();
+        }
+        repo.commit_all("change the Leaf signature and delete Other.sql");
+        let log = scan(&["scan", "."]);
+        let (stage1, stage2, cascaded) = cascade_spawns(&log);
+        assert!(
+            cascaded && log.contains("[scan] signature change cascades to 1 dependent file(s)"),
+            "the Leaf signature change must cascade to b/b.go: {log}"
+        );
+        assert_eq!(
+            stage1,
+            vec!["go".to_string(), "sql".to_string()],
+            "stage 1 must spawn go (changed signature) and sql (the removed .sql path): {log}"
+        );
+        assert_eq!(
+            stage2,
+            vec!["go".to_string(), "sql".to_string()],
+            "stage 2 must re-spawn only the cascade language go and the whole-language sql \
+             target language, never md/misc: {log}"
+        );
+        assert!(
+            !spawns(&log)
+                .iter()
+                .any(|lang| lang == "md" || lang == "misc"),
+            "the skipped md and misc frontends must never spawn: {log}"
+        );
+        assert!(
+            db_fqns("MATCH (f:File {fqn: 'Db/Other.sql'}) RETURN f.fqn").is_empty(),
+            "the deleted Db/Other.sql rows must be gone from the database"
+        );
+        let languages = db_fqns("MATCH (n:Language) RETURN n.fqn");
+        assert!(
+            languages.contains("md") && languages.contains("misc"),
+            "the skipped md/misc Languages must survive: {languages:?}"
+        );
+        assert_eq!(
+            scaffolding_of("md").as_ref(),
+            Some(&md_scaffold),
+            "the skipped md scaffolding record must survive in the store"
+        );
+        assert!(
+            fact_unit_present("md", "README.md"),
+            "the skipped md fact unit must survive in the store"
+        );
+        assert_force_equal("cascade + whole-language sql");
 
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);

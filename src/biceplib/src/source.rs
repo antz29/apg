@@ -79,7 +79,8 @@ pub fn is_bicep_source(path: &Path) -> bool {
 }
 
 /// Every claimed source at or below `root`, sorted. Build, VCS, worktree,
-/// Terraform cache (`.terraform`) and the top-level `apg/` layout trees are pruned.
+/// Terraform cache (`.terraform` in any letter case) and the top-level `apg/` layout
+/// trees are pruned.
 pub fn claimed_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk(root, root, &mut out);
@@ -87,6 +88,9 @@ pub fn claimed_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Every claimed source at or below `dir`. The exact `target`, `node_modules`, `.git` and
+/// `.worktrees` trees, any `.terraform` tree in any letter case, and the top-level `apg/`
+/// layout are pruned.
 fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -98,8 +102,8 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
             let name = entry.file_name().to_string_lossy().into_owned();
             let pruned = matches!(
                 name.as_str(),
-                "target" | "node_modules" | ".git" | ".worktrees" | ".terraform"
-            );
+                "target" | "node_modules" | ".git" | ".worktrees"
+            ) || name.eq_ignore_ascii_case(".terraform");
             if pruned || (dir == root && name == "apg") {
                 continue;
             }

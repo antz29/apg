@@ -168,6 +168,45 @@ mod unit {
         assert_eq!(language_of("app.tf.jsonc"), "misc");
     }
 
+    /// The frontend-manifest claim selector: each build manifest claims its
+    /// frontend's language beside the stream `language_of` already selects for
+    /// it, an ordinary path claims no manifest language, and an unclaimed path
+    /// lands in no language at all.
+    #[test]
+    fn manifest_claim_selects_its_language() {
+        // go.mod/go.work → go; `language_of` keeps their `misc` stream through
+        // the extension fallthrough.
+        assert_eq!(manifest_language("go.mod"), Some("go"));
+        assert_eq!(manifest_language("go.work"), Some("go"));
+        assert_eq!(manifest_language("sub/go.mod"), Some("go"));
+        assert_eq!(language_of("go.mod"), "misc");
+        assert_eq!(language_of("go.work"), "misc");
+        // Cargo.toml → rust, beside its toml stream.
+        assert_eq!(manifest_language("Cargo.toml"), Some("rust"));
+        assert_eq!(manifest_language("crate/Cargo.toml"), Some("rust"));
+        assert_eq!(language_of("Cargo.toml"), "toml");
+        // package.json → ts, beside its json stream.
+        assert_eq!(manifest_language("package.json"), Some("ts"));
+        assert_eq!(manifest_language("web/package.json"), Some("ts"));
+        assert_eq!(language_of("package.json"), "json");
+        // .sln/.csproj → csharp, beside the sln/xml streams.
+        assert_eq!(manifest_language("App.sln"), Some("csharp"));
+        assert_eq!(manifest_language("App.csproj"), Some("csharp"));
+        assert_eq!(manifest_language("App.CSPROJ"), Some("csharp"));
+        assert_eq!(language_of("App.sln"), "sln");
+        assert_eq!(language_of("App.csproj"), "xml");
+        // .sqlproj → sql, beside its xml stream.
+        assert_eq!(manifest_language("Db.sqlproj"), Some("sql"));
+        assert_eq!(manifest_language("Db.SQLPROJ"), Some("sql"));
+        assert_eq!(language_of("Db.sqlproj"), "xml");
+        // An ordinary path selects its language through `language_of` alone.
+        assert_eq!(manifest_language("src/main.rs"), None);
+        assert_eq!(language_of("src/main.rs"), "rust");
+        // An unclaimed path claims no manifest language and stays residual.
+        assert_eq!(manifest_language("x.unknown"), None);
+        assert_eq!(language_of("x.unknown"), "misc");
+    }
+
     #[test]
     fn function_params_flow_to_signatures() {
         let mut g = Graph::default();

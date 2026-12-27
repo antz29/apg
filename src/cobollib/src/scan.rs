@@ -1520,7 +1520,8 @@ fn is_cobol_source(path: &Path) -> bool {
 }
 
 /// Every claimed source at or below `dir`. Build, VCS, worktree and the top-level `apg/`
-/// layout trees are pruned, as in the structural frontend.
+/// layout trees are pruned, as in the structural frontend; a `.terraform` directory in any
+/// letter case is pruned too.
 fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1533,7 +1534,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
             let pruned = matches!(
                 name.as_str(),
                 "target" | "node_modules" | ".git" | ".worktrees"
-            );
+            ) || name.eq_ignore_ascii_case(".terraform");
             if pruned || (dir == root && name == "apg") {
                 continue;
             }

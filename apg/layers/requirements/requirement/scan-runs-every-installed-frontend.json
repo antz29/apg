@@ -2,8 +2,10 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-runs-every-installed-frontend",
-  "body": "A scan either reuses recorded state and spawns zero frontends, or rebuilds from the tree and runs the whole installed set, each scanning only files its declared globs match, so the core keeps zero detection table and zero language selection.",
-  "properties": {},
+  "body": "A scan spawns only the frontends its per-language selection names — changed languages on a changed-tree scan, languages with present files on a first or forced scan, none on a warm-complete hit — each scanning files its declared globs match.",
+  "properties": {
+    "feature": "scan-spawn-changed-languages"
+  },
   "out": [],
   "in": [
     {

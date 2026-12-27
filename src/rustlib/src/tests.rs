@@ -179,9 +179,31 @@ mod self_walk {
             "[package]\nname = \"junk-fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
         );
         write(&root, "target/junk/src/lib.rs", "pub fn junk() {}\n");
+        // A `.terraform` tree in any letter case is pruned too.
+        write(
+            &root,
+            ".terraform/hidden/Cargo.toml",
+            "[package]\nname = \"hidden-fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        );
+        write(
+            &root,
+            ".terraform/hidden/src/lib.rs",
+            "pub fn hidden() {}\n",
+        );
+        write(
+            &root,
+            ".Terraform/hidden2/Cargo.toml",
+            "[package]\nname = \"hidden2-fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        );
+        write(
+            &root,
+            ".Terraform/hidden2/src/lib.rs",
+            "pub fn hidden2() {}\n",
+        );
 
         // The self-walk (source discovery) finds every crate under the base,
-        // with no target/module selection, and never descends into `target/`.
+        // with no target/module selection, and never descends into `target/`
+        // or a `.terraform` tree in any letter case.
         let dirs = discover_manifest_dirs(&root);
         assert!(dirs.contains(&root), "the workspace root is discovered");
         for member in ["crates/alpha", "crates/beta", "tools/standalone"] {
@@ -194,6 +216,12 @@ mod self_walk {
             !dirs.iter().any(|d| d.ends_with("target/junk")),
             "a target/ tree is pruned from the self-walk: {dirs:?}"
         );
+        for pruned in [".terraform/hidden", ".Terraform/hidden2"] {
+            assert!(
+                !dirs.iter().any(|d| d.ends_with(pruned)),
+                "a {pruned} tree is pruned from the self-walk: {dirs:?}"
+            );
+        }
 
         // Run the frontend's exact self-walk loop into a buffer: each discovered
         // project is loaded once (members covered by an earlier workspace are
@@ -271,5 +299,19 @@ mod self_walk {
             !modules.iter().any(|m| m.starts_with("junk")),
             "the pruned target/ crate never emits: {modules:?}"
         );
+        for pkg in ["hidden-fixture", "hidden2-fixture"] {
+            assert!(
+                !modules.iter().any(|m| m.contains(pkg)),
+                "the pruned .terraform crate {pkg} never emits a module: {modules:?}"
+            );
+            assert!(
+                !file_parents.iter().any(|p| p.contains(pkg)),
+                "the pruned .terraform crate {pkg} never emits file facts: {file_parents:?}"
+            );
+            assert!(
+                !fn_parents.iter().any(|p| p.contains(pkg)),
+                "the pruned .terraform crate {pkg} never emits declaration facts: {fn_parents:?}"
+            );
+        }
     }
 }

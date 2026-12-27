@@ -431,7 +431,8 @@ pub fn id_prefix_for(language: &str) -> &'static str {
     }
 }
 
-/// The `incremental::language_of` bucket a **scan language id** belongs to.
+/// The target-language bucket a **scan language id** (or an
+/// `incremental::language_of` token) belongs to.
 ///
 /// The unified JS/TS frontend runs under TWO scan ids (`ts` and `js`) for ONE
 /// artifact (`frontend_cmd` maps both to the same `tsfrontend`), while
@@ -440,6 +441,14 @@ pub fn id_prefix_for(language: &str) -> &'static str {
 /// must therefore compare against the `"ts"` bucket; every other id is its own
 /// bucket. `language_of` itself stays stable — it cannot know which of the two
 /// ids the repo is scanning under.
+///
+/// This is the shared bucket for every per-language comparison: the
+/// per-language spawn verdict ([`should_spawn_language`]), the changed and
+/// present language sets ([`changed_languages`] and `present_languages`), the
+/// skipped-language reuse plan (`incremental::prepare`'s configured-vs-observed
+/// language sets), and the delta splice scope (`pipeline::run_pipeline_impl`'s
+/// effective target scope). Compare buckets, never raw scan ids, so a `js`
+/// scan and a `ts` target name the same language.
 pub fn language_bucket(scan_language: &str) -> &str {
     match scan_language {
         "js" => "ts",
@@ -447,17 +456,65 @@ pub fn language_bucket(scan_language: &str) -> &str {
     }
 }
 
-/// The frontend spawn verdict.
+/// The set of scan language ids a changed or removed path set selects: every
+/// path maps through [`incremental::language_of`] and, when it names a
+/// frontend build manifest, [`incremental::manifest_language`], each bucketed
+/// by [`language_bucket`] and deduplicated. Pure — no I/O; relative paths in,
+/// scan language ids out.
+pub fn changed_languages(
+    changed_rel: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let mut languages = std::collections::BTreeSet::new();
+    for rel in changed_rel {
+        languages.insert(language_bucket(incremental::language_of(rel)).to_string());
+        if let Some(manifest) = incremental::manifest_language(rel) {
+            languages.insert(language_bucket(manifest).to_string());
+        }
+    }
+    languages
+}
+
+/// The set of scan language ids the tree's present files select: every path
+/// maps through [`incremental::language_of`] and, when it names a frontend
+/// build manifest, [`incremental::manifest_language`], each bucketed by
+/// [`language_bucket`] and deduplicated. Pure — no I/O; relative paths in,
+/// scan language ids out. A first or forced scan has no changed set to diff,
+/// so it selects the installed frontends whose language has a present file.
+pub fn present_languages<'a>(
+    present_rel: impl IntoIterator<Item = &'a String>,
+) -> std::collections::BTreeSet<String> {
+    let mut languages = std::collections::BTreeSet::new();
+    for rel in present_rel {
+        languages.insert(language_bucket(incremental::language_of(rel)).to_string());
+        if let Some(manifest) = incremental::manifest_language(rel) {
+            languages.insert(language_bucket(manifest).to_string());
+        }
+    }
+    languages
+}
+
+/// The per-language frontend spawn verdict.
 ///
-/// Every installed frontend runs over the whole base on every **changed-tree**
-/// scan (a full scan or a partial incremental scan): there is no per-language
-/// target filter, so a language with no changed target still runs and re-emits
-/// its whole stream. The one exception is a **warm-complete** hit — the shared
-/// store already holds a complete recorded scan for exactly this HEAD — which
-/// is a pure reuse, not a scan: zero frontends run and the recorded row is
-/// re-assembled instead.
-pub fn should_spawn_language(warm_complete: bool) -> bool {
-    !warm_complete
+/// A **warm-complete** hit — the shared store already holds a complete recorded
+/// scan for exactly this HEAD — is a pure reuse, not a scan: no frontend runs
+/// and the recorded row is re-assembled instead. Otherwise the language spawns
+/// exactly when its bucket ([`language_bucket`]) is in `target_languages` — the
+/// changed-tree target languages ([`changed_languages`]) or, on a first or
+/// forced scan, the present-file languages ([`present_languages`]). A language
+/// outside the target set is unchanged and skipped. Pure — no filesystem, git
+/// or database access.
+pub fn should_spawn_language(
+    language: &str,
+    target_languages: &std::collections::BTreeSet<String>,
+    warm_complete: bool,
+) -> bool {
+    if warm_complete {
+        return false;
+    }
+    let bucket = language_bucket(language);
+    target_languages
+        .iter()
+        .any(|target| language_bucket(target) == bucket)
 }
 
 /// The ceiling on how many frontends one pooled batch spawns concurrently:
@@ -559,9 +616,8 @@ impl OrderedSpools {
 ///   appends its own language directory under it (`<cache-dir>/<language>/`).
 ///
 /// The frontend persists its native incremental artifact under
-/// `<cache-dir>/<language>/`. Every installed frontend runs on every scan, so
-/// this is the one hand-off left after the per-language target-set contract
-/// retired.
+/// `<cache-dir>/<language>/`. Only the languages the per-language spawn verdict
+/// ([`should_spawn_language`]) selects receive this hand-off.
 #[derive(Debug, Clone, Default)]
 pub struct FrontendHandoff {
     /// The per-worktree toolchain cache root (`<checkout>/apg/.trans/cache`).

@@ -18,6 +18,11 @@
       "kind": "contains",
       "source": "domain.group.splice-equivalence",
       "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.skipped-language-reuse",
+      "properties": {}
     }
   ]
 }

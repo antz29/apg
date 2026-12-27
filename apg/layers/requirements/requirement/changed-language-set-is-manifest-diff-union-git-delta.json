@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "changed-language-set-is-manifest-diff-union-git-delta",
+  "body": "A scan derives its changed-language set from the recorded manifest diff union the git delta, mapping each changed and removed path through `incremental::language_of` plus the frontend-manifest claim selector.",
+  "properties": {
+    "feature": "scan-spawn-changed-languages"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-spawn-selection",
+      "properties": {}
+    }
+  ]
+}

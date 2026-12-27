@@ -1023,10 +1023,10 @@ test("apg_plan's overview derives each phase's targets from the operation edges"
 })
 
 // `apg scan --force` is a true rebuild (discard the derived index + export,
-// re-run every frontend instead of reusing the shared fact store). The
-// tool-level `description` is the surface an agent reads to DISCOVER the
-// option, so both it and the `force` input are pinned; the argv it assembles
-// is pinned over the in-memory `Bun.spawn` stand-in below.
+// re-run the present-file languages' frontends rather than reusing the shared
+// fact store). The tool-level `description` is the surface an agent reads to
+// DISCOVER the option, so both it and the `force` input are pinned; the argv it
+// assembles is pinned over the in-memory `Bun.spawn` stand-in below.
 test("apg_scan declares a boolean force input and names the from-scratch rebuild in its description", async () => {
   const tool = await registeredTool(apgScan)
   expect(tool.name).toBe("apg_scan")

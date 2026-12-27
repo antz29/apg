@@ -792,6 +792,7 @@ HERMETIC_E2E_EXCLUDES=(
   main_e2e:planned_node_of_every_kind_realizes_on_a_full_scan
   main_e2e:planned_node_in_a_separate_cargo_project_realizes_like_the_root_crate
   main_e2e:planned_node_realizes_when_its_file_is_reused
+  main_e2e:rust_edit_spawns_only_the_rust_frontend
 
   # main_e2e — TypeScript fixtures (spawned tsfrontend).
   main_e2e:js_only_repo_accepts_all_four_js_extensions
@@ -859,6 +860,7 @@ HERMETIC_E2E_EXCLUDES=(
   incremental_e2e:incomplete_record_is_not_trusted_by_a_reuse_scan
   incremental_e2e:incomplete_record_promotes_its_language_into_the_target_set
   incremental_e2e:fresh_worktree_warm_assembles_from_the_shared_scan_row_with_zero_frontends
+  incremental_e2e:changed_tree_scan_spawns_only_target_languages
   splice_e2e:full_load_fallback_publishes_the_tree_authored_digest
   splice_e2e:authored_digest_fallback_and_splice_paths_match_a_force_rebuild
   splice_e2e:forced_scan_heals_a_poisoned_scaffolding_record

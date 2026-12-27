@@ -31,8 +31,10 @@ pub const CPP_EXTENSIONS: &[&str] = &[
 ///
 /// The structural mappings mirror the bundled scanner's `stream_for_path`
 /// taxonomy exactly (its filename-keyed formats included), so each structural
-/// stream gets its own changed-file target set — every installed frontend runs
-/// on the whole-base scan, so no changed structural stream is skipped. The
+/// stream gets its own changed-file target set — a changed-tree scan spawns
+/// only the changed languages' structural streams, a first or forced scan the
+/// present-file languages, and a warm-complete hit none, as
+/// `should_spawn_language` decides. The
 /// residual — an unknown extension, a dotfile,
 /// a fixture or a binary — is the `misc` stream, matching the scanner's
 /// residual, so every tracked file is graphed.
@@ -175,5 +177,39 @@ pub fn language_of(rel: &str) -> &'static str {
         _ if ext.eq_ignore_ascii_case("sln") => "sln",
         "ini" | "cfg" | "conf" | "properties" | "env" => "ini",
         _ => "misc",
+    }
+}
+
+/// The frontend a build manifest claims — the additive language a changed or
+/// present manifest selects beside its own [`language_of`] stream.
+///
+/// `go.mod`/`go.work` claim `go`, `Cargo.toml` claims `rust`, `package.json`
+/// claims `ts`, and `.sln`/`.csproj` claim `csharp` while `.sqlproj` claims
+/// `sql` (project extensions in any letter case). An ordinary path claims no
+/// language (`None`). The manifest's own [`language_of`] stream (`toml`,
+/// `json`, `sln`, `xml`, `misc`) stays selected too, so callers add this to it
+/// rather than replacing it.
+pub fn manifest_language(rel: &str) -> Option<&'static str> {
+    let path = Path::new(rel);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match name.as_str() {
+        "go.mod" | "go.work" => return Some("go"),
+        "cargo.toml" => return Some("rust"),
+        "package.json" => return Some("ts"),
+        _ => {}
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "sln" | "csproj" => Some("csharp"),
+        "sqlproj" => Some("sql"),
+        _ => None,
     }
 }

@@ -201,6 +201,7 @@ mod e2e {
         dir.write("main.tf", main);
         dir.write("net/main.tf", "variable \"cidr\" {}\n");
         dir.write(".terraform/modules/skip.tf", "variable \"skip\" {}\n");
+        dir.write(".Terraform/modules/skip.tf", "variable \"skip2\" {}\n");
         let root = dir.root();
         let run = tf(&[&root]);
         assert!(run.ok, "{:?}", run.stderr);
@@ -238,6 +239,7 @@ mod e2e {
             )]
         );
         assert!(!run.stdout.contains(".terraform/"), "{}", run.stdout);
+        assert!(!run.stdout.contains(".Terraform/"), "{}", run.stdout);
     }
 
     #[test]

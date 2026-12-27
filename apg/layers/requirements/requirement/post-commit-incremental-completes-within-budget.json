@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "post-commit-incremental-completes-within-budget",
-  "body": "A post-commit incremental scan of this repository completes within fifteen seconds: every installed frontend walks the whole ignore-scoped base tree, and the re-emitted scope selects the full load or the splice.",
+  "body": "A post-commit incremental scan of this repository completes within fifteen seconds: only the frontends of languages with changed files spawn, and the re-emitted scope selects the full load or the splice.",
   "properties": {
     "feature": "scan-performance"
   },

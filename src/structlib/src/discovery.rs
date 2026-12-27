@@ -153,8 +153,11 @@ pub(crate) fn stream_for_path(path: &Path) -> Option<&'static str> {
     })
 }
 
+/// True when `name` is a discovery-pruned directory: an exact [`EXCLUDED_DIRS`]
+/// match, or `.terraform` in any letter case (so `.terraform/` and `.Terraform/`
+/// prune alike).
 pub(crate) fn is_pruned_dir(name: &str) -> bool {
-    EXCLUDED_DIRS.contains(&name)
+    EXCLUDED_DIRS.contains(&name) || name.eq_ignore_ascii_case(".terraform")
 }
 
 /// True when `path` carries a discovery-excluded directory component BELOW

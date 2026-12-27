@@ -39,10 +39,12 @@ Scanner (per language / structural) → Rust ingestor → apg/.trans/db.lbug
   TypeScript compiler, or Roslyn); C++ is heuristic (tree-sitter), and
   unresolvable refs become
   `UnresolvedTarget` nodes rather than guessed FQNs.
-- **Multi-language codebases in one graph** — every installed frontend runs on
-  every scan over the whole scan root and their graphs merge into a single
-  `apg/.trans/db.lbug` (a repo with only Go still runs the other installed
-  frontends, which claim nothing; a Go backend + TS frontend repo is one
+- **Multi-language codebases in one graph** — a scan spawns only the installed
+  frontends its per-language selection names: a changed-tree scan runs the
+  frontends of the changed languages (the manifest diff union the git delta), a
+  first or `--force` scan the present-file languages, and a warm-complete hit
+  none; skipped languages' facts survive from the fact store. Their graphs merge
+  into a single `apg/.trans/db.lbug` (a Go backend + TS frontend repo is one
   database, not two).
 - **Everything is included** — tests, generated, and vendored code are scanned;
   filter by `code_type` (`src`, `test`, `generated`, `external`, and the
@@ -325,13 +327,19 @@ opencode **v2** only — the `~/.config/opencode/` layout and the
 ### 2. `apg scan [dir] [options]`
 
 Runs the pipeline for the project in `dir` (default: current directory). There
-is no runtime source filter: **every installed frontend runs over the whole base
-tree on every scan** and merges into one `apg/.trans/db.lbug` (a Go backend + TS
-frontend repo is one database, not two). A scan includes the bundled structural
-streams when `structfrontend` is installed, and every `.opencode/agents/`
-definition when `agentfrontend` is installed — the definitions landing as
-`Agent` nodes. Each frontend self-walks the base tree and claims the files its
-declared globs match; PowerShell claims `.ps1`/`.psm1`/`.psd1`, Terraform claims
+is no runtime source filter, and a scan spawns only the installed frontends its
+**per-language spawn rule** selects: a changed-tree scan spawns the frontends of
+the changed languages (the changed-language set is the manifest diff union the
+git delta), a first or `--force` scan the present-file languages, and a
+warm-complete hit none. A skipped language's facts survive the scan from the
+fact store, so the assembled graph keeps every skipped language's nodes and
+edges. The spawned frontends' graphs merge into one `apg/.trans/db.lbug` (a Go
+backend + TS frontend repo is one database, not two). A scan includes the
+bundled structural streams when `structfrontend` is installed, and every
+`.opencode/agents/` definition when `agentfrontend` is installed — the
+definitions landing as `Agent` nodes. Each frontend self-walks the base tree
+and claims the files its declared globs match; PowerShell claims
+`.ps1`/`.psm1`/`.psd1`, Terraform claims
 `.tf`/`.tfvars`/`.tf.json`/`.tfvars.json`/`.tofu`/`.tofu.json`/`.tftest.hcl`/
 `.tofutest.hcl`/`.terraform.lock.hcl` and Bicep claims `.bicep`/`.bicepparam`,
 all in any letter case.
@@ -346,7 +354,7 @@ positional blacklist; to exclude paths, list them in `ignore` (see
 apg scan
 apg scan /path/to/project                 # scan a project other than the cwd
 apg scan --no-progress                    # silence the live progress stream
-apg scan --force                          # true rebuild: discard db.lbug, bypass the fast path and fact cache, re-run every frontend (sources and apg/layers untouched)
+apg scan --force                          # true rebuild: discard db.lbug, bypass the fast path and fact cache, re-run the present-file languages' frontends (sources and apg/layers untouched)
 apg scan --durable                        # durable read-side barrier before the scan's database work
 ```
 
@@ -1144,8 +1152,8 @@ search directories, resolved against the scan root when relative). The Rust
 frontend reads `build-scripts` (a boolean; `false` skips cargo build scripts and
 the proc-macro server). A frontend ignores keys it does not know. The whole
 `frontends` map is folded into the scan's reuse identity, so changing any option
-invalidates the cached facts and re-runs every installed frontend. The
-scanner-side contract is
+invalidates the cached facts and re-runs every present-file language's
+frontend. The scanner-side contract is
 [SCANNER.md](SCANNER.md).
 
 ### Cache materialisation at project start

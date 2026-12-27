@@ -9,19 +9,23 @@ use crate::source::path_of_vfs;
 /// Directory names never descended into by the all-manifest discovery walk:
 /// a `Cargo.toml` inside any of them is never a scan
 /// root. Matched on a whole path component, so a file named `target.rs` or a
-/// directory named `targets` is unaffected.
+/// directory named `targets` is unaffected. A `.terraform` directory is pruned
+/// in any letter case beside these exact entries.
 pub(crate) const DISCOVERY_EXCLUDED_DIRS: &[&str] =
     &["target", "vendor", "node_modules", ".worktrees"];
 
+/// True when `name` is a discovery-excluded directory component: an exact
+/// [`DISCOVERY_EXCLUDED_DIRS`] entry, or `.terraform` in any letter case.
 pub(crate) fn is_discovery_excluded_dir(name: &str) -> bool {
-    DISCOVERY_EXCLUDED_DIRS.contains(&name)
+    DISCOVERY_EXCLUDED_DIRS.contains(&name) || name.eq_ignore_ascii_case(".terraform")
 }
 
 /// True when `path` carries a discovery-excluded directory component BELOW
 /// `root`. The exclusion is relative to the scan root, so a project checked out
 /// under a `.worktrees/` directory (the apg project flow) is not itself
 /// excluded, while a `target/`, `vendor/`, `node_modules/` or nested
-/// `.worktrees/` tree inside it is.
+/// `.worktrees/` tree inside it is, beside a `.terraform/` tree in any letter
+/// case.
 pub(crate) fn under_excluded_tree(path: &str, root: &std::path::Path) -> bool {
     let p = std::path::Path::new(path);
     let rel = p.strip_prefix(root).unwrap_or(p);
@@ -32,7 +36,8 @@ pub(crate) fn under_excluded_tree(path: &str, root: &std::path::Path) -> bool {
 }
 
 /// Every directory at or below `root` that holds a `Cargo.toml`, with the
-/// generated/dependency/other-tree directories pruned.
+/// generated/dependency/other-tree directories and a `.terraform` directory in
+/// any letter case pruned.
 /// Nested non-workspace crates are found; members of a discovered workspace are
 /// found too and deduped by the load loop in [`crate::scanner::run`].
 pub(crate) fn discover_manifest_dirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {

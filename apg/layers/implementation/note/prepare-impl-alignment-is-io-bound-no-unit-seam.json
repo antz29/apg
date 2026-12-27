@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "prepare-impl-alignment-is-io-bound-no-unit-seam",
+  "body": "`prepare_impl`'s claim-map and spawn-verdict alignment is I/O-bound (manifest and FactStore reads) and carries no unit test of its own: the claim map (`manifest_language`), the changed and present language sets (`changed_languages`, `present_languages`) and the per-language spawn verdict (warm-complete skip, target spawn, unchanged skip, present-file spawn) are pinned by the three pure unit decision tables (`manifest_claim_selects_its_language`, `changed_and_present_languages_union_claims`, `spawn_verdict_is_a_pure_decision_table`), and the promotion arms by the incremental and ingest e2e scenarios. Upgrade when a pure promotion-decision seam is extracted.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.incremental.prepare.prepare_impl",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

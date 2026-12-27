@@ -8201,10 +8201,12 @@ mod e2e {
     /// signatures, overloads) from the main checkout's. A cold main scan, then
     /// start, then a one-file commit in the worktree, must make the worktree's
     /// FIRST scan a one-file delta over the copied database — `[scan]
-    /// incremental:` and the whole-base full-load fallback (the re-emitted file
-    /// scope covers the whole small base, so the splice is skipped) — instead of
-    /// the cold `no recorded scan/manifest — full scan` the absent per-worktree
-    /// rows produce. Fails without the start-time seeding.
+    /// incremental: 1 target file(s),`, spawning only the changed language's go
+    /// frontend (go.mod and .gitignore skipped, their facts reused) and taking
+    /// the splice path against the seeded database (`[load] splice:` / `full
+    /// load skipped`, never a full load) — instead of the cold `no recorded
+    /// scan/manifest — full scan` the absent per-worktree rows produce. Fails
+    /// without the start-time seeding.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/worktree/spawned apg/db.lbug); run via cargo test-e2e"]
     fn project_start_seeds_fact_rows_so_the_worktree_first_scan_is_incremental() {
@@ -8260,10 +8262,11 @@ mod e2e {
         warm_commit_all(&wt, "edit one file");
 
         // (4) The worktree's first scan must be the delta against the SEEDED
-        // rows — one target file, taking the whole-base full-load fallback
-        // (the re-emitted file scope covers the whole small base, so the
-        // splice is skipped) — proving the per-worktree manifest/scan/deps rows
-        // were seeded, not re-derived from a cold full scan.
+        // rows — one target file, spawning only the changed language's go
+        // frontend (go.mod and .gitignore skipped, their facts reused) and
+        // splicing against the seeded database — proving the per-worktree
+        // manifest/scan/deps rows were seeded, not re-derived from a cold full
+        // scan.
         let scan = warm_run(&wt, &home, &["scan", "."]);
         let stderr = String::from_utf8_lossy(&scan.stderr);
         assert!(scan.status.success(), "worktree scan: {stderr}");
@@ -8272,17 +8275,22 @@ mod e2e {
             "the worktree's first scan must be a one-file delta: {stderr}"
         );
         assert!(
-            stderr.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the one-file whole-base delta must take the full-load fallback: {stderr}"
+            stderr.contains("[scan] running go frontend"),
+            "the one-file Go delta must spawn the go frontend: {stderr}"
         );
         assert!(
-            !stderr.contains("[load] splice:")
-                && !stderr.contains("full load skipped")
-                && stderr.contains("[load] writing parquet load files"),
-            "the whole-base delta must full-load, never splice: {stderr}"
+            !stderr.contains("[scan] running toml frontend")
+                && !stderr.contains("[scan] running misc frontend"),
+            "the skipped go.mod and .gitignore streams must not spawn: {stderr}"
+        );
+        assert!(
+            stderr.contains("[load] splice:") && stderr.contains("full load skipped"),
+            "the one-file Go delta must splice against the seeded database: {stderr}"
+        );
+        assert!(
+            !stderr.contains("[load] full-load fallback")
+                && !stderr.contains("[load] writing parquet load files"),
+            "the splice path must not full-load: {stderr}"
         );
         assert!(
             !stderr.contains("no recorded scan/manifest — full scan"),

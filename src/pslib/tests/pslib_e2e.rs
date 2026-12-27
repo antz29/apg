@@ -1004,6 +1004,8 @@ mod e2e {
             "node_modules/n.ps1",
             ".git/g.ps1",
             "apg/p.ps1",
+            ".terraform/t.ps1",
+            ".Terraform/t2.ps1",
         ] {
             dir.write(name, b"Get-A\n");
         }

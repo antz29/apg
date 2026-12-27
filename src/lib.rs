@@ -95,9 +95,11 @@ USAGE:
                               re-install the opencode suite + agents, heal the
                               backlog layout and refresh the main registry row,
                               then make one commit on the default branch
-  apg scan [dir] [options]    Scan a project with every installed frontend
-                               over the whole base tree; writes
-                               apg/.trans/db.lbug
+  apg scan [dir] [options]    Scan a project, spawning only the installed
+                               frontends of changed languages (a first or
+                               --force scan: the present-file languages; a
+                               warm-complete hit: none) over the base tree;
+                               writes apg/.trans/db.lbug
   apg query [--json] [--durable] \"<cypher>\"
                                Run a read-only Cypher query against
                                apg/.trans/db.lbug (found by walking up from
@@ -276,16 +278,20 @@ USAGE:
   apg --help                  Show this help
 
 SCAN OPTIONS:
-  Every installed frontend runs over the whole base tree; the only exclusions
-  are the built-in prunes (.git, target, node_modules, .worktrees) and the
-  apg/config.json `ignore` list.
+  Each scan spawns per language: a changed-tree scan spawns only the installed
+  frontends whose language owns a changed, added or removed file (plus the
+  stage-2 cascade and whole-language targets); a first or forced scan spawns
+  the present-file languages; a warm-complete hit spawns none.
+  Every installed frontend, once spawned, scans the whole base tree its
+  declared globs claim; the only exclusions are the built-in prunes (.git,
+  target, node_modules, .worktrees) and the apg/config.json `ignore` list.
   --no-progress               Progress is on by default when stderr is a
                               terminal; this flag turns off the start line,
                               the per-node symbols and the summary
   --force                     Rebuild from scratch: discard db.lbug, then
-                              re-run every frontend rather than assembling
-                              from the shared fact cache; apg/layers and
-                              source files are untouched
+                              re-run the present-file languages' frontends
+                              rather than assembling from recorded facts;
+                              apg/layers and source files are untouched
   --durable                   Request the durable barrier (boolean, default
                               false): a durable read waits behind every
                               earlier pending write's durable step before

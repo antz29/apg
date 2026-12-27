@@ -258,20 +258,154 @@ mod unit {
         );
     }
 
-    /// The spawn verdict is the two-case rule: a warm-complete hit reuses the
-    /// recorded row and spawns no frontend, while every changed-tree scan (full
-    /// or incremental) spawns every installed frontend — no per-language
-    /// target filter.
+    /// The per-language spawn verdict is a pure decision table over the
+    /// language's target set and the warm-complete flag: a warm-complete hit
+    /// skips every language, a target language spawns, an unchanged language
+    /// skips, and a present-file language spawns on a first or forced scan
+    /// (the caller passes `present_languages` as the target set). The `js`
+    /// bucket compares as `ts`, so a `js` scan and a `ts` target name the same
+    /// language.
     #[test]
-    fn should_spawn_language_only_skips_the_warm_complete_reuse() {
+    fn spawn_verdict_is_a_pure_decision_table() {
+        use std::collections::BTreeSet;
+        let set = |languages: &[&str]| -> BTreeSet<String> {
+            languages.iter().map(|l| l.to_string()).collect()
+        };
+
+        let targets = set(&["rust"]);
+        // Warm-complete skips every language, target or not.
+        for language in ["rust", "go", "ts", "misc"] {
+            assert!(
+                !should_spawn_language(language, &targets, true),
+                "a warm-complete hit is a reuse, not a scan: {language} must not spawn"
+            );
+        }
+        // A language in the target set spawns.
         assert!(
-            !should_spawn_language(true),
-            "a warm-complete hit is a reuse, not a scan: zero frontends"
+            should_spawn_language("rust", &targets, false),
+            "a target language spawns on a changed-tree scan"
+        );
+        // An unchanged language outside the target set skips.
+        assert!(
+            !should_spawn_language("go", &targets, false),
+            "an unchanged language is skipped"
+        );
+        // The bucket compares `js` as `ts`, so a `ts` target spawns a `js` scan
+        // and a `js` scan is unchanged against a non-ts target set.
+        assert!(
+            should_spawn_language("js", &set(&["ts"]), false),
+            "a js scan lands in the ts bucket"
         );
         assert!(
-            should_spawn_language(false),
-            "every changed-tree scan runs every installed frontend"
+            !should_spawn_language("js", &targets, false),
+            "a js scan is unchanged when ts is not a target"
         );
+        // A present-file language spawns on a first or forced scan: the caller
+        // passes `present_languages` as the target set, with no files read.
+        let present: Vec<String> = ["src/main.rs", "src/app.js"]
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        let present_targets = present_languages(present.iter());
+        assert!(
+            should_spawn_language("rust", &present_targets, false),
+            "a present-file language spawns on a first or forced scan"
+        );
+        assert!(
+            should_spawn_language("ts", &present_targets, false),
+            "a present `.js` file selects the ts bucket, so ts spawns"
+        );
+        assert!(
+            !should_spawn_language("go", &present_targets, false),
+            "a language with no present file skips on a first or forced scan"
+        );
+        assert!(
+            !should_spawn_language("rust", &present_targets, true),
+            "a warm-complete hit still skips a present-file language"
+        );
+    }
+
+    /// The changed and present language sets union the manifest claim: a
+    /// changed/removed path set maps each path through `language_of` plus
+    /// `manifest_language`, bucketed by `language_bucket`, and the present-file
+    /// set maps the same way for a first or forced scan. A manifest selects both
+    /// its claimed frontend's language and its own structural stream, an
+    /// ordinary path only its `language_of` stream, and an unclaimed path stays
+    /// residual.
+    #[test]
+    fn changed_and_present_languages_union_claims() {
+        use std::collections::BTreeSet;
+        let set =
+            |paths: &[&str]| -> BTreeSet<String> { paths.iter().map(|p| p.to_string()).collect() };
+        let expect = |languages: &[&str]| -> BTreeSet<String> {
+            languages.iter().map(|l| l.to_string()).collect()
+        };
+
+        // A changed or removed path set maps every path through `language_of`
+        // plus the manifest claim, bucketed and deduplicated.
+        let paths = set(&[
+            "src/main.go",
+            "go.mod",
+            "go.work",
+            "Cargo.toml",
+            "web/package.json",
+            "App.sln",
+            "App.csproj",
+            "Db.sqlproj",
+            "src/app.js",
+            "removed/old.py",
+            "x.unknown",
+        ]);
+        let expected = expect(&[
+            "go", "misc", "toml", "rust", "json", "ts", "sln", "csharp", "xml", "sql", "py",
+        ]);
+        assert_eq!(changed_languages(&paths), expected);
+
+        // The present-file set maps the same way for a first or forced scan.
+        assert_eq!(present_languages(paths.iter()), expected);
+
+        // Each manifest claim is additive beside its `language_of` stream.
+        assert_eq!(
+            changed_languages(&set(&["go.mod"])),
+            expect(&["go", "misc"])
+        );
+        assert_eq!(
+            changed_languages(&set(&["Cargo.toml"])),
+            expect(&["rust", "toml"])
+        );
+        assert_eq!(
+            changed_languages(&set(&["package.json"])),
+            expect(&["ts", "json"])
+        );
+        assert_eq!(
+            changed_languages(&set(&["App.sln"])),
+            expect(&["csharp", "sln"])
+        );
+        assert_eq!(
+            changed_languages(&set(&["App.csproj"])),
+            expect(&["csharp", "xml"])
+        );
+        assert_eq!(
+            changed_languages(&set(&["Db.sqlproj"])),
+            expect(&["sql", "xml"])
+        );
+
+        // An ordinary path selects only its `language_of` language, a `.js`
+        // path lands in the `ts` bucket, and an unclaimed path stays residual.
+        assert_eq!(changed_languages(&set(&["src/main.rs"])), expect(&["rust"]));
+        assert_eq!(changed_languages(&set(&["src/app.js"])), expect(&["ts"]));
+        assert_eq!(changed_languages(&set(&["x.unknown"])), expect(&["misc"]));
+
+        // A removed path selects the same language as the file when present.
+        assert_eq!(
+            changed_languages(&set(&["old/removed.py"])),
+            expect(&["py"])
+        );
+
+        // An empty path set selects no language at all.
+        let empty = BTreeSet::new();
+        assert!(changed_languages(&empty).is_empty());
+        assert!(present_languages(empty.iter()).is_empty());
     }
 
     /// The base-set claim partition follows the code > agent > explicit

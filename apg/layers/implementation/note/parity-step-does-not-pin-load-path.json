@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "parity-step-does-not-pin-load-path",
+  "body": "The ps scan-e2e `Parity::step` helper intentionally does not pin the incremental scan's load path (splice vs full-load): under the per-language spawn rule the ps-only edit spawns only the ps frontend, so the load path follows the re-emitted scope's whole-base decision. If a future change needs that path pinned, assert the scope-decision line rather than the whole-base fallback.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.ps_scan_e2e.Parity.step",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

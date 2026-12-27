@@ -62,6 +62,11 @@
       "kind": "contains",
       "target": "domain.entity.whole-base-scope-guard",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.skipped-language-reuse",
+      "properties": {}
     }
   ],
   "in": []

@@ -192,16 +192,33 @@ fn assert_facts_eq(got: &BTreeSet<String>, want: &BTreeSet<String>, ctx: &str) {
     );
 }
 
-/// A plain incremental whole-base scan (asserting the delta path, no
-/// sql failure and — when `sql_runs` — the sql frontend re-run) followed by a
-/// `--force` full scan; returns both fact sets.
+/// A plain incremental whole-base scan (asserting the delta path, no sql
+/// failure and the per-language spawn rule — the sql frontend spawns exactly
+/// when the step targets sql, absent on a non-sql step whose sql facts are
+/// skipped and reused) followed by a `--force` full scan; returns both fact
+/// sets.
 fn incremental_then_full(repo: &Repo, sql_runs: bool) -> (BTreeSet<String>, BTreeSet<String>) {
     let (out, log) = scan(repo, &[]);
     assert!(out.status.success(), "incremental scan: {log}");
     assert!(log.contains("[scan] incremental:"), "{log}");
     assert!(!log.contains("sql frontend failed"), "{log}");
+    let spawns: Vec<&str> = log
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("[scan] running ")
+                .and_then(|r| r.strip_suffix(" frontend..."))
+        })
+        .collect();
     if sql_runs {
-        assert!(log.contains("running sql frontend"), "{log}");
+        assert!(
+            spawns.contains(&"sql"),
+            "a sql-targeted step must spawn the sql frontend: {log}"
+        );
+    } else {
+        assert!(
+            !spawns.contains(&"sql"),
+            "a non-sql step must skip the sql frontend (its facts reused): {log}"
+        );
     }
     let inc = sql_facts(repo);
     let (out, log) = scan(repo, &["--force"]);
@@ -360,9 +377,9 @@ mod e2e {
         assert!(types.iter().all(|t| t == "src"), "code_type: {types:?}");
     }
 
-    /// A whole-base scan runs every installed frontend, so the sql frontend
-    /// runs and its nodes appear beside the other streams; a plain scan
-    /// auto-detects an upper-case `.SQL` file.
+    /// A first scan spawns the present-file languages, so the sql frontend
+    /// runs (SQL files are present) and its nodes appear beside the other
+    /// streams; a plain scan auto-detects an upper-case `.SQL` file.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn language_flag_and_auto_detect_select_sql() {
@@ -373,7 +390,7 @@ mod e2e {
         let langs = languages(&log);
         assert!(
             langs.iter().any(|l| l == "sql"),
-            "every installed frontend runs, sql included: {langs:?}"
+            "a first scan spawns the present-file languages, sql included: {langs:?}"
         );
         assert!(log.contains("running sql frontend"), "{log}");
         let modules = column(
@@ -385,7 +402,7 @@ mod e2e {
         );
         assert!(
             !modules.is_empty(),
-            "the whole-base scan graphed the SQL modules: {log}"
+            "the first scan graphed the SQL modules: {log}"
         );
 
         let upper = Repo::new("sql-autodetect");
@@ -510,9 +527,11 @@ mod e2e {
         assert!(col >= 1, "{diag}");
     }
 
-    /// Each incremental scan — a line-shifting body edit, a new declaration
-    /// in another file, a `.sqlproj`-only change — yields the same SQL facts
-    /// as a `--force` full scan of the same tree.
+    /// Each incremental scan — a line-shifting body edit, a new declaration in
+    /// another file, a `.sqlproj`-only change — spawns only the languages its
+    /// change selects (the sql frontend for a `.sql` edit; sql via the manifest
+    /// claim plus xml for a `.sqlproj` edit) and yields the same SQL facts as a
+    /// `--force` full scan of the same tree.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn incremental_scan_equals_full_scan() {
@@ -522,16 +541,18 @@ mod e2e {
         assert!(out.status.success(), "scan: {log}");
         let mut prev = sql_facts(&repo);
 
-        let steps: [(&str, &str, &str); 3] = [
+        let steps: [(&str, &str, &str, &[&str]); 3] = [
             (
                 "Legacy/Procs/GetOrders.sql",
                 &GET_ORDERS_SQL.replacen("BEGIN\n", "BEGIN\n    SELECT 0\n\n", 1),
                 "(1) body edit",
+                &["sql"],
             ),
             (
                 "Legacy/Procs/Missing.sql",
                 "CREATE PROCEDURE dbo.Missing\nAS\n    SELECT 2\nGO\n",
                 "(2) new declaration in another file",
+                &["sql"],
             ),
             (
                 "Legacy/Legacy.sqlproj",
@@ -540,12 +561,34 @@ mod e2e {
                     "<DefaultSchema>sales</DefaultSchema>",
                 ),
                 "(3) .sqlproj-only change",
+                &["sql", "xml"],
             ),
         ];
-        for (path, content, step) in steps {
+        for (path, content, step, spawn_want) in steps {
             repo.write(path, content);
             repo.commit_all(step);
-            let (inc, full) = incremental_then_full(&repo, true);
+            let (out, log) = scan(&repo, &[]);
+            assert!(out.status.success(), "{step}: incremental scan: {log}");
+            assert!(log.contains("[scan] incremental:"), "{step}: {log}");
+            assert!(!log.contains("sql frontend failed"), "{step}: {log}");
+            let mut spawns: Vec<&str> = log
+                .lines()
+                .filter_map(|l| {
+                    l.strip_prefix("[scan] running ")
+                        .and_then(|r| r.strip_suffix(" frontend..."))
+                })
+                .collect();
+            spawns.sort_unstable();
+            assert_eq!(
+                spawns,
+                spawn_want.to_vec(),
+                "{step}: the changed languages spawn exactly: {log}"
+            );
+            let inc = sql_facts(&repo);
+            let (out, log) = scan(&repo, &["--force"]);
+            assert!(out.status.success(), "{step}: full scan: {log}");
+            assert!(!log.contains("sql frontend failed"), "{step}: {log}");
+            let full = sql_facts(&repo);
             assert_facts_eq(&inc, &full, step);
             assert_ne!(inc, prev, "{step}: the edit must be observed");
             prev = full;
@@ -573,8 +616,11 @@ mod e2e {
     }
 
     /// Only tracked `.sql` files are graphed (a gitignored generated publish
-    /// script never is), and a non-sql change and a deletion each scan
-    /// incrementally to the facts of a `--force` full scan.
+    /// script never is). Under the per-language spawn rule a README-only change
+    /// spawns only the md frontend (the sql frontend skipped and its facts
+    /// reused) and a tracked `.sql` deletion spawns sql; both incrementals equal
+    /// a `--force` rebuild on every SQL fact, with the ignored publish script
+    /// still unmatched.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn tracked_sql_only_and_deletion_equal_full_scan() {
@@ -627,16 +673,37 @@ mod e2e {
             "(i) Customers.sql must still be graphed"
         );
 
-        // (ii) a README-only change.
+        // (ii) a README-only change: only the md frontend spawns (sql skipped,
+        // its facts reused).
         repo.write("README.md", "# scratch\n\nedited\n");
         repo.commit_all("readme");
-        let (inc, full) = incremental_then_full(&repo, false);
+        let (out, log) = scan(&repo, &[]);
+        assert!(out.status.success(), "(ii) incremental scan: {log}");
+        assert!(log.contains("[scan] incremental:"), "(ii) {log}");
+        assert!(!log.contains("sql frontend failed"), "(ii) {log}");
+        let spawns: Vec<&str> = log
+            .lines()
+            .filter_map(|l| {
+                l.strip_prefix("[scan] running ")
+                    .and_then(|r| r.strip_suffix(" frontend..."))
+            })
+            .collect();
+        assert_eq!(
+            spawns,
+            vec!["md"],
+            "(ii) only the md frontend spawns: {log}"
+        );
+        let inc = sql_facts(&repo);
+        let (out, log) = scan(&repo, &["--force"]);
+        assert!(out.status.success(), "(ii) full scan: {log}");
+        assert!(!log.contains("sql frontend failed"), "(ii) {log}");
+        let full = sql_facts(&repo);
         assert_facts_eq(&inc, &full, "(ii) README-only change");
         no_publish(&inc, "(ii) incremental");
         no_publish(&full, "(ii) full");
         let before = full;
 
-        // (iii) delete a tracked .sql file.
+        // (iii) delete a tracked .sql file: the sql frontend spawns.
         let helper = "Legacy/Procs/Helper.sql";
         std::fs::remove_file(repo.root.join(helper)).expect("delete Helper.sql");
         let git = git2_repo(&repo);
@@ -644,11 +711,10 @@ mod e2e {
         index.update_all(["*"], None).expect("stage deletion");
         index.write().expect("write index");
         repo.commit_all("delete Helper.sql");
-        let (out, log) = scan(&repo, &[]);
-        assert!(out.status.success(), "(iii) incremental scan: {log}");
-        assert!(log.contains("[scan] incremental:"), "{log}");
-        assert!(log.contains("running sql frontend"), "{log}");
-        assert!(!log.contains("sql frontend failed"), "{log}");
+        let (inc, full) = incremental_then_full(&repo, true);
+        assert_facts_eq(&inc, &full, "(iii) deletion");
+        no_publish(&inc, "(iii) incremental");
+        no_publish(&full, "(iii) full");
         let left = graphed_at(&repo, helper);
         assert!(left.is_empty(), "(iii) deleted file rows remain: {left:?}");
         let unres = query_rows(
@@ -660,10 +726,6 @@ mod e2e {
             vec!["external"],
             "(iii) GetOrders -> app.Helper unresolved"
         );
-        let inc = sql_facts(&repo);
         assert_ne!(inc, before, "(iii) the deletion must be observed");
-        let (out, log) = scan(&repo, &["--force"]);
-        assert!(out.status.success(), "(iii) full scan: {log}");
-        assert_facts_eq(&inc, &sql_facts(&repo), "(iii) deletion");
     }
 }

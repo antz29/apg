@@ -15,7 +15,7 @@ export default Plugin.define({
         name: "apg_scan",
         options: { codemode: false },
         description:
-          "Rebuild the registered project's LadybugDB graph database (its worktree's apg/.trans/db.lbug, derived from the durable apg/layers/** node files and the scanned code) by running the apg scanner + ingestor pipeline in that worktree; the scan also writes apg/.trans/apg-frontend.log. Run this when source files have changed and the graph is stale. Pass `force` for a from-scratch rebuild: it discards the derived database and re-runs every frontend instead of reusing the shared fact store, leaving apg/layers and source files untouched.",
+          "Rebuild the registered project's LadybugDB graph database (its worktree's apg/.trans/db.lbug, derived from the durable apg/layers/** node files and the scanned code) by running the apg scanner + ingestor pipeline in that worktree; the scan also writes apg/.trans/apg-frontend.log. Run this when source files have changed and the graph is stale. Pass `force` for a from-scratch rebuild: it discards the derived database and re-runs the present-file languages' frontends instead of reusing the shared fact store, leaving apg/layers and source files untouched.",
         input: {
           type: "object",
           properties: {
@@ -26,7 +26,7 @@ export default Plugin.define({
             force: {
               type: "boolean",
               description:
-                "Force a from-scratch rebuild: discard apg/.trans/db.lbug (with its .wal/.shm sidecars), and re-run every frontend rather than reusing the shared fact store. apg/layers and source files are left untouched.",
+                "Force a from-scratch rebuild: discard apg/.trans/db.lbug (with its .wal/.shm sidecars), and re-run the present-file languages' frontends rather than reusing the shared fact store. apg/layers and source files are left untouched.",
             },
             durable: {
               type: "boolean",

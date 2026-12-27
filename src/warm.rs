@@ -352,13 +352,23 @@ pub fn record_reproduces_language_modules(
     declared.iter().all(|fqn| passes.contains(fqn))
 }
 
-/// True when a checkout-relative path is the tool-owned top-level `apg/` layout
-/// itself or anything below it — config, layers and transient state, never
-/// authored source. The structural scanner prunes that directory at the scan
-/// root and the ingestor blacklists it, so such a tracked entry never carries a
-/// fact unit: it must neither demand one (warm completeness) nor contribute
-/// FQNs (the universes). Only the FIRST component is matched, so a source tree
-/// legitimately named `apg` deeper in the repo (`src/apg/...`) is untouched.
+/// True when a checkout-relative path never carries a fact unit: either the
+/// tool-owned top-level `apg/` layout itself or anything below it — config,
+/// layers and transient state, never authored source — or any path with a
+/// `.terraform` segment in any letter case (`.Terraform` included). The
+/// structural scanner prunes the `apg/` directory at the scan root and the
+/// ingestor blacklists it; structlib, terraformlib, biceplib, pslib, cobollib
+/// and the Rust discovery walk prune a `.terraform` segment in any letter case,
+/// the other code frontends prune every dot-directory, and the agent frontend
+/// reads only `.opencode/agents` children, so no unit is ever emitted for
+/// either path: it must neither demand one (warm completeness) nor contribute
+/// FQNs (the universes). Only the FIRST component of `apg/` is matched, so a
+/// source tree legitimately named `apg` deeper in the repo (`src/apg/...`) is
+/// untouched; a `.terraform` segment matches at any depth.
 fn tool_owned_layout(rel: &str) -> bool {
-    rel == "apg" || rel.starts_with("apg/")
+    rel == "apg"
+        || rel.starts_with("apg/")
+        || rel
+            .split('/')
+            .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
 }

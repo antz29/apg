@@ -13,11 +13,14 @@ use super::prepare::State;
 ///
 /// `targets_rel` is the FINAL re-emission target set (checkout-relative)
 /// — the SAME set that drove the DB splice, threaded through and never
-/// re-derived. On the incremental path
-/// (non-empty) only the re-emitted/target files' units are (re)written; on a
-/// full scan (empty) every located file's unit is written so the shared store
-/// stays complete and reusable. A target the assembled graph does not carry is
-/// skipped — a stale unit would be a correctness bug, not a saving.
+/// re-derived. `delta` is the explicit delta-mode discriminator, chosen
+/// independently of `targets_rel.is_empty()`: on the delta path only the
+/// re-emitted/target files' units are (re)written and the stored state is
+/// merged — with an empty target set the merge is a no-op that keeps the
+/// stored `deps`/`signatures`/`overloads` untouched; on a full scan every
+/// located file's unit is written so the shared store stays complete and
+/// reusable. A target the assembled graph does not carry is skipped — a stale
+/// unit would be a correctness bug, not a saving.
 ///
 /// This function's work ends at the one record commit
 /// ([`FactStore::save_index`]). The post-commit hand-off is the **scan driver's**
@@ -26,6 +29,7 @@ use super::prepare::State;
 /// reachability collector ([`crate::cache::gc::collect`]) in the collector's
 /// own, so the ingest-assembly window performs no whole-store collection. Both
 /// are best-effort — the scan is already durably recorded by then.
+#[allow(clippy::too_many_arguments)]
 pub fn record(
     store_root: &Path,
     cache_key: &CacheKey,
@@ -34,6 +38,7 @@ pub fn record(
     manifest: &Manifest,
     sha: &str,
     targets_rel: &BTreeSet<String>,
+    delta: bool,
 ) -> anyhow::Result<()> {
     let writer_root = scan_root.to_string_lossy().into_owned();
     let mut store = FactStore::at(store_root.to_path_buf()).load();
@@ -41,24 +46,24 @@ pub fn record(
     // The delta path merges the target-only graph into the stored baseline
     // state, so read that baseline BEFORE the first write holds the store gate:
     // a second store open would contend on `facts.lock`.
-    let mut delta_state = if targets_rel.is_empty() {
-        None
-    } else {
+    let mut delta_state = if delta {
         Some(State::load(store_root, scan_root))
+    } else {
+        None
     };
     // The delta path writes only the changed refs rows, so it diffs against the
     // stored refs — read here too, before the first write holds the gate.
-    let stored_refs = if targets_rel.is_empty() {
-        BTreeMap::new()
-    } else {
+    let stored_refs = if delta {
         store.refs(id)
+    } else {
+        BTreeMap::new()
     };
 
     // Per-file fact units for every located file in the assembled graph, derived
     // from ONE per-file index rather than an `O(F*(N+E))`
     // per-file graph scan.
     let index = FileIndex::build(graph);
-    let full_scan = targets_rel.is_empty();
+    let full_scan = !delta;
     let mut files: BTreeSet<String> = BTreeSet::new();
     for node in graph.nodes.values() {
         if let Some(loc) = &node.location {
@@ -119,9 +124,10 @@ pub fn record(
                 .scaffolding(lang, cache_key, &previous)
                 .unwrap_or_default();
             let merged = merge_scaffolding(stored.clone(), delta, targets_rel);
-            // A one-file body edit merges to the stored record: writing it back
-            // would re-encode an O(files) body for a no-op, so skip it.
-            if merged != stored {
+            // A one-file body edit merges to the stored record, but the digest
+            // still moved: re-key the row under the current digest so a skipped
+            // language's replay finds it instead of promoting every file.
+            if merged != stored || digest != previous {
                 store.put_scaffolding(lang, &merged, cache_key, &digest)?;
             }
         }

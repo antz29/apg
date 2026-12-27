@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "present-languages-maps-paths-verbatim",
+  "body": "`present_languages` maps whatever paths the caller passes verbatim — it does not prune the top-level `apg/` layout or config-ignored paths; callers must pass the scan's present-file list. Upgrade if a second caller needs filtering built in.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.frontends.present_languages",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

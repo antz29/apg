@@ -69,6 +69,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.cache.factstore.FactStore.candidate",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.skipped-language-reuse",
+      "properties": {}
     }
   ],
   "in": [

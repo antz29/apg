@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "warm-tool-owned-predicate-has-no-unit-test",
+  "body": "The `tool_owned_layout` fact-unit-less predicate has no dedicated unit test: it is exercised indirectly through the warm-path and gate suites. Upgrade by adding a pure unit decision table over the predicate (the `apg` layout first-component match, any `.terraform` segment case-insensitive, ordinary paths) when the warm path's predicate set next changes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.warm.tool_owned_layout",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

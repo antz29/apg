@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "scan-driver",
-  "body": "The scan orchestrator: the scan and project-start path choosing full or incremental work, the frontends, the delta graph handed to the splice, the warm assembly, branch-database seeding by copy, and the cache-key classification identity.",
+  "body": "The scan orchestrator: chooses full or incremental work, selects each phase's language spawn set and skipped-language reuse, and drives the frontends, delta graph to the splice, warm assembly, seeded copy, and cache-key classification identity.",
   "properties": {},
   "out": [
     {
@@ -193,6 +193,16 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.pipeline.run_pipeline_impl",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.language-spawn-selection",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.skipped-language-reuse",
       "properties": {}
     }
   ],

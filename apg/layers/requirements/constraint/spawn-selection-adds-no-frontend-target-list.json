@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "spawn-selection-adds-no-frontend-target-list",
+  "body": "Per-language spawn selection adds no target list to the frontend protocol: a spawned frontend still walks the ignore-scoped base tree itself and emits its whole stream, so the language selection lives in the core alone.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

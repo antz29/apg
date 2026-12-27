@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "per-phase-spawn-set-follows-the-targets",
+  "body": "On a changed-tree scan, each phase hands the frontend pool only the installed frontends whose language owns a target in that phase's target set: stage 1 the stage-1 targets, stage 2 the signature-cascade and whole-language targets.",
+  "properties": {
+    "feature": "scan-spawn-changed-languages"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-spawn-selection",
+      "properties": {}
+    }
+  ]
+}

@@ -139,6 +139,56 @@
       "kind": "requires",
       "target": "requirements.requirement.deleted-code-claim-scan-completes",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.changed-language-scan-spawns-only-targeted-frontends",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.changed-language-set-is-manifest-diff-union-git-delta",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.frontend-manifest-claim-selects-its-language",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.first-or-forced-scan-spawns-present-languages",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.per-phase-spawn-set-follows-the-targets",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.skipped-language-facts-survive-from-the-store",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.skipped-language-scaffolding-replays-on-the-same-verdict",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.spawned-stream-and-scope-stay-aligned",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.changed-language-scan-equals-forced-rebuild",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.spawn-verdict-is-a-pure-decision-table",
+      "properties": {}
     }
   ],
   "in": []

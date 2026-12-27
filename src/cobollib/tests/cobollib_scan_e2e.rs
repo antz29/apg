@@ -374,6 +374,24 @@ mod e2e {
                 "END PROGRAM SUB-B.",
             ]),
         );
+        scratch.write(
+            ".terraform/hidden.cbl",
+            &source(&[
+                ">>SOURCE FREE",
+                "IDENTIFICATION DIVISION.",
+                "PROGRAM-ID. HIDDEN.",
+                "END PROGRAM HIDDEN.",
+            ]),
+        );
+        scratch.write(
+            ".Terraform/hidden2.cbl",
+            &source(&[
+                ">>SOURCE FREE",
+                "IDENTIFICATION DIVISION.",
+                "PROGRAM-ID. HIDDEN2.",
+                "END PROGRAM HIDDEN2.",
+            ]),
+        );
         let out = run(&scratch.root, &[]);
         assert!(out.status.success(), "{:?}", stderr_lines(&out));
         let recs = records(&out);
@@ -385,6 +403,13 @@ mod e2e {
             assert!(
                 files.iter().any(|r| path_ends(r, name)),
                 "no File for {name}: {files:?}"
+            );
+        }
+        // A `.terraform` directory is pruned case-insensitively, so neither hidden file is claimed.
+        for name in ["hidden.cbl", "hidden2.cbl"] {
+            assert!(
+                !files.iter().any(|r| path_ends(r, name)),
+                "unexpected File for pruned {name}: {files:?}"
             );
         }
         // A source nested below the base is parented to its module, the base to the root module.

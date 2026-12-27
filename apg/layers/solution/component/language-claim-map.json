@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "language-claim-map",
-  "body": "The scan driver's incremental language-of map, assigning each file extension to exactly one language stream.",
+  "body": "The scan driver's claim map: `language_of` assigns each path to one stream, and the frontend-manifest claim selector adds a manifest's language — go.mod/go.work go, Cargo.toml rust, package.json ts, .sln/.csproj csharp, .sqlproj sql.",
   "properties": {},
   "out": [
     {
@@ -38,6 +38,11 @@
     {
       "kind": "realises",
       "target": "domain.service.bicep-source-classification",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.language-spawn-selection",
       "properties": {}
     }
   ],

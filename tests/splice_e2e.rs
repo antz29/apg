@@ -1372,9 +1372,10 @@ fn labels_at(graph: &BTreeSet<String>, fqn: &str) -> Vec<&'static str> {
 
 /// Scratch ps repo (`files`, `apg init` committed, full main scan, project
 /// `demo` started); in the worktree, adding+committing `added` moves `fqn`
-/// from label `old` to `new`. The whole-base incremental re-scan takes the
-/// full-load fallback (never the splice), leaving only `new` at `fqn` and
-/// equalling an `apg scan . --force` of the same tree.
+/// from label `old` to `new`. The ps-only incremental re-scan spawns only the
+/// ps frontend (the misc `.gitignore`/`.gitattributes` skipped and reused) and
+/// takes the splice path, leaving only `new` at `fqn` and equalling an
+/// `apg scan . --force` of the same tree.
 fn ps_label_change_splices_like_force(
     tag: &str,
     files: &[(&str, &str)],
@@ -1417,24 +1418,32 @@ fn ps_label_change_splices_like_force(
     std::fs::write(&path, added.1).unwrap();
     apg::testutil::wt_commit(&wt, &[added.0], "label-changing add");
     let incremental = stderr(apg_ok(&wt, home_s, &["scan", "."]));
+    let spawns: Vec<&str> = incremental
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("[scan] running ")
+                .and_then(|r| r.strip_suffix(" frontend..."))
+        })
+        .collect();
     assert!(
-        incremental.contains(
-            "[load] full-load fallback: re-emitted file scope covers the whole base — \
-             skipping the splice"
-        ),
-        "the whole-base incremental re-scan must take the full-load fallback: {incremental}"
+        !spawns.is_empty() && spawns.iter().all(|l| *l == "ps"),
+        "the ps-only edit must spawn only the ps frontend; misc is skipped and reused: \
+         {incremental}"
     );
     assert!(
-        !spliced(&incremental)
-            && !incremental.contains("[load] splice:")
-            && incremental.contains("[load] writing parquet load files"),
-        "the whole-base incremental re-scan must full-load, never splice: {incremental}"
+        spliced(&incremental) && incremental.contains("[load] splice:"),
+        "the ps-only incremental re-scan must take the splice path: {incremental}"
+    );
+    assert!(
+        !incremental.contains("[load] full-load fallback")
+            && !incremental.contains("[load] writing parquet load files"),
+        "the ps-only incremental re-scan must splice, never full-load: {incremental}"
     );
     let after = located_code_graph(&wt);
     assert_eq!(
         labels_at(&after, fqn),
         [new],
-        "after the full-load fallback {fqn} is one {new} node, no stale {old}"
+        "after the splice {fqn} is one {new} node, no stale {old}"
     );
 
     assert!(
@@ -1445,9 +1454,9 @@ fn ps_label_change_splices_like_force(
     assert_eq!(
         after.difference(&full).collect::<Vec<_>>(),
         Vec::<&String>::new(),
-        "fallback-only rows (a --force rebuild lacks them)"
+        "splice-only rows (a --force rebuild lacks them)"
     );
-    assert_eq!(after, full, "the fallback code graph equals --force");
+    assert_eq!(after, full, "the spliced code graph equals --force");
 
     let _ = std::fs::remove_dir_all(&repo.root);
     let _ = std::fs::remove_dir_all(&home);
@@ -1566,9 +1575,11 @@ fn row_diff(
 /// while leaving the store's per-worktree manifest and scan rows intact — the
 /// store's own **documented cache-miss path**: a registered root that is no
 /// longer a live checkout makes every unit unreachable to the collector, and
-/// the next scan re-derives them. An UNCHANGED file is not a re-emission
-/// target, though, so a scan that falls back to a full re-assembly has no facts
-/// to splice for it. Returns the number of units reclaimed.
+/// the next scan re-derives them. A full reclaim leaves every unit-less file
+/// unchanged and `prepare_impl` promotes them all into the target set, so the
+/// scan spawns every installed present-file language and the whole-base scope
+/// gate takes the full-load fallback before any seed refusal. Returns the
+/// number of units reclaimed.
 fn reclaim_cached_units(apg_root: &Path, wt: &Path) -> usize {
     let store = apg::cache::FactStore::resolve(apg_root).expect("resolve the shared fact store");
     let id = apg::cache::worktree_id(wt);
@@ -3767,10 +3778,12 @@ mod e2e {
     /// `Record::PlannedNode` declarations into the DB as `planned` code rows
     /// (`artifacts::write_jsonl_and_reingest`, read-your-writes), which is the
     /// seed state the scan must realize. Landing the declarations then drives
-    /// a whole-base incremental scan — the spawned frontends re-emit the whole
-    /// base, so it takes the full-load fallback (`[load] full-load fallback:
-    /// re-emitted file scope covers the whole base — skipping the splice` on
-    /// stderr, full-load lines, never `[load] splice:`) — the delta
+    /// a changed-tree incremental scan: the Rust-only edit spawns only the rust
+    /// frontend (the toml manifests and misc `.gitignore`/`.gitattributes`
+    /// streams skipped and reused) and the re-emitted rust scope no longer
+    /// covers the whole base, so the CLI delta takes the splice path instead of
+    /// the whole-base full-load fallback (`[load] splice:` / `full load
+    /// skipped` on stderr, never the fallback line) — the delta
     /// selection/realization seam this matrix evidence-gates.
     ///
     /// Scratch /tmp repo + candidate binary only
@@ -3961,9 +3974,10 @@ mod e2e {
             "implement the planned nodes",
         );
 
-        // The localized re-scan takes the whole-base full-load fallback against
-        // the seeded DB: the spawned frontends re-emit the whole base, so the
-        // gate skips the splice and re-loads the assembled full graph.
+        // The Rust-only re-scan spawns only the rust frontend (the toml
+        // manifests and misc `.gitignore`/`.gitattributes` skipped and reused)
+        // and the re-emitted rust scope no longer covers the whole base, so the
+        // delta splices against the seeded DB.
         let rescan = run(&wt, &["scan", "."]);
         let rescan_err = String::from_utf8_lossy(&rescan.stderr).into_owned();
         assert!(
@@ -3971,20 +3985,24 @@ mod e2e {
             "the realization scan must take the incremental delta dispatch: {rescan_err}"
         );
         assert!(
-            rescan_err.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the realization scan must take the whole-base full-load fallback: {rescan_err}"
+            rescan_err.contains("[scan] running rust frontend")
+                && !rescan_err.contains("[scan] running toml frontend")
+                && !rescan_err.contains("[scan] running misc frontend"),
+            "the Rust-only edit must spawn only the rust frontend; toml and misc are \
+             skipped and reused: {rescan_err}"
         );
         assert!(
-            !rescan_err.contains("[load] splice:")
-                && !rescan_err.contains("full load skipped")
-                && rescan_err.contains("[load] writing parquet load files"),
-            "the realization scan must full-load, never splice: {rescan_err}"
+            rescan_err.contains("[load] splice:") && rescan_err.contains("full load skipped"),
+            "the re-emitted rust scope no longer covers the whole base, so the delta must \
+             splice: {rescan_err}"
+        );
+        assert!(
+            !rescan_err.contains("[load] full-load fallback")
+                && !rescan_err.contains("[load] writing parquet load files"),
+            "the spliced delta must never take a full load: {rescan_err}"
         );
 
-        // Post-fallback: the DB row itself is realized — status cleared, location
+        // Post-splice: the DB row itself is realized — status cleared, location
         // filled, FQN kept at its own label. `want_path` is the row's own path
         // identity per kind: the repo-relative File FQN for a File, the owning
         // file for a Struct/Function, and empty for the location-less Module.
@@ -4000,7 +4018,7 @@ mod e2e {
         ] {
             let Some(row) = db_row(&db_path, kind, fqn) else {
                 failures.push(format!(
-                    "{kind} `{fqn}`: FQN not kept — absent from the post-fallback DB"
+                    "{kind} `{fqn}`: FQN not kept — absent from the post-splice DB"
                 ));
                 continue;
             };
@@ -4019,15 +4037,15 @@ mod e2e {
                 ),
             };
             evidence.push(format!(
-                "{kind} `{fqn}` post-fallback: status={status:?} path={path:?} lines={sl}..{el}"
+                "{kind} `{fqn}` post-splice: status={status:?} path={path:?} lines={sl}..{el}"
             ));
-            // Every kind's seeded placeholder is cleared by the full-load
+            // Every kind's seeded placeholder is cleared by the spliced
             // assembly: the located kinds through the path-based selection, the
             // Module through the Phase-7 seed-row heal once the assembled graph
             // holds the real declaration.
             if !status.is_empty() {
                 failures.push(format!(
-                    "{kind} `{fqn}`: status {status:?}, want \"\" — the full-load assembly \
+                    "{kind} `{fqn}`: status {status:?}, want \"\" — the spliced assembly \
                      must clear the planned placeholder"
                 ));
             }
@@ -4046,12 +4064,12 @@ mod e2e {
         }
         assert!(
             failures.is_empty(),
-            "whole-base full-load fallback planned-node realization matrix (pre-fix evidence):\n{}\nfailures:\n{}",
+            "spliced planned-node realization matrix (pre-fix evidence):\n{}\nfailures:\n{}",
             evidence.join("\n"),
             failures.join("\n")
         );
         println!(
-            "whole-base full-load fallback planned-node realization matrix:\n{}",
+            "spliced planned-node realization matrix:\n{}",
             evidence.join("\n")
         );
 
@@ -4071,10 +4089,14 @@ mod e2e {
     ///
     /// One planned `Module`, `File`, `Struct` and `Function` is declared, every
     /// family is projected onto each placeholder, the declaration is landed,
-    /// and the whole-base incremental scan takes the full-load fallback (the
-    /// spawned frontends re-emit the whole base, so it never splices). Each
+    /// and the changed-tree incremental scan spawns only the rust frontend (the
+    /// toml manifests, misc `.gitignore`/`.gitattributes` and the unchanged
+    /// agent definition skipped and reused) and the re-emitted rust scope no
+    /// longer covers the whole base, so the CLI delta takes the splice path
+    /// instead of the whole-base full-load fallback (`[load] splice:` / `full
+    /// load skipped` on stderr, never the fallback line). Each
     /// family is queried BOTH before the scan (the edge really was keyed on the
-    /// planned FQN — so a post-fallback miss is a DROP, never a fixture that
+    /// planned FQN — so a post-splice miss is a DROP, never a fixture that
     /// never authored it) and after: every kind's node is realized (`status:
     /// planned` cleared) — the located kinds through the path-based selection,
     /// the location-less Module through the seed-row heal once the assembled
@@ -4483,7 +4505,7 @@ mod e2e {
                 if !hit {
                     failures.push(format!(
                         "{label} `{fqn}`: the {family} edge was never projected onto the \
-                         planned placeholder — the fixture is wrong, not the fallback"
+                         planned placeholder — the fixture is wrong, not the splice"
                     ));
                 }
                 pre.insert((fqn.to_string(), family), hit);
@@ -4498,7 +4520,7 @@ mod e2e {
         );
 
         // --- Land the declarations at the planned FQNs and take the
-        // whole-base full-load fallback.
+        // per-language incremental splice.
         std::fs::write(
             wt.join("src/lib.rs"),
             "pub mod widget;\n\npub struct Placeholder;\n\npub fn placeholder() -> i32 { 0 }\n",
@@ -4515,8 +4537,10 @@ mod e2e {
             "implement the planned nodes",
         );
 
-        // The spawned frontends re-emit the whole base, so the gate skips the
-        // splice and re-loads the assembled full graph instead.
+        // The Rust-only re-scan spawns only the rust frontend (the toml
+        // manifests, misc `.gitignore`/`.gitattributes` and the unchanged agent
+        // definition skipped and reused) and the re-emitted rust scope no longer
+        // covers the whole base, so the delta splices against the seeded DB.
         let rescan = run(&wt, &["scan", "."]);
         let rescan_err = String::from_utf8_lossy(&rescan.stderr).into_owned();
         assert!(
@@ -4524,20 +4548,25 @@ mod e2e {
             "the realization scan must take the incremental delta dispatch: {rescan_err}"
         );
         assert!(
-            rescan_err.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the realization scan must take the whole-base full-load fallback: {rescan_err}"
+            rescan_err.contains("[scan] running rust frontend")
+                && !rescan_err.contains("[scan] running toml frontend")
+                && !rescan_err.contains("[scan] running misc frontend")
+                && !rescan_err.contains("[scan] running agent frontend"),
+            "the Rust-only edit must spawn only the rust frontend; toml, misc and agent are \
+             skipped and reused: {rescan_err}"
         );
         assert!(
-            !rescan_err.contains("[load] splice:")
-                && !rescan_err.contains("full load skipped")
-                && rescan_err.contains("[load] writing parquet load files"),
-            "the realization scan must full-load, never splice: {rescan_err}"
+            rescan_err.contains("[load] splice:") && rescan_err.contains("full load skipped"),
+            "the re-emitted rust scope no longer covers the whole base, so the delta must \
+             splice: {rescan_err}"
+        );
+        assert!(
+            !rescan_err.contains("[load] full-load fallback")
+                && !rescan_err.contains("[load] writing parquet load files"),
+            "the spliced delta must never take a full load: {rescan_err}"
         );
 
-        // --- Post-fallback: every family must resolve at its FQN. A miss is a
+        // --- Post-splice: every family must resolve at its FQN. A miss is a
         // DROP: the edge was there pre-scan. Every kind's node is realized
         // (status cleared), so its families carry the status guard.
         let mut verdicts: Vec<String> = Vec::new();
@@ -4561,7 +4590,7 @@ mod e2e {
                 if was && !hit {
                     failures.push(format!(
                         "{label} `{fqn}`: the {family} edge was keyed on the planned node but did \
-                         NOT resolve to the realized node after the fallback (DROPPED)"
+                         NOT resolve to the realized node after the splice (DROPPED)"
                     ));
                 }
             }
@@ -4594,13 +4623,15 @@ mod e2e {
     ///
     /// 1. a FULL load (the branch database is removed, so the scan cannot
     ///    splice), and
-    /// 2. an incremental whole-base scan that changes only `src/lib.rs` and a
+    /// 2. a per-language incremental scan that changes only `src/lib.rs` and a
     ///    new `src/realized.rs` — files unrelated to the still-planned module —
-    ///    which takes the full-load fallback (the spawned frontends re-emit
-    ///    the whole base, so it never splices).
+    ///    which spawns only the rust frontend (the toml manifests, misc
+    ///    `.gitignore`/`.gitattributes` and the unchanged agent definition are
+    ///    skipped and reused) and splices (the re-emitted rust scope no longer
+    ///    covers the whole base).
     ///
     /// Both snapshots must equal the pre-build snapshot byte for byte. In the
-    /// SAME fallback a second planned, LOCATED FQN
+    /// SAME splice scan a second planned, LOCATED FQN
     /// (`rust.never-landed.realized.compute`) whose declaration lands must
     /// REALIZE — status cleared, location filled, FQN kept at its own label —
     /// proving the still-planned exclusion did not overreach into the
@@ -5009,9 +5040,11 @@ mod e2e {
             after_full.join("\n")
         );
 
-        // --- Build path 2: an incremental whole-base scan changing unrelated
-        // files. The spawned frontends re-emit the whole base, so the gate
-        // skips the splice and takes the full-load fallback instead.
+        // --- Build path 2: a per-language incremental scan changing unrelated
+        // files. The Rust-only edit spawns only the rust frontend (the toml
+        // manifests, misc `.gitignore`/`.gitattributes` and the unchanged agent
+        // definition skipped and reused) and the re-emitted rust scope no
+        // longer covers the whole base, so the delta splices.
         // `src/lib.rs` + the new `src/realized.rs` land the second planned FQN;
         // neither file belongs to the still-planned Module.
         std::fs::write(
@@ -5036,31 +5069,36 @@ mod e2e {
             "the follow-on scan must take the incremental delta dispatch: {rescan_err}"
         );
         assert!(
-            rescan_err.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the follow-on scan must take the whole-base full-load fallback: {rescan_err}"
+            rescan_err.contains("[scan] running rust frontend")
+                && !rescan_err.contains("[scan] running toml frontend")
+                && !rescan_err.contains("[scan] running misc frontend")
+                && !rescan_err.contains("[scan] running agent frontend"),
+            "the Rust-only edit must spawn only the rust frontend; toml, misc and agent are \
+             skipped and reused: {rescan_err}"
         );
         assert!(
-            !rescan_err.contains("[load] splice:")
-                && !rescan_err.contains("full load skipped")
-                && rescan_err.contains("[load] writing parquet load files"),
-            "the follow-on scan must full-load, never splice: {rescan_err}"
+            rescan_err.contains("[load] splice:") && rescan_err.contains("full load skipped"),
+            "the re-emitted rust scope no longer covers the whole base, so the delta must \
+             splice: {rescan_err}"
         );
-        let after_fallback = snapshot(&db_path, GHOST_MODULE);
+        assert!(
+            !rescan_err.contains("[load] full-load fallback")
+                && !rescan_err.contains("[load] writing parquet load files"),
+            "the spliced delta must never take a full load: {rescan_err}"
+        );
+        let after_splice = snapshot(&db_path, GHOST_MODULE);
         assert_eq!(
-            after_fallback,
+            after_splice,
             before,
-            "an incremental whole-base scan taking the full-load fallback and changing \
-             unrelated files must leave a no-code still-planned Module's row and every \
-             incident/outgoing edge byte-identical\n\
+            "an incremental scan splicing on a Rust-only edit and changing unrelated files \
+             must leave a no-code still-planned Module's row and every incident/outgoing \
+             edge byte-identical\n\
              before:\n{}\nafter:\n{}",
             before.join("\n"),
-            after_fallback.join("\n")
+            after_splice.join("\n")
         );
 
-        // --- The same fallback scan must still realize the landed LOCATED FQN:
+        // --- The same splice scan must still realize the landed LOCATED FQN:
         // the planned placeholder is gone, the real node keeps the FQN with its
         // status cleared and its location filled.
         let db = Database::new(&db_path, fixture_db_config().read_only(true)).unwrap();
@@ -5079,7 +5117,7 @@ mod e2e {
         let row = rows.first().unwrap_or_else(|| {
             panic!(
                 "the landed planned Function `{LANDING_FUNCTION}` is absent from the \
-                 post-fallback DB — its FQN was not kept"
+                 post-splice DB — its FQN was not kept"
             )
         });
         let status = cell(row, 0);
@@ -5628,11 +5666,11 @@ mod e2e {
     /// `copy` Uses edge to a statement-only copybook. `lib/STMTS.cpy` holds
     /// procedure statements only (no declarations), so `CODE_REL_PAIRS` must
     /// admit the Struct→File pair for the edge to survive the rescan. Both
-    /// programs COPY it: the spawned frontends re-emit the whole base, so a
-    /// copybook-only edit and a program-only edit each take the full-load
-    /// fallback (never the splice), re-emitting both edges or leaving the
-    /// other program's edge untouched, and every post-scan state equals a
-    /// `--force` full rebuild.
+    /// programs COPY it: each COBOL-only edit spawns only the cobol frontend
+    /// (the misc `.gitignore`/`.gitattributes` skipped and reused) and takes
+    /// the splice path instead of the whole-base full-load fallback,
+    /// re-emitting both edges or leaving the other program's edge untouched,
+    /// and every post-scan state equals a `--force` full rebuild.
     ///
     /// Scratch /tmp repo + candidate binary + spawned cobol frontend: real I/O,
     /// so this is `#[ignore]`d e2e (`global.constraint.test-tier-boundaries`).
@@ -5708,25 +5746,31 @@ mod e2e {
             log.contains("full load skipped")
         }
 
-        /// Assert a whole-base delta scan took the full-load fallback, never
-        /// the splice, and full-loaded the graph.
-        fn assert_full_load_fallback(label: &str, log: &str) {
+        /// Assert a COBOL-only delta scan spawned only the cobol frontend and
+        /// took the splice path, never the whole-base full-load fallback.
+        fn assert_cobol_splice(label: &str, log: &str) {
+            let spawns: Vec<&str> = log
+                .lines()
+                .filter_map(|l| {
+                    l.strip_prefix("[scan] running ")
+                        .and_then(|r| r.strip_suffix(" frontend..."))
+                })
+                .collect();
+            assert!(
+                !spawns.is_empty() && spawns.iter().all(|l| *l == "cobol"),
+                "{label}: a COBOL-only edit must spawn only the cobol frontend: {log}"
+            );
             assert!(
                 log.contains("[scan] incremental:"),
                 "{label}: the scan must take the incremental delta dispatch: {log}"
             );
             assert!(
-                log.contains(
-                    "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                     skipping the splice"
-                ),
-                "{label}: the whole-base scan must take the full-load fallback: {log}"
+                spliced(log) && log.contains("[load] splice:"),
+                "{label}: the cobol-only delta must take the splice path: {log}"
             );
             assert!(
-                !log.contains("[load] splice:")
-                    && !log.contains("full load skipped")
-                    && log.contains("[load] writing parquet load files"),
-                "{label}: the whole-base scan must full-load, never splice: {log}"
+                !log.contains("[load] full-load fallback"),
+                "{label}: the cobol-only delta must never take the full-load fallback: {log}"
             );
         }
 
@@ -5776,8 +5820,8 @@ mod e2e {
         let wt = repo.root.join("apg").join(".worktrees").join("demo");
         assert_copy_edges("branch seed", &uses_rows(&wt, &home_s));
 
-        // (1) Copybook-only edit: the whole-base re-scan takes the full-load
-        // fallback and keeps both copy edges to the statement-only copybook.
+        // (1) Copybook-only edit: the re-scan spawns only the cobol frontend,
+        // splices, and keeps both copy edges to the statement-only copybook.
         std::fs::write(
             wt.join("lib/STMTS.cpy"),
             "           DISPLAY 'S'.\n           DISPLAY 'T'.\n",
@@ -5789,12 +5833,12 @@ mod e2e {
             "append a statement to the copybook",
         );
         let log1 = scan_log(&wt, &home_s, &[]);
-        assert_full_load_fallback("copybook re-scan", &log1);
+        assert_cobol_splice("copybook re-scan", &log1);
         let after_copybook = uses_rows(&wt, &home_s);
         assert_copy_edges("copybook rescan", &after_copybook);
 
-        // (2) Program-only edit to A.cob: the re-scan full-loads again, and B's
-        // copy edge is untouched.
+        // (2) Program-only edit to A.cob: the re-scan spawns only the cobol
+        // frontend and splices again, and B's copy edge is untouched.
         std::fs::write(
             wt.join("A.cob"),
             PROG_A.replace(
@@ -5805,7 +5849,7 @@ mod e2e {
         .unwrap();
         wt_commit(&wt, &["A.cob"], "edit only the first program");
         let log2 = scan_log(&wt, &home_s, &[]);
-        assert_full_load_fallback("program re-scan", &log2);
+        assert_cobol_splice("program re-scan", &log2);
         let after_program = uses_rows(&wt, &home_s);
         assert_copy_edges("program rescan", &after_program);
         assert_eq!(
@@ -5832,11 +5876,15 @@ mod e2e {
 
     /// A program Struct's Struct-to-File `copy` Uses edge to
     /// a statement-only copybook survives a spec-only delta rescan: the
-    /// changed-tree incremental scan runs every installed frontend over the
-    /// whole base (cobol included, so it re-emits its whole stream), the
-    /// whole-base scope gate takes the full-load fallback instead of the
-    /// splice, and the fallback re-assembles the full graph — equal to the full
-    /// scan and to a `--force` rebuild.
+    /// changed-tree incremental scan spawns only the json structural frontend
+    /// (the hand-written node file's language — cobol and every other installed
+    /// frontend are skipped and their facts reused), so the copy edges survive
+    /// from the reused cobol cached facts. The re-emitted one-target scope no
+    /// longer fires the whole-base scope gate, but the scan still cannot
+    /// splice: the new `global.constraint.cobol-warm-copy` authored row is
+    /// absent from the seed database, so `seed_checked` refuses with
+    /// `UnrepresentedAuthored` and the full-load fallback re-assembles the full
+    /// graph — equal to the full scan and to a `--force` rebuild.
     ///
     /// Scratch /tmp repo + candidate binary + spawned cobol frontend: real I/O,
     /// so this is `#[ignore]`d e2e.
@@ -5910,11 +5958,14 @@ mod e2e {
         assert_copy("(1) full scan", &full);
 
         // (2) A spec-only delta (one hand-written durable node file, no COBOL
-        // change): every installed frontend runs over the whole base, so cobol
-        // re-emits its whole stream (no per-language skip); the whole-base
-        // scope gate skips the splice and the full-load fallback re-assembles
-        // the full graph — the copy edges survive from cobol's fresh stream,
-        // not a cached-fact replay.
+        // change): the node file's `.json` language selects only the json
+        // structural frontend (cobol and the other installed frontends are
+        // skipped and their facts reused), and the re-emitted one-target scope
+        // does not cover the whole base. The new authored Constraint row is
+        // absent from the seed database, so the seed guard refuses
+        // (`UnrepresentedAuthored`) and the full-load fallback re-assembles the
+        // full graph — both copy edges survive from the reused cobol cached
+        // facts.
         let layers_dir = wt.join("apg/layers/global/constraint");
         std::fs::create_dir_all(&layers_dir).unwrap();
         std::fs::write(
@@ -5925,21 +5976,26 @@ mod e2e {
         let log2 = scan(&wt, &home_s, &[]);
         for line in [
             "[scan] incremental:",
-            "[scan] running cobol frontend",
-            "[load] full-load fallback: re-emitted file scope covers the whole base — skipping the splice",
+            "[scan] running json frontend",
+            "[load] splice: rebuild-scan `splice`: previous db.lbug does not represent the assembled graph's authored/transient rows",
             "[load] full-load fallback: re-assembling the full graph",
         ] {
             assert!(log2.contains(line), "(2) log must contain `{line}`: {log2}");
         }
         assert!(
-            !log2.contains("[load] splice:")
+            !log2.contains("[scan] running cobol frontend"),
+            "(2) the spec-only delta must skip the cobol frontend and reuse its facts: {log2}"
+        );
+        assert!(
+            !log2
+                .contains("[load] full-load fallback: re-emitted file scope covers the whole base")
                 && !log2.contains("full load skipped")
                 && log2.contains("[load] writing parquet load files"),
-            "(2) the whole-base spec-only delta must full-load, never splice: {log2}"
+            "(2) the seed-guard spec-only delta must full-load, never splice: {log2}"
         );
         assert!(
             !log2.contains("no changed targets"),
-            "(2) a changed-tree scan must not skip any language: {log2}"
+            "(2) the changed-tree scan must not skip the changed language: {log2}"
         );
         let warm = copy_rows(&wt, &home_s);
         assert_copy("(2) warm reassembly", &warm);
@@ -5951,12 +6007,16 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// SQL Uses-edge `kind` properties survive a whole-base delta re-scan
-    /// (the full-load fallback, never the splice) and the warm cached-fact
-    /// reassembly (`splice_cached` behind a missing seed db.lbug), each equal
-    /// to the full scan and a `--force` rebuild; and a property-less Rust Uses
-    /// edge stores exactly `"{}"` (never `""`/NULL) after a whole-base delta
-    /// rescan, byte-equal to a `--force` rebuild.
+    /// SQL Uses-edge `kind` properties survive a per-language delta re-scan —
+    /// the `Other.sql`-only edit spawns only the sql frontend (the `.sqlproj`
+    /// xml and misc `.gitignore`/`.gitattributes` skipped and reused) and takes
+    /// the splice path, never the whole-base full-load fallback — and the warm
+    /// cached-fact reassembly (`splice_cached` behind a missing seed db.lbug),
+    /// each equal to the full scan and a `--force` rebuild; and a property-less
+    /// Rust Uses edge stores exactly `"{}"` (never `""`/NULL) after a Rust-only
+    /// delta rescan (only the rust frontend spawned, Cargo.toml toml and misc
+    /// skipped and reused, the splice path taken), byte-equal to a `--force`
+    /// rebuild.
     ///
     /// Scratch /tmp repos + candidate binary + spawned sql/rust frontends:
     /// real I/O, so this is `#[ignore]`d e2e.
@@ -6030,8 +6090,9 @@ mod e2e {
             "(1) NULL properties: {full:#?}"
         );
 
-        // (2) Other.sql-only edit: the whole-base delta takes the full-load
-        // fallback and keeps every edge's properties.
+        // (2) Other.sql-only edit: only the sql frontend spawns (xml/misc
+        // skipped and reused), the delta splices, and every edge's properties
+        // survive.
         std::fs::write(
             wt.join("Db/Other.sql"),
             "CREATE TABLE dbo.Other (Id INT, Name INT)\nGO\n",
@@ -6040,17 +6101,21 @@ mod e2e {
         wt_commit(&wt, &["Db/Other.sql"], "edit only Other.sql");
         let log2 = sql_scan(&wt, &home_s, &[]);
         assert!(
-            log2.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "(2) must take the full-load fallback: {log2}"
+            log2.contains("[scan] running sql frontend")
+                && !log2.contains("[scan] running xml frontend")
+                && !log2.contains("[scan] running misc frontend"),
+            "(2) the Other.sql-only edit must spawn only the sql frontend; xml and misc are \
+             skipped and reused: {log2}"
         );
         assert!(
-            !log2.contains("[load] splice:")
-                && !log2.contains("full load skipped")
-                && log2.contains("[load] writing parquet load files"),
-            "(2) must full-load, never splice: {log2}"
+            log2.contains("[load] splice:") && log2.contains("full load skipped"),
+            "(2) the re-emitted sql scope no longer covers the whole base, so the delta must \
+             splice: {log2}"
+        );
+        assert!(
+            !log2.contains("[load] full-load fallback")
+                && !log2.contains("[load] writing parquet load files"),
+            "(2) the spliced delta must never take a full load: {log2}"
         );
         assert_eq!(sql_uses_rows(&wt, &home_s), full, "(2) rescan rows");
         sql_scan(&wt, &home_s, &["--force"]);
@@ -6113,17 +6178,21 @@ mod e2e {
         wt_commit(&rwt, &["src/lib.rs"], "body-only edit of make");
         let rlog = rscan(&rwt, &[]);
         assert!(
-            rlog.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "(4) must take the full-load fallback: {rlog}"
+            rlog.contains("[scan] running rust frontend")
+                && !rlog.contains("[scan] running toml frontend")
+                && !rlog.contains("[scan] running misc frontend"),
+            "(4) the one-file Rust edit must spawn only the rust frontend; toml and misc are \
+             skipped and reused: {rlog}"
         );
         assert!(
-            !rlog.contains("[load] splice:")
-                && !rlog.contains("full load skipped")
-                && rlog.contains("[load] writing parquet load files"),
-            "(4) must full-load, never splice: {rlog}"
+            rlog.contains("[load] splice:") && rlog.contains("full load skipped"),
+            "(4) the re-emitted rust scope no longer covers the whole base, so the delta must \
+             splice: {rlog}"
+        );
+        assert!(
+            !rlog.contains("[load] full-load fallback")
+                && !rlog.contains("[load] writing parquet load files"),
+            "(4) the spliced delta must never take a full load: {rlog}"
         );
         let raw = "MATCH (a:Function)-[r:Uses]->(b:Struct) WHERE a.fqn STARTS WITH 'rust.' RETURN a.fqn AS a, b.fqn AS b, r.properties AS p";
         let rows = edge_lines(&rwt, &rhome_s, raw);
@@ -6148,10 +6217,13 @@ mod e2e {
     /// re-emits only the changed crate, so a re-emitted unit's call to a symbol
     /// that lives only in the seeded (unchanged) crate is emitted by the
     /// frontend as a `Calls`/`UnresolvedCall` naming the target's canonical FQN.
-    /// The whole-base CLI delta takes the full-load fallback (the re-emitted
-    /// file scope covers the whole base), so the published `db.lbug` carries
-    /// the same resolved `Calls` edge a full rebuild produces. The direct
-    /// splice apply in part (2) hands the target-only delta graph to the splice
+    /// The one-file Rust edit spawns only the rust frontend (the toml manifests
+    /// and misc `.gitignore`/`.gitattributes` streams skipped and reused) and
+    /// the re-emitted scope no longer covers the whole base, so the CLI delta
+    /// takes the splice path instead of the whole-base full-load fallback; the
+    /// published `db.lbug` carries the same resolved `Calls` edge and unknown
+    /// unresolved target a full rebuild produces. The direct splice apply in
+    /// part (2) hands the target-only delta graph to the splice
     /// exactly as `finalize_delta_graph` leaves it: `finalize_delta_graph`'s
     /// edge is DANGLING (no node for the seed-only target), and the splice's
     /// `endpoint_label` (delta graph first, else the seeded DB) plus
@@ -6238,7 +6310,7 @@ mod e2e {
                 .collect()
         }
 
-        // ---- (1) Real scratch repo: the whole-base delta fallback -----------
+        // ---- (1) Real scratch repo: the per-language delta spliced ----------
         let repo = Repo::new("p1-cross-cut-reference");
         // The isolated HOME lives outside the scanned repo (suite install).
         let home = repo
@@ -6304,48 +6376,50 @@ mod e2e {
         .unwrap();
         wt_commit(&wt, &["app/src/edit.rs"], "call the unchanged crate helper");
 
-        // The whole-base delta takes the full-load fallback, never the splice.
-        let fallback_log = scan_log(&wt, &home_s, &[]);
+        // The one-file Rust edit spawns only the rust frontend (the toml
+        // manifests and misc `.gitignore`/`.gitattributes` skipped and reused)
+        // and splices — the re-emitted rust scope does not cover the whole base.
+        let splice_log = scan_log(&wt, &home_s, &[]);
         assert!(
-            fallback_log.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the one-file whole-base delta must take the full-load fallback: {fallback_log}"
+            splice_log.contains("[scan] running rust frontend")
+                && !splice_log.contains("[scan] running toml frontend")
+                && !splice_log.contains("[scan] running misc frontend"),
+            "the one-file Rust edit must spawn only the rust frontend; toml and misc are \
+             skipped and reused: {splice_log}"
         );
         assert!(
-            !fallback_log.contains("[load] splice:")
-                && !fallback_log.contains("full load skipped")
-                && fallback_log.contains("[load] writing parquet load files"),
-            "the whole-base delta must full-load, never splice: {fallback_log}"
+            spliced(&splice_log) && splice_log.contains("[load] splice:"),
+            "the re-emitted rust scope no longer covers the whole base, so the delta must \
+             splice: {splice_log}"
+        );
+        assert!(
+            !splice_log.contains("[load] full-load fallback")
+                && !splice_log.contains("[load] writing parquet load files"),
+            "the spliced delta must never take a full load: {splice_log}"
         );
 
-        // The fallback published the cross-cut resolved edge against the seed.
-        let fallback_calls = calls_rows(&wt, &home_s);
+        // The splice published the cross-cut resolved edge against the seed.
+        let splice_calls = calls_rows(&wt, &home_s);
         assert!(
-            fallback_calls.contains(&(CALLER.to_string(), HELPER.to_string())),
-            "the full-load fallback must publish the cross-cut `Calls` edge to the seed-only \
-             helper: {fallback_calls:?}"
+            splice_calls.contains(&(CALLER.to_string(), HELPER.to_string())),
+            "the splice must publish the cross-cut `Calls` edge to the seed-only helper: \
+             {splice_calls:?}"
         );
 
         // The genuinely unknown target stayed unresolved (never a resolved call).
-        let fallback_unres = unresolved_call_rows(&wt, &home_s);
+        let splice_unres = unresolved_call_rows(&wt, &home_s);
         assert!(
-            fallback_unres.contains(&(
-                CALLER.to_string(),
-                GHOST.to_string(),
-                "unknown".to_string()
-            )),
-            "a genuinely unknown target must stay unresolved: {fallback_unres:?}"
+            splice_unres.contains(&(CALLER.to_string(), GHOST.to_string(), "unknown".to_string())),
+            "a genuinely unknown target must stay unresolved: {splice_unres:?}"
         );
         assert!(
-            !fallback_unres
+            !splice_unres
                 .iter()
                 .any(|(from, to, _)| from == CALLER && to == HELPER),
-            "the cross-cut target must be RESOLVED, not left unresolved: {fallback_unres:?}"
+            "the cross-cut target must be RESOLVED, not left unresolved: {splice_unres:?}"
         );
 
-        // The fallback DB equals a `--force` full rebuild of the same tree.
+        // The spliced DB equals a `--force` full rebuild of the same tree.
         let force_log = scan_log(&wt, &home_s, &["--force"]);
         assert!(
             !spliced(&force_log),
@@ -6357,13 +6431,13 @@ mod e2e {
         );
         assert_eq!(
             calls_rows(&wt, &home_s),
-            fallback_calls,
-            "the fallback `Calls` rows must equal a full rebuild"
+            splice_calls,
+            "the spliced `Calls` rows must equal a full rebuild"
         );
         assert_eq!(
             unresolved_call_rows(&wt, &home_s),
-            fallback_unres,
-            "the fallback unresolved rows must equal a full rebuild"
+            splice_unres,
+            "the spliced unresolved rows must equal a full rebuild"
         );
 
         // ---- (2) Fixture: the still-planned target stays unresolved ---------
@@ -6559,8 +6633,7 @@ mod e2e {
     }
 
     /// An UNCHANGED authored spec that targets
-    /// SEED-ONLY code must survive the whole-base delta rescan, which takes the
-    /// full-load fallback.
+    /// SEED-ONLY code must survive a per-language delta rescan.
     ///
     /// A scratch /tmp Go repo carries a `Note` whose `details` edge and a
     /// `Component` whose `implemented-by` edge both name `go.scratch/b.Foo` —
@@ -6568,26 +6641,24 @@ mod e2e {
     /// `a/a.go` only). It also ships one `.opencode/agents/` definition and a
     /// branch-local plan whose `Task` is assigned to that agent, so the
     /// captured `Agent` roster is the far endpoint of a `Task`→`Agent`
-    /// `AssignedTo` row: the agent frontend is skipped for the unchanged
-    /// `.opencode/agents/`, so the roster must be re-emitted into the delta
-    /// graph — then the universe-aware cleanup keeps the row, and the digest
-    /// match covers the plan's assignment as well as the seed-only code
-    /// targets.
+    /// `AssignedTo` row.
     /// The fixture first full-scans the tree so the seed
     /// `db.lbug` records both authored/transient nodes AND their code-targeted
-    /// edges. The one-file body edit re-emits a file scope that covers the whole
-    /// base, so the winner's `[load] full-load fallback: re-emitted file scope
-    /// covers the whole base — skipping the splice` line replaces the splice and
-    /// the full graph is re-assembled and parquet-loaded. The published
-    /// `db.lbug` must still carry every authored→seed-only-code edge and the
-    /// `Task`→`Agent` assignment, exactly as a `--force` full rebuild of the
-    /// same tree does.
+    /// edges. The one-file body edit maps to the go language only, so the
+    /// changed-tree scan spawns only the go frontend (go.mod toml, misc
+    /// `.gitignore` and the agent definition skipped and reused) and the
+    /// re-emitted go scope no longer covers the whole base, so the delta
+    /// splices instead of taking the whole-base full-load fallback. The
+    /// published `db.lbug` must still carry every authored→seed-only-code edge
+    /// and the `Task`→`Agent` assignment, exactly as a `--force` full rebuild of
+    /// the same tree does.
     ///
-    /// A later one-file delta EDITS the agent definition: the agent frontend
-    /// re-emits it into the target spool, so the ingestor must not admit a
-    /// second, stale record for the same FQN (which panics on a duplicate
-    /// project node), and the published `Agent` row must equal a `--force`
-    /// rebuild's.
+    /// A later one-file delta EDITS the agent definition: `.opencode/agents/`
+    /// maps to the agent language, so the agent frontend spawns and re-emits it
+    /// into the target spool, the splice lands it and the ingestor must not
+    /// admit a second, stale record for the same FQN (which panics on a
+    /// duplicate project node), and the published `Agent` row must equal a
+    /// `--force` rebuild's.
     ///
     /// Scratch /tmp repo + candidate binary only
     /// (`global.constraint.no-real-project-test`); a real Go frontend scan, real
@@ -6825,25 +6896,32 @@ mod e2e {
         );
 
         // (2) A ONE-FILE body edit to `a/a.go`: `b/b.go` and the authored spec
-        // are unchanged, so the re-emitted scope covers the whole base and the
-        // delta takes the full-load fallback.
+        // are unchanged. The changed path maps to the go language only, so only
+        // the go frontend spawns (go.mod toml, misc `.gitignore` and the agent
+        // definition skipped and reused) and the re-emitted go scope no longer
+        // covers the whole base: the delta splices.
         repo.write(
             "a/a.go",
             "package a\n\n// Leaf is the edited leaf.\nfunc Leaf() int { return 42 }\n",
         );
         let inc_log = scan_log(&repo.root, &home_s, &[]);
         assert!(
-            inc_log.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the whole-base delta must take the full-load fallback: {inc_log}"
+            inc_log.contains("[scan] running go frontend")
+                && !inc_log.contains("[scan] running toml frontend")
+                && !inc_log.contains("[scan] running misc frontend")
+                && !inc_log.contains("[scan] running agent frontend"),
+            "the one-file Go edit must spawn only the go frontend; toml, misc and agent are \
+             skipped and reused: {inc_log}"
         );
         assert!(
-            !spliced(&inc_log)
-                && !inc_log.contains("[load] splice:")
-                && inc_log.contains("[load] writing parquet load files"),
-            "the whole-base delta must full-load, never splice: {inc_log}"
+            spliced(&inc_log) && inc_log.contains("[load] splice:"),
+            "the re-emitted go scope no longer covers the whole base, so the delta must \
+             splice: {inc_log}"
+        );
+        assert!(
+            !inc_log.contains("[load] full-load fallback")
+                && !inc_log.contains("[load] writing parquet load files"),
+            "the spliced delta must never take a full load: {inc_log}"
         );
 
         // (3) The published DB still carries every authored→seed-only-code edge,
@@ -6852,17 +6930,17 @@ mod e2e {
         assert_eq!(
             edge_rows(&repo.root, &home_s, "Note", "Details"),
             expected_details,
-            "the full-load fallback must retain the `Details` edge onto seed-only code"
+            "the splice must retain the `Details` edge onto seed-only code"
         );
         assert_eq!(
             edge_rows(&repo.root, &home_s, "Component", "SpecImplementedBy"),
             expected_implemented,
-            "the full-load fallback must retain the `SpecImplementedBy` edge onto seed-only code"
+            "the splice must retain the `SpecImplementedBy` edge onto seed-only code"
         );
         assert_eq!(
             assigned_rows(&repo.root, &home_s),
             expected_assigned,
-            "the full-load fallback must retain the `Task`→`Agent` `AssignedTo` row"
+            "the splice must retain the `Task`→`Agent` `AssignedTo` row"
         );
         let surviving = query_json(
             &repo.root,
@@ -6872,7 +6950,7 @@ mod e2e {
         assert_eq!(
             surviving.len(),
             1,
-            "the seed-only target row must survive the fallback rescan"
+            "the seed-only target row must survive the splice rescan"
         );
 
         // (4) The full-rebuild reference: `--force` on the SAME tree carries
@@ -6889,32 +6967,65 @@ mod e2e {
         assert_eq!(
             edge_rows(&repo.root, &home_s, "Note", "Details"),
             expected_details,
-            "the fallback `Details` rows must equal a full rebuild's"
+            "the spliced `Details` rows must equal a full rebuild's"
         );
         assert_eq!(
             edge_rows(&repo.root, &home_s, "Component", "SpecImplementedBy"),
             expected_implemented,
-            "the fallback `SpecImplementedBy` rows must equal a full rebuild's"
+            "the spliced `SpecImplementedBy` rows must equal a full rebuild's"
         );
         assert_eq!(
             assigned_rows(&repo.root, &home_s),
             expected_assigned,
-            "the fallback `AssignedTo` row must equal a full rebuild's"
+            "the spliced `AssignedTo` row must equal a full rebuild's"
         );
 
-        // (5) A CHANGED agent definition on a one-file delta rescan: the agent
-        // frontend re-emits the definition into the target spool, so the
-        // ingestor must NOT admit a second, stale record for the same FQN (it
-        // panics on a duplicate project node). The fresh record is the sole
-        // source of the row.
+        // (5) A CHANGED agent definition on a one-file delta rescan: the changed
+        // `.opencode/agents/` path maps to the agent language, so the agent
+        // frontend spawns and re-emits the definition into the target spool, the
+        // splice lands it and the ingestor must NOT admit a second, stale record
+        // for the same FQN (it panics on a duplicate project node). The fresh
+        // record is the sole source of the row.
         repo.write(
             ".opencode/agents/implementer.md",
             "# Implementer\n\nEdited implementation guidance.\n",
         );
         let changed_log = scan_log(&repo.root, &home_s, &[]);
         assert!(
+            changed_log.contains("[scan] running agent frontend")
+                && !changed_log.contains("[scan] running go frontend"),
+            "the changed agent definition must spawn only the agent frontend; go is \
+             skipped and reused: {changed_log}"
+        );
+        assert!(
+            spliced(&changed_log) && changed_log.contains("[load] splice:"),
+            "the re-emitted agent scope no longer covers the whole base, so the delta must \
+             splice: {changed_log}"
+        );
+        assert!(
+            !changed_log.contains("[load] full-load fallback")
+                && !changed_log.contains("[load] writing parquet load files"),
+            "the spliced delta must never take a full load: {changed_log}"
+        );
+        assert!(
             !changed_log.contains("duplicate project node FQN"),
             "a changed agent definition must not re-admit its stale roster record: {changed_log}"
+        );
+        assert_eq!(
+            edge_rows(&repo.root, &home_s, "Note", "Details"),
+            expected_details,
+            "the agent-definition splice must retain the `Details` edge onto seed-only code"
+        );
+        assert_eq!(
+            edge_rows(&repo.root, &home_s, "Component", "SpecImplementedBy"),
+            expected_implemented,
+            "the agent-definition splice must retain the `SpecImplementedBy` edge onto \
+             seed-only code"
+        );
+        assert_eq!(
+            assigned_rows(&repo.root, &home_s),
+            expected_assigned,
+            "the agent-definition splice must retain the `Task`→`Agent` `AssignedTo` row"
         );
         let changed_agents = agent_rows(&repo.root, &home_s);
         assert!(
@@ -6925,8 +7036,8 @@ mod e2e {
         );
 
         // (6) The full-rebuild reference for the edited definition: the changed
-        // definition's row must equal what a `--force` rebuild of the same tree
-        // writes.
+        // definition's row and the authored→seed-only-code rows must equal what a
+        // `--force` rebuild of the same tree writes.
         let changed_force_log = scan_log(&repo.root, &home_s, &["--force"]);
         assert!(
             !spliced(&changed_force_log),
@@ -6935,7 +7046,22 @@ mod e2e {
         assert_eq!(
             agent_rows(&repo.root, &home_s),
             changed_agents,
-            "the fallback changed-definition `Agent` rows must equal a full rebuild's"
+            "the spliced changed-definition `Agent` rows must equal a full rebuild's"
+        );
+        assert_eq!(
+            edge_rows(&repo.root, &home_s, "Note", "Details"),
+            expected_details,
+            "the agent-definition `Details` rows must equal a full rebuild's"
+        );
+        assert_eq!(
+            edge_rows(&repo.root, &home_s, "Component", "SpecImplementedBy"),
+            expected_implemented,
+            "the agent-definition `SpecImplementedBy` rows must equal a full rebuild's"
+        );
+        assert_eq!(
+            assigned_rows(&repo.root, &home_s),
+            expected_assigned,
+            "the agent-definition `AssignedTo` row must equal a full rebuild's"
         );
 
         let _ = std::fs::remove_dir_all(&repo.root);
@@ -8341,8 +8467,9 @@ mod e2e {
 
     /// `function ps1.C` in `f/b.ps1` holds `ps.f.b.ps1.ps1.C`; the new
     /// `f/b.ps1.ps1` declares `class C`, so the FQN becomes a Struct and the
-    /// function re-renders to its `//f/b.ps1` form. The whole-base incremental
-    /// re-scan takes the full-load fallback and must drop the old Function row.
+    /// function re-renders to its `//f/b.ps1` form. The ps-only incremental
+    /// re-scan spawns only the ps frontend and takes the splice path, and must
+    /// drop the old Function row.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend, db.lbug); run via cargo test-e2e"]
     fn ps_function_to_struct_label_change_splices_like_a_full_rebuild() {
@@ -8358,8 +8485,9 @@ mod e2e {
 
     /// Script `s/b.ps1` is Struct `ps.s.b.ps1`; a `.ps1` in the new directory
     /// `s.b.ps1/` renders directory Module `ps.s.b.ps1`, and the script Struct
-    /// takes its unique `//` form. The whole-base incremental re-scan takes the
-    /// full-load fallback and must drop the old Struct row.
+    /// takes its unique `//` form. The ps-only incremental re-scan spawns only
+    /// the ps frontend and takes the splice path, and must drop the old Struct
+    /// row.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend, db.lbug); run via cargo test-e2e"]
     fn ps_struct_to_module_label_change_splices_like_a_full_rebuild() {
@@ -8570,10 +8698,13 @@ mod e2e {
     /// authored/transient rows — `seed_authored_identity(db) ==
     /// tree_authored_identity(apg_root)` — and leave the worktree mutable.
     ///
-    /// The plain `apg scan` after the source commit re-emits a file scope that
-    /// covers the whole base, so the whole-base gate skips the splice and takes
-    /// the full-load fallback (never the seed's `UnrepresentedAuthored`
-    /// refusal).
+    /// `reclaim_cached_units` leaves every cached unit reclaimed, so
+    /// `prepare_impl` promotes every unit-less unchanged file into the target
+    /// set; the plain `apg scan` after the source commit then spawns each
+    /// installed present-file language plus the changed durable node file's
+    /// json stream (go, json, misc, agent) and its re-emitted file scope covers
+    /// the whole base, so the whole-base gate skips the splice and takes the
+    /// full-load fallback (never the seed's `UnrepresentedAuthored` refusal).
     ///
     /// The failure this pins: after a source commit and a plain `apg scan` that
     /// lands on the full-load fallback, the NEXT bookkeeping mutation is refused
@@ -8595,9 +8726,9 @@ mod e2e {
     /// no cached facts. Its code nodes and the authored→code edges naming them
     /// then vanish from the published DB, so `tree_authored_identity` cannot
     /// reconcile the orphaned `implemented-by` (spec drift) and the freshness
-    /// check reports `authored digest`; `--force` re-runs every frontend and
-    /// recovers. The splice path keeps the seed's code, so the failure tracks
-    /// the fallback.
+    /// check reports `authored digest`; `--force` re-runs every present-file
+    /// frontend and recovers. The splice path keeps the seed's code, so the
+    /// failure tracks the fallback.
     ///
     /// Mechanism-agnostic in its verdict — the oracle captures the fallback DB's
     /// digest, the TREE digest (an `Err` names the lost code ref), the
@@ -8873,10 +9004,12 @@ mod e2e {
             "the fixture must reclaim the cached units for the unchanged files"
         );
 
-        // (4) The plain scan (the bug's step 3): the re-emitted scope covers the
-        // whole base, so the whole-base gate skips the splice and the full-load
-        // fallback re-assembles from the target spool + the (now empty) cached
-        // facts.
+        // (4) The plain scan (the bug's step 3): every unit-less unchanged file
+        // is promoted into the target set, so the scan spawns every installed
+        // present-file language (go, json, misc, agent) and the re-emitted scope
+        // covers the whole base; the whole-base gate skips the splice and the
+        // full-load fallback re-assembles from the target spool + the (now
+        // empty) cached facts.
         let fallback_log = scan_log(&wt, &home_s, &[]);
 
         // Diagnostics first (no panic): the fallback DB's digest + rows, the
@@ -8954,6 +9087,15 @@ mod e2e {
             "the commit + edit must take the delta dispatch: {fallback_log}"
         );
         assert!(
+            fallback_log.contains("[scan] running go frontend")
+                && fallback_log.contains("[scan] running json frontend")
+                && fallback_log.contains("[scan] running misc frontend")
+                && fallback_log.contains("[scan] running agent frontend")
+                && !fallback_log.contains("[scan] running toml frontend"),
+            "every unit-less file is promoted, so the scan must spawn go, json (the changed \
+             node file), misc and agent, never toml: {fallback_log}"
+        );
+        assert!(
             fallback_log.contains(
                 "[load] full-load fallback: re-emitted file scope covers the whole base — \
                  skipping the splice"
@@ -9000,7 +9142,7 @@ mod e2e {
             "the full-load fallback's authored/transient rows must equal a --force rebuild's\n{diff_report}"
         );
         // The `--force` rebuild is the correctness reference: it re-runs every
-        // frontend, so its published DB and the tree agree again.
+        // present-file frontend, so its published DB and the tree agree again.
         assert_eq!(
             force_tree.as_deref().ok(),
             Some(force_digest.as_str()),
@@ -9040,12 +9182,15 @@ mod e2e {
     ///    assembly change cannot have weakened the comparison.
     /// 2. BOTH reuse paths publish a DB equal to a `--force` rebuild of the
     ///    same tree, in the authored DIGEST and the authored/transient ROW SET:
-    ///    a content-key-aligned whole-base delta takes the full-load fallback
-    ///    (`[load] full-load fallback: re-emitted file scope covers the whole
-    ///    base — skipping the splice`, never `full load skipped`) and a
-    ///    spec-only delta with the shared store's units reclaimed for the
-    ///    unchanged files (the assembly gap) takes the same whole-base gate —
-    ///    so the fallback's promotion is exercised while the seed's own
+    ///    a content-key-aligned Go-body delta spawns only the go frontend (the
+    ///    toml manifest, misc files and agent definition skipped and reused) and
+    ///    the re-emitted go scope no longer covers the whole base, so it takes
+    ///    the splice (`[load] splice:` / `full load skipped`, never the
+    ///    full-load fallback); a late spec row plus source edit with the shared
+    ///    store's units reclaimed for the unchanged files (the assembly gap)
+    ///    promotes every unit-less unchanged file into the target set, so every
+    ///    present-file language spawns and the whole-base gate takes the
+    ///    full-load fallback — so both paths are exercised while the seed's own
     ///    `UnrepresentedAuthored` refusal is still asserted directly at its
     ///    seam.
     /// 3. A diverged DB is still declared stale. Dropping one authored row from
@@ -9211,11 +9356,12 @@ mod e2e {
             "the cold scan must full-load: {cold_log}"
         );
 
-        // ---- (2a) The whole-base delta: the FULL-LOAD FALLBACK -------------
-        // A same-FQN body change commits; the shared recorded key and the seed
-        // DB's own key still name the same old tree, so the delta dispatch runs
-        // — but the re-emitted file scope covers the whole base, so the
-        // whole-base gate skips the splice and takes the full-load fallback.
+        // ---- (2a) The Go-body delta: the SPLICE -----------------------------
+        // A same-FQN body change commits; the changed path maps to the go
+        // language only, so only the go frontend spawns (the toml manifest,
+        // misc files and agent definition are skipped and reused). The
+        // re-emitted go scope no longer covers the whole base, so the delta
+        // splices instead of taking the full-load fallback.
         write(
             "a/a.go",
             "package a\n\n// Leaf is the edited leaf.\nfunc Leaf() int { return 11 }\n",
@@ -9223,24 +9369,28 @@ mod e2e {
         wt_commit_paths(&wt, &["a/a.go"], "splice: leaf body change");
         let splice_log = scan(&[]);
         assert!(
-            splice_log.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the whole-base delta must take the full-load fallback: {splice_log}"
+            splice_log.contains("[scan] running go frontend")
+                && !splice_log.contains("[scan] running toml frontend")
+                && !splice_log.contains("[scan] running misc frontend")
+                && !splice_log.contains("[scan] running agent frontend"),
+            "the one-file Go edit must spawn only the go frontend; toml, misc and agent are \
+             skipped and reused: {splice_log}"
         );
         assert!(
-            !splice_log.contains("[load] splice:")
-                && !splice_log.contains("full load skipped")
-                && splice_log.contains("[load] writing parquet load files"),
-            "the whole-base delta must full-load, never splice: {splice_log}"
+            splice_log.contains("full load skipped") && splice_log.contains("[load] splice:"),
+            "the re-emitted go scope no longer covers the whole base, so the delta must \
+             splice: {splice_log}"
         );
-        let splice_tree =
-            tree_authored_identity(&apg_root).expect("tree digest after the fallback");
+        assert!(
+            !splice_log.contains("[load] full-load fallback")
+                && !splice_log.contains("[load] writing parquet load files"),
+            "the spliced delta must never take a full load: {splice_log}"
+        );
+        let splice_tree = tree_authored_identity(&apg_root).expect("tree digest after the splice");
         let (splice_digest, splice_rows) = published();
         assert_eq!(
             splice_digest, splice_tree,
-            "the full-load fallback must publish the tree's authored digest"
+            "the splice must publish the tree's authored digest"
         );
 
         let force1_log = scan(&["--force"]);
@@ -9251,16 +9401,16 @@ mod e2e {
         );
         let (force1_digest, force1_rows) = published();
         let force1_tree = tree_authored_identity(&apg_root).expect("tree digest after --force");
-        let splice_diff = row_diff(&splice_rows, &force1_rows, "whole-base", "--force");
+        let splice_diff = row_diff(&splice_rows, &force1_rows, "splice", "--force");
         assert_eq!(
             splice_digest,
             force1_digest,
-            "the full-load fallback's authored digest must equal a --force rebuild's\n{}",
+            "the splice's authored digest must equal a --force rebuild's\n{}",
             splice_diff.join("\n")
         );
         assert!(
             splice_rows == force1_rows,
-            "the full-load fallback's authored/transient rows must equal a --force rebuild's\n{}",
+            "the splice's authored/transient rows must equal a --force rebuild's\n{}",
             splice_diff.join("\n")
         );
         assert_eq!(
@@ -9810,10 +9960,12 @@ mod e2e {
     ///
     /// 1. the whole-base full-load fallback: the shared store's unchanged-file
     ///    units are reclaimed, a durable spec row the seed never saw is written
-    ///    and one Go file is edited — the re-emitted file scope covers the whole
+    ///    and one Go file is edited — the reclaim promotes every unit-less
+    ///    unchanged file into the target set, so the scan spawns the present-file
+    ///    languages (go, md, misc) plus json for the changed node file (emitting
+    ///    nothing), never toml, and the re-emitted file scope covers the whole
     ///    base, so the whole-base gate skips the splice and the fallback
-    ///    re-assembles the full graph (the Go frontend still runs for the
-    ///    edited target);
+    ///    re-assembles the full graph;
     /// 2. the warm replay: the seed `db.lbug` is dropped with the tree
     ///    unchanged, so the scan re-assembles from the shared fact store with no
     ///    frontend run at all;
@@ -9923,9 +10075,11 @@ mod e2e {
 
         // ---- (1) The whole-base full-load fallback --------------------------
         // A durable spec row the last scan never saw plus a source edit: the
-        // re-emitted file scope covers the whole base, so the whole-base gate
-        // skips the splice, and the reclaimed units make the unchanged files
-        // re-emission targets of the fallback.
+        // reclaimed units promote every unit-less unchanged file into the target
+        // set, so the scan spawns the present-file languages (go, md, misc) plus
+        // json for the changed node file (emitting nothing), never toml; the
+        // re-emitted scope covers the whole base, so the whole-base gate skips
+        // the splice and the fallback re-assembles the full graph.
         let mut late = node("solution", "component", "late-cmp");
         late.body = "the component the last scan never saw".to_string();
         late.out = vec![out_edge("implemented-by", TARGET)];
@@ -9958,8 +10112,13 @@ mod e2e {
             "the whole-base delta must full-load, never splice: {fallback_log}"
         );
         assert!(
-            fallback_log.contains("[scan] running go frontend"),
-            "the fallback arm must be non-warm (the edited target reruns): {fallback_log}"
+            fallback_log.contains("[scan] running go frontend")
+                && fallback_log.contains("[scan] running md frontend")
+                && fallback_log.contains("[scan] running json frontend")
+                && fallback_log.contains("[scan] running misc frontend")
+                && !fallback_log.contains("[scan] running toml frontend"),
+            "every unit-less file is promoted, so the scan must spawn go, md, json (the changed \
+             node file, emitting nothing) and misc, never toml: {fallback_log}"
         );
         let fallback = code_tables("fallback");
 
@@ -9975,12 +10134,10 @@ mod e2e {
             warm_log.contains("[load] splice: no previous db.lbug to seed from — full load"),
             "the dropped seed must force the full load: {warm_log}"
         );
-        for frontend in ["go", "md"] {
-            assert!(
-                !warm_log.contains(&format!("running {frontend} frontend")),
-                "the warm replay must run no frontend: {warm_log}"
-            );
-        }
+        assert!(
+            !warm_log.contains("[scan] running "),
+            "the warm replay must spawn zero frontends: {warm_log}"
+        );
         let warm = code_tables("warm");
 
         // ---- (3) The reference: a --force rebuild of the same tree ----------
@@ -10732,13 +10889,16 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A one-file committed incremental scan whose re-emitted file scope covers
-    /// the whole base — the structural `md` stream self-walks and re-emits the
-    /// whole Markdown set — takes the full-load fallback instead of the splice:
-    /// it publishes a database equal to a `--force` full rebuild of the same
-    /// tree on every table and completes no slower than that rebuild. A
-    /// previous database whose `File` rows outnumber the re-emitted scope keeps
-    /// the small-scope decision and still splices.
+    /// A one-file committed incremental scan of a markdown edit spawns only the
+    /// `md` stream frontend (the misc `.gitignore` stream is skipped and its
+    /// facts reused). The structural `md` stream self-walks and re-emits the
+    /// whole Markdown set, but its two files no longer cover the whole base
+    /// count (the base also holds the misc `.gitignore`), so the scan takes the
+    /// splice path (`[load] splice:` / `full load skipped`) — never the
+    /// whole-base full-load fallback — and publishes a database equal to a
+    /// `--force` full rebuild of the same tree on every table, completing no
+    /// slower than that rebuild. A previous database whose `File` rows outnumber
+    /// the re-emitted scope keeps the small-scope decision and still splices.
     ///
     /// Scratch `/tmp` git repo + candidate binary + real `db.lbug`/fact store:
     /// real I/O, so this is `#[ignore]`d e2e.
@@ -10840,21 +11000,22 @@ mod e2e {
              {committed_log}"
         );
         assert!(
-            committed_log.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the whole-base delta must take the full-load fallback: {committed_log}"
+            committed_log.contains("[scan] running md frontend")
+                && !committed_log.contains("[scan] running misc frontend"),
+            "the one-file markdown edit must spawn only the md frontend; the misc stream is \
+             skipped and reused: {committed_log}"
         );
         assert!(
-            !committed_log.contains("full load skipped"),
-            "the whole-base delta must not splice: {committed_log}"
+            committed_log.contains("[load] splice:") && committed_log.contains("full load skipped"),
+            "the re-emitted md scope no longer covers the whole base, so the delta must splice: \
+             {committed_log}"
         );
         assert!(
-            committed_log.contains("[load] writing parquet load files"),
-            "the fallback must run the ordinary full load: {committed_log}"
+            !committed_log.contains("[load] full-load fallback")
+                && !committed_log.contains("[load] writing parquet load files"),
+            "the spliced delta must never take a full load: {committed_log}"
         );
-        let fallback_db = every_table_snapshot(&db);
+        let spliced_db = every_table_snapshot(&db);
 
         // The reference: a `--force` full rebuild of the same tree.
         let (force_wall, force_log) = scan(&["--force"]);
@@ -10868,29 +11029,29 @@ mod e2e {
         // Every table equal: every code, authored and transient node table and
         // every rel table, row for row with multiplicity.
         let mut discrepancies: Vec<String> = Vec::new();
-        for (row, count) in &fallback_db {
+        for (row, count) in &spliced_db {
             match force_db.get(row) {
                 Some(other) if other == count => {}
                 Some(other) => {
-                    discrepancies.push(format!("count {row}: fallback {count}, --force {other}"))
+                    discrepancies.push(format!("count {row}: spliced {count}, --force {other}"))
                 }
-                None => discrepancies.push(format!("only fallback: {row} x{count}")),
+                None => discrepancies.push(format!("only spliced: {row} x{count}")),
             }
         }
         for (row, count) in &force_db {
-            if !fallback_db.contains_key(row) {
+            if !spliced_db.contains_key(row) {
                 discrepancies.push(format!("only --force: {row} x{count}"));
             }
         }
         assert!(
             discrepancies.is_empty(),
-            "the whole-base delta fallback must equal a --force full rebuild on every table; \
+            "the spliced delta must equal a --force full rebuild on every table; \
              {} discrepanc(ies):\n{}",
             discrepancies.len(),
             discrepancies.join("\n")
         );
 
-        // The fallback completes no slower than the `--force` rebuild. A
+        // The splice completes no slower than the `--force` rebuild. A
         // test-side noise bracket (2x the --force wall plus 1 s), not an exact
         // timing contract; the figures are printed for the gate report.
         let cap = force_wall * 2 + std::time::Duration::from_secs(1);
@@ -10902,7 +11063,7 @@ mod e2e {
         );
         assert!(
             committed_wall <= cap,
-            "the whole-base delta fallback must complete no slower than a --force full \
+            "the spliced delta must complete no slower than a --force full \
              rebuild: committed {} ms, --force {} ms (noise bracket cap {} ms)",
             committed_wall.as_millis(),
             force_wall.as_millis(),

@@ -27,6 +27,16 @@
       "kind": "contains",
       "target": "domain.service.scan-performance",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.language-spawn-set",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.language-spawn-selection",
+      "properties": {}
     }
   ],
   "in": []

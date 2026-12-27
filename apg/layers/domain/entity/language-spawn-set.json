@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "language-spawn-set",
+  "body": "The installed frontends a scan spawns in a phase: the changed languages from the recorded manifest diff union git delta, present-file languages on a first or forced scan, filtered to the phase's target languages.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.spawned-language-ids",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.graph-materialization",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.language-spawn-selection",
+      "properties": {}
+    }
+  ]
+}

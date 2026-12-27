@@ -637,14 +637,22 @@ impl ModuleScaffolding {
     /// to `lang`, paired as `path\0oid` in path order. It is the scaffolding
     /// key's input-set component, so a changed, added or removed file addresses
     /// a different record with no other input moving. The tool-owned top-level
-    /// `apg/` layout is pruned exactly as the scan prunes it — it never carries
-    /// a fact unit, so it is not an observed source file.
+    /// `apg/` layout and every path with a `.terraform` segment (any segment, in
+    /// any letter case) are pruned exactly as the scan prunes them — neither
+    /// carries a fact unit, so neither is an observed source file: structlib,
+    /// terraformlib, biceplib, pslib, cobollib and the Rust discovery walk prune
+    /// a `.terraform` segment in any letter case, the Go/Java/C++/TS/C#/SQL/Py
+    /// code frontends prune every dot-directory, and the agent frontend reads
+    /// only `.opencode/agents` children.
     pub fn inputs_digest(lang: &str, entries: &BTreeMap<String, String>) -> String {
         let joined: Vec<String> = entries
             .iter()
             .filter(|(rel, _)| {
                 *rel != "apg"
                     && !rel.starts_with("apg/")
+                    && !rel
+                        .split('/')
+                        .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
                     && crate::incremental::language_of(rel) == lang
             })
             .map(|(rel, oid)| format!("{rel}\0{oid}"))

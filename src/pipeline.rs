@@ -318,16 +318,36 @@ pub(crate) fn run_pipeline_impl(
     ));
 
     // The effective re-emission scope on the delta path: the prepared target set
-    // (changed ∪ cascade ∪ removed) UNION every file the delta graph carries.
+    // (changed ∪ cascade ∪ removed) kept only for the languages the
+    // per-language spawn verdict (`should_spawn_language` — the SAME verdict that
+    // drove the frontend spawns and `skipped_langs`) spawns, UNION every file
+    // the delta graph carries (each spawned language's emitted File scope).
     // The frontends self-walk, so a spawned language emits its WHOLE stream —
     // every one of its files, not just the changed targets — and the splice and
     // the fact record must apply/overwrite all of them (an unchanged caller's
     // cross-file resolution and an FQN collision re-render are fresh facts). A
     // skipped language emits nothing, so its files stay out of the scope and its
-    // seed rows/units survive untouched. `None` on the warm/full paths, which
-    // keep their own target semantics.
+    // seed rows/units survive untouched. `language` is the joined
+    // installed-language set; the comparison goes through `language_bucket` so a
+    // `js` scan id and a `ts` target name the same language. `None` on the
+    // warm/full paths, which keep their own target semantics.
     let effective_targets: Option<BTreeSet<String>> = if delta {
-        let mut scope = input.map(|i| i.targets_rel.clone()).unwrap_or_default();
+        let targets = input.map(|i| i.targets_rel.clone()).unwrap_or_default();
+        let target_languages = crate::frontends::changed_languages(&targets);
+        let spawned: BTreeSet<&str> = language
+            .split(',')
+            .filter(|lang| {
+                !lang.is_empty()
+                    && crate::frontends::should_spawn_language(lang, &target_languages, warm)
+            })
+            .map(crate::frontends::language_bucket)
+            .collect();
+        let in_scope = |path: &str| {
+            spawned.contains(crate::frontends::language_bucket(incremental::language_of(
+                path,
+            )))
+        };
+        let mut scope: BTreeSet<String> = targets.into_iter().filter(|rel| in_scope(rel)).collect();
         for (fqn, node) in &graph.nodes {
             if node.kind == graph::NodeKind::File {
                 scope.insert(fqn.clone());
@@ -346,14 +366,19 @@ pub(crate) fn run_pipeline_impl(
     if let Some(input) = input
         && let Some(store_root) = &input.store_root
     {
-        // A scan that ran every frontend (`warm == false`, empty effective
-        // target set) holds the complete scaffolding, so it REPLACES each
-        // language's record immediately before `record` observes it — `record`'s
-        // full-scan `is_none()` guard then keeps the fresh row. The warm path ran
-        // no frontend and must not persist its replay, and the delta path's scope
-        // is non-empty (it owns the emitted files), so neither replaces here.
-        let record_targets = effective_targets.as_ref().unwrap_or(&input.targets_rel);
+        // A full scan (`warm == false`, not delta, empty effective target set)
+        // holds the complete scaffolding, so it REPLACES each language's record
+        // immediately before `record` observes it — `record`'s full-scan
+        // `is_none()` guard then keeps the fresh row. The warm path ran no
+        // frontend and must not persist its replay, and the delta path (even
+        // with `effective_targets == Some(∅)`) is a delta merge, so neither
+        // replaces here.
+        let record_targets = match effective_targets.as_ref() {
+            Some(scope) if !scope.is_empty() => scope,
+            _ => &input.targets_rel,
+        };
         if !warm
+            && !delta
             && record_targets.is_empty()
             && let Err(e) = incremental::replace_scaffolding(
                 store_root,
@@ -382,9 +407,10 @@ pub(crate) fn run_pipeline_impl(
                 &input.manifest,
                 &input.sha,
                 // The SAME effective re-emission scope that drove the splice,
-                // threaded through — never re-derived. Empty on the full-scan
-                // fallback, so `record` keeps its full-scan behaviour.
+                // threaded through — never re-derived. Empty on a full scan, so
+                // `record` keeps its full-scan behaviour; `delta` picks the arm.
                 record_targets,
+                delta,
             ) {
                 Ok(()) => log.ln("[scan] content-addressed facts recorded"),
                 Err(err) if crate::cache::store::is_contention(&err) => return Err(err),

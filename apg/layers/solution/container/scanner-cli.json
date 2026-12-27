@@ -501,6 +501,11 @@
       "kind": "contains",
       "target": "solution.component.e2e-test-checkout-resolution",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.language-spawn-selector",
+      "properties": {}
     }
   ],
   "in": [

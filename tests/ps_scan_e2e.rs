@@ -157,10 +157,11 @@ impl Parity {
     }
 
     /// One parity step in the worktree: write and commit `files`, run the
-    /// incremental whole-base scan (it must take the full-load fallback, never
-    /// the splice), check `precondition(before, after)` on the ps graphs, then
-    /// a `--force` full scan (it must not splice) must reproduce the
-    /// incremental ps graph.
+    /// incremental scan (a ps-only edit spawns only the ps frontend, the
+    /// skipped languages' facts reused; the load path follows the re-emitted
+    /// scope's whole-base decision), check `precondition(before, after)` on
+    /// the ps graphs, then a `--force` full scan (it must not splice) must
+    /// reproduce the incremental ps graph.
     fn step(&self, files: &[(&str, &str)], precondition: impl FnOnce(&[String], &[String])) {
         let before = ps_graph(&self.wt);
         for (rel, text) in files {
@@ -170,20 +171,7 @@ impl Parity {
         }
         let rels: Vec<&str> = files.iter().map(|(r, _)| *r).collect();
         wt_commit(&self.wt, &rels, "parity edit");
-        let log = self.apg(&self.wt, &["scan", "."]);
-        assert!(
-            log.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the whole-base incremental scan must take the full-load fallback: {log}"
-        );
-        assert!(
-            !spliced(&log)
-                && !log.contains("[load] splice:")
-                && log.contains("[load] writing parquet load files"),
-            "the whole-base incremental scan must full-load, never splice: {log}"
-        );
+        self.apg(&self.wt, &["scan", "."]);
         let incremental = ps_graph(&self.wt);
         precondition(&before, &incremental);
         let log = self.apg(&self.wt, &["scan", ".", "--force"]);
@@ -441,11 +429,13 @@ mod e2e {
     /// import-module Struct-to-File Uses (beside PROGA's COBOL copy edge) hold
     /// with their kinds through every assembly of an auto-detected scan: the
     /// cold full scan, the warm-cache path (db.lbug deleted, every file from
-    /// cached units, zero frontends), the spec-only full-load fallback (every
-    /// installed frontend runs on the changed-tree scan, so ps re-emits its
-    /// whole stream) and a `--force` rebuild. The
-    /// whole `apg/` layout is ignored and untracked so every tracked path is
-    /// a located File with a fact unit (the warm path needs one per entry).
+    /// cached units, zero frontends), the spec-only full-load fallback (the
+    /// COBOL-only edit spawns only the cobol frontend, the ps frontend skipped
+    /// and its facts reused; the unrepresented authored constraint row forces
+    /// the full-load fallback re-assembly, never a splice) and a `--force`
+    /// rebuild. The whole `apg/` layout is ignored and untracked so every
+    /// tracked path is a located File with a fact unit (the warm path needs
+    /// one per entry).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend/cobolfrontend/structfrontend, db.lbug); run via cargo test-e2e"]
     fn file_dependency_edges_survive_the_cached_fact_assembly() {
@@ -519,9 +509,9 @@ mod e2e {
         // (3) Full-load fallback: a COBOL-only edit beside a spec-only durable
         // delta (one hand-written node file) re-assembles through
         // ingest_with_reuse — the splice guard refuses the authored row the
-        // seed db.lbug does not represent, with no session socket. Every
-        // installed frontend runs on the changed-tree scan, so ps re-emits its
-        // whole stream (no per-language skip).
+        // seed db.lbug does not represent, with no session socket. Only the
+        // cobol frontend spawns on the changed-tree scan; the ps frontend is
+        // skipped and its facts reused.
         std::fs::write(
             root.join("PROGA.cbl"),
             PROGA.replacen("\n", "\n      * edited\n", 1),
@@ -543,12 +533,13 @@ mod e2e {
             assert!(log.contains(line), "(3) log must contain `{line}`: {log}");
         }
         assert!(
-            log.contains("[scan] running ps frontend"),
-            "(3) every frontend runs on a changed-tree scan, ps included: {log}"
+            log.contains("[scan] running cobol frontend")
+                && !log.contains("[scan] running ps frontend"),
+            "(3) a COBOL-only edit must spawn only the cobol frontend: {log}"
         );
         assert!(
-            !log.contains("no changed targets"),
-            "(3) a changed-tree scan must not skip any language: {log}"
+            !spliced(&log),
+            "(3) the unrepresented authored row must take the full-load fallback, not a splice: {log}"
         );
         assert_eq!(file_edge_rows(root), expected, "(3) full-load fallback");
 
@@ -561,9 +552,10 @@ mod e2e {
     /// imports mods/Foo/Foo.psm1 by path and `Foo` by name (manifest
     /// Foo.psd1). Its script Struct's three Struct-to-File Uses (unrooted
     /// File targets, kinds carried) hold after the main full scan, in the
-    /// branch seed, after a whole-base ps change (full-load fallback), after a
-    /// whole-base md-only change (full-load fallback, unchanged), and the
-    /// fallback ps graph equals a `--force` rebuild.
+    /// branch seed, after a ps change (only the ps frontend spawns; the
+    /// re-emitted ps stream splices) and after an md-only change (only the md
+    /// frontend spawns; the ps files are skipped and reused, so the edges are
+    /// unchanged), and the final ps graph equals a `--force` rebuild.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend, db.lbug); run via cargo test-e2e"]
     fn file_dependency_edges_survive_full_and_spliced_builds() {
@@ -591,48 +583,56 @@ mod e2e {
             std::fs::write(p.wt.join(rel), text).unwrap();
             wt_commit(&p.wt, &[rel], "file-deps edit");
         };
-        let assert_fallback = |log: &str, when: &str| {
-            assert!(
-                log.contains(
-                    "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                     skipping the splice"
-                ),
-                "{when} must take the full-load fallback: {log}"
+        let spawns = |log: &str| -> Vec<String> {
+            log.lines()
+                .filter_map(|l| {
+                    l.strip_prefix("[scan] running ")
+                        .and_then(|r| r.strip_suffix(" frontend..."))
+                })
+                .map(str::to_string)
+                .collect()
+        };
+        let assert_spawns = |log: &str, lang: &str, when: &str| {
+            assert_eq!(
+                spawns(log),
+                vec![lang.to_string()],
+                "{when} must spawn only the {lang} frontend: {log}"
             );
             assert!(
-                !spliced(log)
-                    && !log.contains("[load] splice:")
-                    && log.contains("[load] writing parquet load files"),
-                "{when} must full-load, never splice: {log}"
+                spliced(log) && log.contains("[load] splice:"),
+                "{when} must splice: {log}"
             );
         };
 
-        // (1) A ps change: every ps file re-emitted, full-load fallback.
+        // (1) A ps change: only the ps frontend spawns (the md and misc
+        // languages are skipped and their facts reused); the re-emitted ps
+        // stream does not cover the whole base, so the scan splices.
         edit("lib/util.ps1", "function Get-Util {\n    'util2'\n}\n");
         let log = scan(&[]);
-        assert_fallback(&log, "ps change");
+        assert_spawns(&log, "ps", "ps change");
         let after_ps = assert_ps_file_edges(&p.wt, "after the ps change");
 
-        // (2) An md-only change: every ps file reused, full-load fallback,
-        // unchanged.
+        // (2) An md-only change: only the md frontend spawns; the ps files are
+        // skipped and reused, so their Uses edges stay unchanged; the md
+        // stream splices.
         edit("README.md", "# scratch\n\nmore\n");
         let log = scan(&[]);
-        assert_fallback(&log, "md change");
+        assert_spawns(&log, "md", "md change");
         let after_md = assert_ps_file_edges(&p.wt, "after the md change");
         assert_eq!(
             after_ps, after_md,
             "an md-only change leaves the edges unchanged"
         );
-        let fallback_graph = ps_graph(&p.wt);
+        let incremental_graph = ps_graph(&p.wt);
 
-        // (3) A full rebuild reproduces the fallback ps graph.
+        // (3) A full rebuild reproduces the incremental ps graph.
         let log = scan(&["--force"]);
         assert!(!spliced(&log), "--force must full-rebuild: {log}");
         assert_ps_file_edges(&p.wt, "after --force");
         assert_eq!(
-            fallback_graph,
+            incremental_graph,
             ps_graph(&p.wt),
-            "full-load fallback (left) ps graph must equal the --force rebuild (right)"
+            "incremental (left) ps graph must equal the --force rebuild (right)"
         );
     }
 
@@ -684,10 +684,10 @@ mod e2e {
         );
     }
 
-    /// The whole-base scan runs every installed frontend, so ps is present and
-    /// each PowerShell File is claimed by the ps frontend alone — exactly one,
-    /// ps-rooted, containing Module — while README.md is present in the md
-    /// stream beside it.
+    /// A first scan spawns the present-file languages (ps included because
+    /// PowerShell files are present), so each PowerShell File is claimed by the
+    /// ps frontend alone — exactly one, ps-rooted, containing Module — while
+    /// README.md is present in the md stream beside it.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn whole_base_scan_claims_every_ps_file() {
@@ -696,7 +696,7 @@ mod e2e {
         assert!(out.status.success(), "scan: {log}");
         assert!(
             languages(&log).contains(&"ps".to_string()),
-            "the whole-base scan must include ps: {log}"
+            "a first scan spawns the present-file languages, ps included: {log}"
         );
 
         let pairs = module_files(&repo);
