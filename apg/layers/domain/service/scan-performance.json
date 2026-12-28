@@ -47,16 +47,16 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.whole-base-delta-matches-the-forced-rebuild",
+      "target": "requirements.requirement.one-file-delta-matches-the-forced-rebuild",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.one-file-rescan-stays-under-the-value-threshold",
       "properties": {}
     }
   ],
   "in": [
-    {
-      "kind": "realises",
-      "source": "solution.component.delta-splice",
-      "properties": {}
-    },
     {
       "kind": "realises",
       "source": "solution.component.fact-store",
@@ -70,6 +70,11 @@
     {
       "kind": "contains",
       "source": "domain.group.graph-materialization",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.store-assembly",
       "properties": {}
     }
   ]

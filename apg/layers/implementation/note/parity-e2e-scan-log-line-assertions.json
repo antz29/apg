@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "parity-e2e-scan-log-line-assertions",
+  "body": "The parity e2e asserts the `[scan] warm cache:` and `[scan] incremental:` log lines to prove the warm/incremental arms run the full-store assembly; revisit the assertions if a later change removes or rewords either line.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.e2e.full_incremental_and_warm_scans_are_graph_neutral_for_the_spec_and_plan_layer",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

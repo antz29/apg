@@ -157,11 +157,11 @@ impl Parity {
     }
 
     /// One parity step in the worktree: write and commit `files`, run the
-    /// incremental scan (a ps-only edit spawns only the ps frontend, the
-    /// skipped languages' facts reused; the load path follows the re-emitted
-    /// scope's whole-base decision), check `precondition(before, after)` on
-    /// the ps graphs, then a `--force` full scan (it must not splice) must
-    /// reproduce the incremental ps graph.
+    /// rescan (a ps-only edit spawns only the ps frontend — the other streams
+    /// are skipped and their facts reused, and the full store is assembled and
+    /// published through the one full bulk load), check
+    /// `precondition(before, after)` on the ps graphs, then a `--force` rebuild
+    /// must reproduce the assembled graph.
     fn step(&self, files: &[(&str, &str)], precondition: impl FnOnce(&[String], &[String])) {
         let before = ps_graph(&self.wt);
         for (rel, text) in files {
@@ -171,23 +171,26 @@ impl Parity {
         }
         let rels: Vec<&str> = files.iter().map(|(r, _)| *r).collect();
         wt_commit(&self.wt, &rels, "parity edit");
-        self.apg(&self.wt, &["scan", "."]);
-        let incremental = ps_graph(&self.wt);
-        precondition(&before, &incremental);
+        let log = self.apg(&self.wt, &["scan", "."]);
+        assert!(
+            log.contains("graph (full load):")
+                && log.contains("[load] writing parquet load files")
+                && log.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the rescan must assemble the full store and run the one full bulk load: {log}"
+        );
+        let assembled = ps_graph(&self.wt);
+        precondition(&before, &assembled);
         let log = self.apg(&self.wt, &["scan", ".", "--force"]);
-        assert!(!spliced(&log), "--force must full-rebuild: {log}");
-        let force = ps_graph(&self.wt);
+        assert!(
+            log.contains("graph (full load):") && log.contains("[load] Database::new"),
+            "--force must run the from-scratch in-process full load: {log}"
+        );
         assert_eq!(
-            incremental, force,
-            "incremental (left) ps graph must equal the --force rebuild (right) ({rels:?})"
+            assembled,
+            ps_graph(&self.wt),
+            "assembled (left) ps graph must equal the --force rebuild (right) ({rels:?})"
         );
     }
-}
-
-/// True only when the scan's `[load]` line ends in `full load skipped`.
-fn spliced(log: &str) -> bool {
-    log.lines()
-        .any(|l| l.contains("[load]") && l.trim_end().ends_with("full load skipped"))
 }
 
 /// `apg query --json` in `dir`: each row as its columns (sorted by alias)
@@ -429,13 +432,13 @@ mod e2e {
     /// import-module Struct-to-File Uses (beside PROGA's COBOL copy edge) hold
     /// with their kinds through every assembly of an auto-detected scan: the
     /// cold full scan, the warm-cache path (db.lbug deleted, every file from
-    /// cached units, zero frontends), the spec-only full-load fallback (the
-    /// COBOL-only edit spawns only the cobol frontend, the ps frontend skipped
-    /// and its facts reused; the unrepresented authored constraint row forces
-    /// the full-load fallback re-assembly, never a splice) and a `--force`
-    /// rebuild. The whole `apg/` layout is ignored and untracked so every
-    /// tracked path is a located File with a fact unit (the warm path needs
-    /// one per entry).
+    /// cached units, zero frontends), a COBOL-only edit beside a spec-only
+    /// durable delta (one hand-written node file) — the cobol frontend spawns,
+    /// the ps frontend is skipped and its facts reused, and the authored row is
+    /// admitted into the one full-store assembly and full bulk load — and a
+    /// `--force` rebuild. The whole `apg/` layout is ignored and untracked so
+    /// every tracked path is a located File with a fact unit (the warm path
+    /// needs one per entry).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend/cobolfrontend/structfrontend, db.lbug); run via cargo test-e2e"]
     fn file_dependency_edges_survive_the_cached_fact_assembly() {
@@ -474,6 +477,10 @@ mod e2e {
                 && log.contains("[scan] running cobol frontend"),
             "(1) auto-detect must run ps and cobol: {log}"
         );
+        assert!(
+            log.contains("graph (full load):") && log.contains("[load] Database::new"),
+            "(1) the cold scan must be a from-scratch full load: {log}"
+        );
         let main = only_struct_in(root, "main.ps1");
         let prog = only_struct_in(root, "PROGA.cbl");
         assert!(
@@ -504,14 +511,18 @@ mod e2e {
             !log.contains("[scan] running "),
             "(2) the warm path runs zero frontends: {log}"
         );
+        assert!(
+            log.contains("graph (full load):") && log.contains("[load] Database::new"),
+            "(2) the warm-cache path must assemble the full store and run the in-process full load: {log}"
+        );
         assert_eq!(file_edge_rows(root), expected, "(2) warm cache");
 
-        // (3) Full-load fallback: a COBOL-only edit beside a spec-only durable
+        // (3) Full-store assembly: a COBOL-only edit beside a spec-only durable
         // delta (one hand-written node file) re-assembles through
-        // ingest_with_reuse — the splice guard refuses the authored row the
-        // seed db.lbug does not represent, with no session socket. Only the
-        // cobol frontend spawns on the changed-tree scan; the ps frontend is
-        // skipped and its facts reused.
+        // ingest_with_reuse — the emitted records, the cached fact sets and the
+        // authored tail merge into the one full-store graph, published through
+        // the one full bulk load. Only the cobol frontend spawns on the
+        // changed-tree scan; the ps frontend is skipped and its facts reused.
         std::fs::write(
             root.join("PROGA.cbl"),
             PROGA.replacen("\n", "\n      * edited\n", 1),
@@ -526,25 +537,29 @@ mod e2e {
         )
         .unwrap();
         let log = scan(&[]);
-        for line in [
-            "[scan] incremental: ",
-            "[load] full-load fallback: re-assembling the full graph",
-        ] {
-            assert!(log.contains(line), "(3) log must contain `{line}`: {log}");
-        }
+        assert!(
+            log.contains("[scan] incremental: "),
+            "(3) log must show the incremental target set: {log}"
+        );
         assert!(
             log.contains("[scan] running cobol frontend")
                 && !log.contains("[scan] running ps frontend"),
             "(3) a COBOL-only edit must spawn only the cobol frontend: {log}"
         );
         assert!(
-            !spliced(&log),
-            "(3) the unrepresented authored row must take the full-load fallback, not a splice: {log}"
+            log.contains("graph (full load):")
+                && log.contains("[load] writing parquet load files")
+                && log.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "(3) the unrepresented authored row must be admitted into the one full-store assembly and full bulk load: {log}"
         );
-        assert_eq!(file_edge_rows(root), expected, "(3) full-load fallback");
+        assert_eq!(file_edge_rows(root), expected, "(3) full-store assembly");
 
         // (4) A --force rebuild.
-        scan(&["--force"]);
+        let log = scan(&["--force"]);
+        assert!(
+            log.contains("graph (full load):") && log.contains("[load] Database::new"),
+            "(4) --force must run the from-scratch in-process full load: {log}"
+        );
         assert_eq!(file_edge_rows(root), expected, "(4) --force rebuild");
     }
 
@@ -552,10 +567,11 @@ mod e2e {
     /// imports mods/Foo/Foo.psm1 by path and `Foo` by name (manifest
     /// Foo.psd1). Its script Struct's three Struct-to-File Uses (unrooted
     /// File targets, kinds carried) hold after the main full scan, in the
-    /// branch seed, after a ps change (only the ps frontend spawns; the
-    /// re-emitted ps stream splices) and after an md-only change (only the md
-    /// frontend spawns; the ps files are skipped and reused, so the edges are
-    /// unchanged), and the final ps graph equals a `--force` rebuild.
+    /// branch seed, after a ps change (only the ps frontend spawns; the one
+    /// full-store assembly publishes the full bulk load) and after an md-only
+    /// change (only the md frontend spawns; the ps files are skipped and
+    /// reused, so the edges are unchanged), and the final ps graph equals a
+    /// `--force` rebuild.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend, db.lbug); run via cargo test-e2e"]
     fn file_dependency_edges_survive_full_and_spliced_builds() {
@@ -599,22 +615,24 @@ mod e2e {
                 "{when} must spawn only the {lang} frontend: {log}"
             );
             assert!(
-                spliced(log) && log.contains("[load] splice:"),
-                "{when} must splice: {log}"
+                log.contains("graph (full load):")
+                    && log.contains("[load] writing parquet load files")
+                    && log.contains("[load] db.lbug rebuilt on the session's held connection"),
+                "{when} must assemble the full store and run the one full bulk load: {log}"
             );
         };
 
         // (1) A ps change: only the ps frontend spawns (the md and misc
-        // languages are skipped and their facts reused); the re-emitted ps
-        // stream does not cover the whole base, so the scan splices.
+        // languages are skipped and their facts reused); the full store is
+        // assembled and published through the one full bulk load.
         edit("lib/util.ps1", "function Get-Util {\n    'util2'\n}\n");
         let log = scan(&[]);
         assert_spawns(&log, "ps", "ps change");
         let after_ps = assert_ps_file_edges(&p.wt, "after the ps change");
 
         // (2) An md-only change: only the md frontend spawns; the ps files are
-        // skipped and reused, so their Uses edges stay unchanged; the md
-        // stream splices.
+        // skipped and reused, so their Uses edges stay unchanged; the full
+        // store is assembled and published through the one full bulk load.
         edit("README.md", "# scratch\n\nmore\n");
         let log = scan(&[]);
         assert_spawns(&log, "md", "md change");
@@ -623,16 +641,19 @@ mod e2e {
             after_ps, after_md,
             "an md-only change leaves the edges unchanged"
         );
-        let incremental_graph = ps_graph(&p.wt);
+        let assembled_graph = ps_graph(&p.wt);
 
-        // (3) A full rebuild reproduces the incremental ps graph.
+        // (3) A full rebuild reproduces the assembled ps graph.
         let log = scan(&["--force"]);
-        assert!(!spliced(&log), "--force must full-rebuild: {log}");
+        assert!(
+            log.contains("graph (full load):") && log.contains("[load] Database::new"),
+            "--force must run the from-scratch in-process full load: {log}"
+        );
         assert_ps_file_edges(&p.wt, "after --force");
         assert_eq!(
-            incremental_graph,
+            assembled_graph,
             ps_graph(&p.wt),
-            "incremental (left) ps graph must equal the --force rebuild (right)"
+            "assembled (left) ps graph must equal the --force rebuild (right)"
         );
     }
 
@@ -722,7 +743,7 @@ mod e2e {
     }
 
     /// (a) Per unit kind, a change in one file collides with a unit of an
-    /// unchanged file, re-rendering that unit's FQN; the spliced ps graph
+    /// unchanged file, re-rendering that unit's FQN; the assembled ps graph
     /// equals a `--force` rebuild. Kinds (of the re-rendered unit): class
     /// `ps1` and enum `ps1` yield to the new script `<dir>/a.ps1.ps1`;
     /// function `ps1.C` yields to class `C` gained by `f/b.ps1.ps1`; script
@@ -767,7 +788,7 @@ mod e2e {
     /// is called by `app/a.ps1` by plain name and by `app/b.ps1` as
     /// `Lib\Thing`. Renaming it makes both calls unresolved; restoring the
     /// name beside a colliding `class Thing` re-suffixes it, and both calls
-    /// resolve to the suffixed FQN. Each spliced ps graph equals `--force`.
+    /// resolve to the suffixed FQN. Each assembled ps graph equals `--force`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend, db.lbug); run via cargo test-e2e"]
     fn parity_renamed_unit_callers_reresolve() {
@@ -821,7 +842,7 @@ mod e2e {
     /// declares (an unresolved call, no edge to any other file). Adding the
     /// manifest module `one/` exporting `Get-Thing` resolves the call; adding
     /// a second exporter `two/` makes it ambiguous (an `unknown` unresolved
-    /// call). Each spliced ps graph equals `--force`.
+    /// call). Each assembled ps graph equals `--force`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend, db.lbug); run via cargo test-e2e"]
     fn parity_new_exporter_resolves_unchanged_caller() {
@@ -889,7 +910,7 @@ mod e2e {
     /// (d) `f/b.ps1.ps1` declares `class C`, colliding with function `ps1.C`
     /// of the unchanged `f/b.ps1` (called there by `Use`), which carries its
     /// `//f/b.ps1:<n>` suffix. Removing the class drops the survivor's
-    /// suffix and `Use`'s call follows. The spliced ps graph equals `--force`.
+    /// suffix and `Use`'s call follows. The assembled ps graph equals `--force`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend, db.lbug); run via cargo test-e2e"]
     fn parity_removed_collision_drops_suffix() {

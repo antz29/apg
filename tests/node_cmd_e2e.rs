@@ -2200,8 +2200,8 @@ mod e2e {
         // Fixture sanity: the COPY-written DB already agrees with the tree, so
         // any later divergence is the MERGE projection's doing.
         assert_eq!(
-            apg::splice::seed::seed_authored_identity(&db_path).unwrap(),
-            apg::splice::seed::tree_authored_identity(&wt_apg).unwrap(),
+            apg::artifacts::probe::seed_authored_identity(&db_path).unwrap(),
+            apg::artifacts::probe::tree_authored_identity(&wt_apg).unwrap(),
             "the scanned fixture's authored digest must agree before any MERGE write"
         );
 
@@ -2247,8 +2247,8 @@ mod e2e {
         // (1) A fresh read-only open: the DB's authored digest still equals the
         // tree's AFTER the multi-pair MERGE projection.
         assert_eq!(
-            apg::splice::seed::seed_authored_identity(&db_path).unwrap(),
-            apg::splice::seed::tree_authored_identity(&wt_apg).unwrap(),
+            apg::artifacts::probe::seed_authored_identity(&db_path).unwrap(),
+            apg::artifacts::probe::tree_authored_identity(&wt_apg).unwrap(),
             "a multi-pair MERGE projection must leave seed_authored_identity == tree_authored_identity"
         );
 
@@ -2477,8 +2477,8 @@ mod e2e {
         );
 
         // Baseline: the COPY-built DB agrees with the tree.
-        let before = apg::splice::seed::seed_authored_identity(&db_path).unwrap();
-        let tree_before = apg::splice::seed::tree_authored_identity(&wt_apg).unwrap();
+        let before = apg::artifacts::probe::seed_authored_identity(&db_path).unwrap();
+        let tree_before = apg::artifacts::probe::tree_authored_identity(&wt_apg).unwrap();
         assert_eq!(
             before, tree_before,
             "the COPY-written fixture must agree with the tree before any MERGE"
@@ -2493,8 +2493,8 @@ mod e2e {
 
         // Immediately after the re-projection the DB's authored digest must
         // still equal the tree's: no row changed.
-        let seed_after = apg::splice::seed::seed_authored_identity(&db_path).unwrap();
-        let tree_after = apg::splice::seed::tree_authored_identity(&wt_apg).unwrap();
+        let seed_after = apg::artifacts::probe::seed_authored_identity(&db_path).unwrap();
+        let tree_after = apg::artifacts::probe::tree_authored_identity(&wt_apg).unwrap();
         assert_eq!(
             seed_after, tree_after,
             "a Details MERGE projection must leave seed_authored_identity == tree_authored_identity"

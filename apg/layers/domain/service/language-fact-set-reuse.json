@@ -27,11 +27,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.cached-fact-assembly-is-warm-only",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.post-commit-incremental-completes-within-budget",
       "properties": {}
     },
@@ -39,17 +34,27 @@
       "kind": "reads",
       "target": "domain.entity.language-fact-set",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.reused-fact-set-reproduces-every-node",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.changed-language-scan-equals-forced-rebuild",
+      "properties": {}
     }
   ],
   "in": [
     {
-      "kind": "contains",
-      "source": "domain.group.splice-equivalence",
+      "kind": "realises",
+      "source": "solution.component.language-fact-set-reuse",
       "properties": {}
     },
     {
-      "kind": "realises",
-      "source": "solution.component.language-fact-set-reuse",
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
       "properties": {}
     }
   ]

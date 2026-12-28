@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "record-pending-removal-client-entry-uncalled",
-  "body": "The free client entry `record_pending_removal(apg_root, fqn)` in src/artifacts/db.rs has no production caller yet — the node/splice path that records pending removals is not routed through it; upgrade when that path starts using the session client entry.",
+  "body": "The free client entry `record_pending_removal(apg_root, fqn)` in src/artifacts/db.rs has no production caller yet — the session's `pending-removal` operation records through `SessionIo::record_pending_removal_on` (implemented by `ArtifactDb::record_pending_removal_on`) rather than this free entry; upgrade when a caller starts using the free client entry.",
   "properties": {},
   "out": [
     {

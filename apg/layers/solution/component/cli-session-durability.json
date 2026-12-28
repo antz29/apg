@@ -36,11 +36,6 @@
       "properties": {}
     },
     {
-      "kind": "realises",
-      "target": "domain.service.splice-eligibility",
-      "properties": {}
-    },
-    {
       "kind": "implemented-by",
       "target": "rust.apg.session.durable.drain_pending_with",
       "properties": {}

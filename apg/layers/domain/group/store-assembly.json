@@ -1,0 +1,58 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "store-assembly",
+  "body": "The fact-store graph assembly: the full graph a scan assembles from every language's current fact set and the authored layer rows, and the full bulk load that publishes it.",
+  "properties": {
+    "attribute": "core",
+    "root": "shared-fact-store"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.entity.durable-layer-node-set",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.freshness-fast-path",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.language-fact-set",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.project-start-seed",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.shared-fact-store",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.fact-store-persistence",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.language-fact-set-reuse",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.scan-rebuild-control",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.skipped-language-reuse",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

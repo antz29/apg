@@ -1772,7 +1772,7 @@ mod e2e {
             "the malformed layers node file is committed — main is clean"
         );
         assert!(
-            apg::splice::seed::tree_authored_identity(&repo.apg_root()).is_err(),
+            apg::artifacts::probe::tree_authored_identity(&repo.apg_root()).is_err(),
             "a malformed layers node file must fail the authored-ingest probe"
         );
         let git::FreshnessSnapshot::Stale { differing, .. } =
@@ -1819,7 +1819,7 @@ mod e2e {
         );
         repo.commit_all("later change");
         assert!(
-            apg::splice::seed::tree_authored_identity(&repo.apg_root()).is_ok(),
+            apg::artifacts::probe::tree_authored_identity(&repo.apg_root()).is_ok(),
             "the authored-ingest probe must succeed for the remedy arm"
         );
         let git::FreshnessSnapshot::Stale { differing, .. } =
@@ -4825,9 +4825,9 @@ mod e2e {
 
     // ------------------------------------------------------------------
     // phase-02 task-2 (e2e): a post-merge main rebuild that SUCCEEDS but
-    // assembles a Language-incomplete index — the incremental/warm-reuse shape
-    // that fails to re-run a whole language, leaving its Language root, module
-    // and symbols out — is caught by the post-rebuild spec validation and
+    // assembles a Language-incomplete index — a full-store assembly over the
+    // merged tree that leaves a whole language out, its Language root, module
+    // and symbols missing — is caught by the post-rebuild spec validation and
     // unlanded exactly like a rebuild failure: main is back at its pre-merge
     // HEAD, the stale derived index is discarded, the worktree, branch and
     // branch DB remain, and a retried merge with a real full scan lands and
@@ -4898,14 +4898,21 @@ mod e2e {
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // The rebuild SUCCEEDS but assembles a Language-incomplete index: the
-        // incremental/warm-reuse path re-ran nothing for the `go` language, so
-        // its whole Language-rooted subtree — the Language root, its module and
-        // the claimed Struct — is missing. The guard's post-rebuild code-universe
-        // validation must catch the claimed FQN the dropped Language took with
-        // it.
+        // merged-tree full-store assembly left the whole `go` language stream
+        // out, so its Language-rooted subtree — the Language root, its module
+        // and the claimed Struct — is missing. The guard's post-rebuild
+        // code-universe validation must catch the claimed FQN the dropped
+        // Language took with it.
         let language_incomplete_rebuild = |dir: &Path| -> anyhow::Result<()> {
             testutil::scan_checkout_locked(dir)?;
-            let db_path = dir.join(specs::LAYOUT).join(specs::TRANS).join("db.lbug");
+            let trans = dir.join(specs::LAYOUT).join(specs::TRANS);
+            let log = std::fs::read_to_string(trans.join("apg-frontend.log")).unwrap();
+            assert!(
+                log.contains("graph (full load):")
+                    && log.contains("[load] writing parquet load files..."),
+                "the merged-tree rebuild must run the one full-store assembly and the one full bulk load: {log}"
+            );
+            let db_path = trans.join("db.lbug");
             let db = lbug::Database::new(&db_path, testutil::fixture_db_config())
                 .map_err(|e| anyhow::anyhow!("open {}: {e}", db_path.display()))?;
             let conn = lbug::Connection::new(&db)
@@ -4979,10 +4986,11 @@ mod e2e {
 
         // The DEFAULT rebuild seam, exercised for real: the CLI drives
         // `project_merge_at(..., None)`, i.e. production `real_scan`. It must
-        // run a FORCED full-load scan — the marker below is what a reverted
-        // `--force` cannot produce (it would log the warm-cache/fast-path or a
-        // different full-scan reason instead). The fixture's real scan cannot
-        // re-derive the synthetic `go.fixture.mod.Store`, so the same
+        // run a FORCED full-store assembly — the marker below is what a
+        // reverted `--force` cannot produce (it would log the warm-cache or
+        // incremental path, or a different full-scan reason, instead) — and
+        // publish it through the one full bulk load. The fixture's real scan
+        // cannot re-derive the synthetic `go.fixture.mod.Store`, so the same
         // post-rebuild guard unlands this merge too; the scan output it prints
         // is the proof the default seam forced the rebuild.
         let real_merge = testutil::ApgCommand::new(&["project", "merge", "foo"])
@@ -4995,7 +5003,12 @@ mod e2e {
         );
         assert!(
             real_err.contains("[scan] forced rebuild (--force) — full scan"),
-            "the DEFAULT rebuild seam must run a forced full-load scan, not a reuse path: {real_err}"
+            "the DEFAULT rebuild seam must run a forced full-store assembly, not a reuse path: {real_err}"
+        );
+        assert!(
+            real_err.contains("graph (full load):")
+                && real_err.contains("[load] writing parquet load files..."),
+            "the DEFAULT rebuild seam must run the one full-store assembly and the one full bulk load: {real_err}"
         );
         assert!(
             real_err.contains("merge is unlanded"),
@@ -6209,8 +6222,8 @@ mod e2e {
     /// node/edge rows in main's `db.lbug`: the rebuild's one landing artifact,
     /// and the query index every later read resolves against.
     ///
-    /// The defect path: `project start` seeds the branch DB from main's scan;
-    /// the branch then authors a durable requirement + service + `driven-by`
+    /// `project start` seeds the branch DB from main's scan; the branch then
+    /// authors a durable requirement + service + `driven-by`
     /// edge with write-then-durable writes — each `apg node`/`apg edge`
     /// invocation applies the change to the live session's held DB at once and
     /// queues its durable step (node files under `apg/layers/**`, one git
@@ -6219,18 +6232,14 @@ mod e2e {
     /// with NO worktree scan, so the branch DB still matches main's seed
     /// content identity. Merging lands the change-set as exactly one squashed
     /// commit on main (single parent = main's pre-merge tip, tree = the merged
-    /// tree); its rebuild takes the splice fast path, whose `apply` writes no
-    /// authored/transient row (it applies only the code delta). Main's database
-    /// therefore silently loses the merged spec, and the splice stamps the
-    /// merged HEAD so a later `apg scan` fast-paths as fresh and never corrects
-    /// it.
+    /// tree); its rebuild is the one full-store assembly over the merged tree,
+    /// assembling every row of the branch's `apg/layers/**` model into main's
+    /// database. (The retired splice path applied only the code delta, wrote no
+    /// authored/transient row, and stamped the merged HEAD.)
     ///
-    /// The authored-identity guard makes the seed ineligible (the
-    /// assembled graph's authored rows are not represented in the seed DB), so
-    /// the correctness-reference FULL LOAD runs and assembles every row of the
-    /// branch's `apg/layers/**` model into main's database. The assertions
-    /// below compare that database against the branch's own durable snapshot —
-    /// database-side equality, with nothing compared against an export.
+    /// The assertions below compare that database against the branch's own
+    /// durable snapshot — database-side equality, with nothing compared against
+    /// an export.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/node files/db.lbug); run via cargo test-e2e"]
     fn merge_spec_only_lands_authored_rows_in_main_db() {
@@ -6245,7 +6254,8 @@ mod e2e {
 
         // Main must carry a fresh scan: `project start` seeds the branch DB
         // from it, AND the full scan records the SHARED content-addressed store
-        // that the merge rebuild's splice seed is validated against.
+        // that the merge rebuild's full-store assembly reads its recorded facts
+        // from.
         let scan = warm_run(&repo_dir, &home, &["scan", "."]);
         assert!(
             scan.status.success(),
@@ -6277,8 +6287,7 @@ mod e2e {
         // refresh); `--durable` makes the invocation return only after that
         // step completes, so the next write's gate sees the landed node files.
         // SPEC-ONLY: no code edit and NO worktree scan follows, so the branch
-        // DB stays at main's seed content identity (the eligibility the pre-fix
-        // splice needs).
+        // DB stays at main's seed content identity.
         //
         // The phase-2 write gate: every invocation needs the predecessor the
         // preceding write staled (a requirements write stales the
@@ -6485,11 +6494,12 @@ mod e2e {
         // Merge from the main checkout through the candidate binary's CLI: the
         // child runs the main rebuild in-process (`real_scan` -> `cmd_scan
         // --force`), where RebuildGuard::acquire is reentrant for the same
-        // canonical root and the child resolves the staged frontends. That is
-        // the production incremental path whose win-C splice the guard must
-        // refuse. (An in-process `project_merge_at` rebuild seam that spawns a
-        // child `apg scan .` cannot run: the parent holds main's session.lock
-        // and specs.lock across the rebuild closure.)
+        // canonical root and the child resolves the staged frontends. The
+        // rebuild is the one full-store assembly over the merged tree, so it
+        // must include the merged authored rows. (An in-process
+        // `project_merge_at` rebuild seam that spawns a child `apg scan .`
+        // cannot run: the parent holds main's session.lock and specs.lock
+        // across the rebuild closure.)
         let merge = warm_run(&repo_dir, &home, &["project", "merge", "spec-only"]);
         assert!(
             merge.status.success(),
@@ -6500,9 +6510,9 @@ mod e2e {
 
         // THE ASSERTION THAT ISOLATES THE DEFECT: main's `db.lbug` ITSELF (the
         // query index the rebuild assembles) must carry every merged authored
-        // node and edge row exactly as the unconditional full-load rebuild
-        // renders it from `apg/layers/**`. Pre-fix the splice applied only the
-        // code delta and left the database without them.
+        // node and edge row exactly as the full-store assembly renders it from
+        // `apg/layers/**`. (The retired splice path applied only the code delta
+        // and left the database without them.)
         let main_apg = repo_dir.join(specs::LAYOUT);
         // Read-only: the merge's post-rebuild validation span leaves a live
         // main session holding main's db.lbug read-write (read-only opens take
@@ -6510,7 +6520,7 @@ mod e2e {
         let db = artifacts::ArtifactDb::open_read_only(&main_apg).unwrap();
         assert!(
             db.has_node(req_fqn),
-            "main's db.lbug must carry the merged authored requirement (the splice dropped it)"
+            "main's db.lbug must carry the merged authored requirement"
         );
         assert!(
             db.has_node(svc_fqn),
@@ -6583,10 +6593,10 @@ mod e2e {
         }
         drop(db);
 
-        // A subsequent scan must not MASK the loss: pre-fix the splice stamped
-        // the merged HEAD, so an `apg scan` fast-pathed as fresh and never
-        // corrected the missing row. The database must still carry the merged
-        // authored rows after the re-scan.
+        // A subsequent scan must not MASK the loss: the rebuilt graph is
+        // stamped for the merged HEAD, so an `apg scan` fast-paths as fresh.
+        // The database must still carry the merged authored rows after the
+        // re-scan.
         let rescan = warm_run(&repo_dir, &home, &["scan", "."]);
         assert!(
             rescan.status.success(),
@@ -8204,11 +8214,12 @@ mod e2e {
     /// set promotes all three observed go files (a/a.go, b/b.go, c/c.go), so
     /// the log shows `[scan] incremental: 3 target file(s), 3 reusable file(s)`,
     /// spawning only the changed language's go frontend (go.mod and .gitignore
-    /// skipped, their facts reused) and taking the splice path against the
-    /// seeded database (`[load] splice:` — 10 nodes upserted, 17 rels
-    /// re-inserted, `full load skipped`, never a full load) — instead of the
-    /// cold `no recorded scan/manifest — full scan` the absent per-worktree
-    /// rows produce. Fails without the start-time seeding.
+    /// skipped, their facts reused) — instead of the cold
+    /// `no recorded scan/manifest — full scan` the absent per-worktree rows
+    /// produce. The database load itself is the one full-store assembly
+    /// (`graph (full load):` + the parquet load files, rebuilt on the session's
+    /// held connection), not a splice path. Fails without the start-time
+    /// seeding.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/worktree/spawned apg/db.lbug); run via cargo test-e2e"]
     fn project_start_seeds_fact_rows_so_the_worktree_first_scan_is_incremental() {
@@ -8219,7 +8230,8 @@ mod e2e {
         // mode key, the `.gitignore` entry and the tracked set — it adds no
         // scan-exclusion config). Commit both before the scan so start's
         // self-heal commits nothing and the seeded scan record's content key
-        // still matches the branch HEAD — the splice path this test pins.
+        // still matches the branch HEAD — the seeded incremental path this test
+        // pins.
         std::fs::write(repo_dir.join(".gitattributes"), MERGE_DRIVER_ATTRIBUTES).unwrap();
         apg::install::scaffold_backlog_layout(&repo_dir).unwrap();
         warm_commit_all(&repo_dir, "add merge-driver binding");
@@ -8266,8 +8278,9 @@ mod e2e {
         // rows — the whole-language target set of three observed go files
         // (a/a.go, b/b.go, c/c.go), spawning only the changed language's go
         // frontend (go.mod and .gitignore skipped, their facts reused) and
-        // splicing against the seeded database — proving the per-worktree
-        // manifest/scan rows were seeded, not re-derived from a cold full scan.
+        // assembling the whole graph in one full load — proving the
+        // per-worktree manifest/scan rows were seeded, not re-derived from a
+        // cold full scan.
         let scan = warm_run(&wt, &home, &["scan", "."]);
         let stderr = String::from_utf8_lossy(&scan.stderr);
         assert!(scan.status.success(), "worktree scan: {stderr}");
@@ -8285,13 +8298,13 @@ mod e2e {
             "the skipped go.mod and .gitignore streams must not spawn: {stderr}"
         );
         assert!(
-            stderr.contains("[load] splice:") && stderr.contains("full load skipped"),
-            "the whole-language Go delta must splice against the seeded database: {stderr}"
+            stderr.contains("graph (full load):")
+                && stderr.contains("[load] writing parquet load files..."),
+            "the worktree scan must assemble the whole graph in one full load: {stderr}"
         );
         assert!(
-            !stderr.contains("[load] full-load fallback")
-                && !stderr.contains("[load] writing parquet load files"),
-            "the splice path must not full-load: {stderr}"
+            stderr.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the full assembly must publish through the live session: {stderr}"
         );
         assert!(
             !stderr.contains("no recorded scan/manifest — full scan"),

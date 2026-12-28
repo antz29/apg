@@ -29,7 +29,7 @@
     },
     {
       "kind": "realises",
-      "source": "solution.component.splice-equivalence-tests",
+      "source": "solution.component.scan-equivalence-tests",
       "properties": {}
     }
   ]

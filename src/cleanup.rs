@@ -5,12 +5,9 @@ use crate::graph::{Graph, NodeKind};
 
 pub struct CleanupOptions {
     pub user_excludes: Vec<String>,
-    /// The pre-scan code-FQN universe (`previous.scanned` ∪ `previous.planned`).
-    ///
-    /// A delta graph carries only the changed files' code, so a code edge or a
-    /// `contains` parent whose far endpoint is unchanged has no node here and
-    /// lives only in this universe; keeping it lets the splice land it against
-    /// the seeded copy. Empty on a full scan, where the graph is the universe.
+    /// Retains a code edge whose far endpoint is not yet a live node. The
+    /// full-store assembly builds the whole graph before cleanup, so the graph
+    /// is the universe and this is always empty.
     pub universe: BTreeSet<String>,
     /// Language of the scan. Span validation is Java-, TS-, JS-, and C#-only:
     /// their methods are declared inside the class/interface body (the unified
@@ -64,11 +61,11 @@ pub fn cleanup(graph: &mut Graph, opts: &CleanupOptions) -> CleanupReport {
     }
     // The closed-graph invariant: every surviving edge endpoint is a live node
     // (a real Module/File/Struct/Function, an authored/plan node, or a live
-    // `UnresolvedTarget` placeholder) or — on the delta path — the
-    // not-yet-landed endpoint the splice seeds, recorded in `opts.universe`. An
-    // endpoint absent from both is a vanished target whose edge is dropped;
-    // never one this call removed for exclusion/blacklisting, whose universe
-    // membership must not rescue it.
+    // `UnresolvedTarget` placeholder), or — when `opts.universe` is non-empty —
+    // an endpoint recorded there (empty in the full-store assembly, where the
+    // assembled graph is the universe). An endpoint absent from both is a
+    // vanished target whose edge is dropped; never one this call removed for
+    // exclusion/blacklisting, whose universe membership must not rescue it.
     let removed_fqns: HashSet<&str> = removed.iter().map(String::as_str).collect();
     let keep = |fqn: &String| {
         let live_node = graph.nodes.contains_key(fqn);

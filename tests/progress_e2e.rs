@@ -133,7 +133,7 @@ fn go_repo(tag: &str) -> Repo {
 /// One database row per result, each row its cells as strings, from `query`
 /// against the scanned `db.lbug`; panics when the query fails.
 fn db_rows(conn: &lbug::Connection, query: &str) -> Vec<Vec<String>> {
-    apg::splice::query_rows(conn, query)
+    apg::artifacts::probe::query_rows(conn, query)
         .unwrap_or_else(|e| panic!("query {query:?}: {e}"))
         .1
 }

@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "store-assembly-includes-authored-layer-rows",
+  "body": "The full graph a scan assembles carries the authored rows of `apg/layers/**` beside the fact-store code rows, so a spec-only change with no changed language lands in the database.",
+  "properties": {
+    "feature": "splice-equivalence"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.spec-only-merge-leaves-main-db-stale",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.graph-materialization",
+      "properties": {}
+    }
+  ]
+}

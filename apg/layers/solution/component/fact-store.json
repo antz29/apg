@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "fact-store",
-  "body": "The repository-wide redb fact store: its format-version and integrity check on open, its body, unit, refs, scan, scaffolding and delta tables, the one record transaction, the bounded writer wait, and the reachability collection.",
+  "body": "The repository-wide redb fact store: its format-version and integrity check on open, its body, unit, refs, scan and scaffolding tables, the one record transaction, the bounded writer wait, and the reachability collection.",
   "properties": {},
   "out": [
     {
@@ -58,16 +58,6 @@
     {
       "kind": "realises",
       "target": "domain.service.scan-performance",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.factstore.FactStore.has_unit",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.factstore.FactStore.candidate",
       "properties": {}
     },
     {

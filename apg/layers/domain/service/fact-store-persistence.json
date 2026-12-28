@@ -103,13 +103,13 @@
   ],
   "in": [
     {
-      "kind": "contains",
-      "source": "domain.group.splice-equivalence",
+      "kind": "realises",
+      "source": "solution.component.fact-store",
       "properties": {}
     },
     {
-      "kind": "realises",
-      "source": "solution.component.fact-store",
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
       "properties": {}
     }
   ]

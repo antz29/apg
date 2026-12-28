@@ -14,11 +14,6 @@
       "kind": "requires",
       "target": "requirements.requirement.scan-progress-output",
       "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.scan-readout-distinguishes-run-from-total",
-      "properties": {}
     }
   ],
   "in": []

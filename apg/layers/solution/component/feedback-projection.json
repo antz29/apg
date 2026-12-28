@@ -12,11 +12,6 @@
     },
     {
       "kind": "implemented-by",
-      "target": "rust.apg.ingest.finalize_graph",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
       "target": "rust.apg.layers.write.append_transient_records",
       "properties": {}
     },

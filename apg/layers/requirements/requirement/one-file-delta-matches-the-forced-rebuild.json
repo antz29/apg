@@ -1,0 +1,32 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "one-file-delta-matches-the-forced-rebuild",
+  "body": "A one-file committed delta scan completes within the pinned 50k wall budget, its wall time tracking the forced rebuild, and publishes a database equal to a `--force` full rebuild on every table.",
+  "properties": {
+    "feature": "one-file-rescan"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.multi-user-repo-team",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-performance",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.graph-materialization",
+      "properties": {}
+    }
+  ]
+}

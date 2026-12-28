@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "durable-layer-node-set",
-  "body": "The authored rows a scan assembles from the durable layer tree together with the transient rows from the plan store, the half of the assembled graph the splice assumes the seed already holds.",
+  "body": "The authored rows a scan assembles from the durable layer tree together with the transient rows from the plan store, carried beside the fact-store code rows in the full graph.",
   "properties": {
     "kind": "entity"
   },
@@ -16,7 +16,7 @@
   "in": [
     {
       "kind": "contains",
-      "source": "domain.group.splice-equivalence",
+      "source": "domain.group.store-assembly",
       "properties": {}
     }
   ]

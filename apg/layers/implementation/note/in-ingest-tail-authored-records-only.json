@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "in-ingest-tail-authored-records-only",
-  "body": "The in-ingest tail runs after the deferred Function/Module/Language/File passes have already run, so it must carry only authored spec/plan records: a scanner code record placed there would be buffered and edge-spliced but never inserted into the node graph. Upgrade if a caller ever needs code records appended after the scanner stream.",
+  "body": "The authored spec/plan tail is not an in-ingest hook: `ingest_records` takes no tail parameter. `ingest_with_reuse` runs a second `ingest_records` pass over the tail records (Finalizer::Deferred) after the emitted records and the cached-fact splice, and merges that pass's graph into the assembly: a node absent from the assembly is inserted; a real node supersedes a `planned` placeholder; an `UnresolvedTarget` is replaced; any other same-FQN node the assembly already holds stands; its edges are appended. A tail record naming an existing real code FQN therefore does not replace it. Upgrade if the tail's admission precedence ever needs to change.",
   "properties": {},
   "out": [
     {

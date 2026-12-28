@@ -41,7 +41,6 @@ pub mod spec_conflict;
 pub mod spec_lint;
 pub mod spec_merge;
 pub mod specs;
-pub mod splice;
 pub mod stamp_cmd;
 pub mod terraform;
 pub mod testutil;
@@ -55,7 +54,6 @@ pub mod warm;
 pub use frontends::*;
 pub use install::*;
 pub use logging::*;
-pub use pipeline::*;
 pub use query::*;
 pub use scan::*;
 pub use warm::*;
@@ -65,7 +63,6 @@ pub use warm::*;
 // `crate::<name>`, never by an integration crate).
 pub(crate) use install::cmd_init;
 pub(crate) use install::cmd_upgrade;
-pub(crate) use pipeline::run_pipeline;
 pub(crate) use query::cmd_query;
 pub(crate) use scan::cmd_scan;
 

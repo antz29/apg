@@ -16,7 +16,7 @@ use super::language::language_of;
 /// portable indexes.
 ///
 /// `targets_rel` is the FINAL re-emission target set (checkout-relative)
-/// — the SAME set that drove the DB splice, threaded through and never
+/// — the SAME set the full-store assembly scanned, threaded through and never
 /// re-derived. `delta` is the explicit delta-mode discriminator, chosen
 /// independently of `targets_rel.is_empty()`: on the delta path each emitted
 /// language's stored fact set is replaced wholesale from the target-only graph
@@ -27,7 +27,7 @@ use super::language::language_of;
 ///
 /// This function's work ends at the one record commit
 /// ([`FactStore::save_index`]). The post-commit hand-off is the **scan driver's**
-/// (`cmd_scan`): after `run_pipeline` returns it clears this scan's intent —
+/// (`cmd_scan`): after `run_pipeline_impl` returns it clears this scan's intent —
 /// written before the reuse read — in its own transaction, then runs the
 /// reachability collector ([`crate::cache::gc::collect`]) in the collector's
 /// own, so the ingest-assembly window performs no whole-store collection. Both
@@ -94,7 +94,7 @@ pub fn record(
         manifest: manifest.clone(),
         // The same content-identity key the DB `Scan` row carries (this scan's
         // `scan_meta`), so the next scan can verify its LOCAL seed against the
-        // shared record before splicing.
+        // shared record before the full-store assembly.
         content_key: graph
             .nodes
             .get(crate::schema::SCAN_HEAD)
@@ -104,7 +104,7 @@ pub fn record(
 
     // ONE commit: the replaced language fact sets, refs/registry and the scan
     // row land together. The scan driver clears the intent and
-    // runs the collector after `run_pipeline` returns (the hand-off stays out of
+    // runs the collector after `run_pipeline_impl` returns (the hand-off stays out of
     // this commit and out of the measured ingest-assembly window).
     store.save_index()?;
     Ok(())

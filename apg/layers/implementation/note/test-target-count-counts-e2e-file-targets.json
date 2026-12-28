@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "test-target-count-counts-e2e-file-targets",
+  "body": "`.cargo/config.toml`'s `[profile.dev]` comment states \"34 test-target links\" — that figure is the number of root-crate `tests/*_e2e.rs` integration target files on this branch (34, after `tests/splice_e2e.rs` was deleted), counted by hand from the tree, not the total `cargo test --no-run` target links (which would also count the lib/bin test targets). Limit: the number is hand-maintained and drifts whenever a `tests/*_e2e.rs` file is added or removed; upgrade by counting `cargo test --no-run` target links when the wording is ever pinned more tightly.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": ".cargo/config.toml",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

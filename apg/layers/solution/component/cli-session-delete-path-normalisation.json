@@ -34,11 +34,6 @@
       "kind": "implemented-by",
       "target": "rust.apg.layers.write.identity_from_path",
       "properties": {}
-    },
-    {
-      "kind": "realises",
-      "target": "domain.service.splice-eligibility",
-      "properties": {}
     }
   ],
   "in": [

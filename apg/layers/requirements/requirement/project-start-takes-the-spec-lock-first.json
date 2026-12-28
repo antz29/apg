@@ -9,13 +9,18 @@
   "out": [],
   "in": [
     {
-      "kind": "driven-by",
-      "source": "domain.service.splice-eligibility",
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
       "properties": {}
     },
     {
-      "kind": "requires",
-      "source": "requirements.user.navigator-agent",
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-project-lifecycle",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-rebuild-coordination",
       "properties": {}
     }
   ]

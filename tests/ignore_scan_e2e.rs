@@ -132,7 +132,7 @@ fn query_rows(dir: &Path, query: &str) -> Vec<Vec<String>> {
     let db = lbug::Database::new(&db_path, fixture_db_config().read_only(true))
         .unwrap_or_else(|e| panic!("open {}: {e}", db_path.display()));
     let conn = lbug::Connection::new(&db).unwrap();
-    let (_, rows) = apg::splice::query_rows(&conn, query).unwrap();
+    let (_, rows) = apg::artifacts::probe::query_rows(&conn, query).unwrap();
     rows
 }
 
@@ -191,7 +191,7 @@ fn graph_dump(dir: &Path) -> Vec<String> {
             "MATCH (x)-[:UnresolvedUse]->(y) RETURN x.fqn, y.fqn",
         ),
     ] {
-        let (_, rows) = apg::splice::query_rows(&conn, query).unwrap();
+        let (_, rows) = apg::artifacts::probe::query_rows(&conn, query).unwrap();
         for row in rows {
             lines.push(format!("{tag}\t{}", row.join("\t")));
         }

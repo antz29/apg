@@ -15,11 +15,6 @@
   ],
   "in": [
     {
-      "kind": "contains",
-      "source": "domain.group.splice-equivalence",
-      "properties": {}
-    },
-    {
       "kind": "writes",
       "source": "domain.service.fact-store-persistence",
       "properties": {}
@@ -27,6 +22,11 @@
     {
       "kind": "reads",
       "source": "domain.service.language-fact-set-reuse",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
       "properties": {}
     }
   ]

@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "scan-db-equals-full-rebuild",
+  "body": "A scan's database equals a full rebuild of the scanned tree on every table, code and authored alike.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

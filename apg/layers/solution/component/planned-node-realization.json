@@ -22,11 +22,6 @@
     },
     {
       "kind": "implemented-by",
-      "target": "rust.apg.splice.apply.upsert_node",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
       "target": "rust.ingest_e2e.e2e.cached_declaration_supersedes_a_planned_placeholder",
       "properties": {}
     },

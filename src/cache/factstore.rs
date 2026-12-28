@@ -247,7 +247,11 @@ impl FactStore {
     }
 
     /// Reads the stored candidate unit for `(lang, rel, oid)` regardless of
-    /// input drift, with the writing root — used to discover prior inputs.
+    /// input drift, with the writing root — a one-shot facade for a caller
+    /// holding no shared [`FactProbe`] batch (it opens one
+    /// [`Self::probe_batch`] transaction). The prepare reuse decision reads no
+    /// per-file candidate probe: it reads each language's stored fact set
+    /// through one shared [`FactProbe`].
     pub fn candidate(
         &self,
         lang: &str,
@@ -260,7 +264,11 @@ impl FactStore {
 
     /// True when the store holds a unit for `(lang, rel, oid)` under
     /// `cache_key`, whatever its inputs digest — [`Self::candidate`]'s
-    /// selection without reading the body.
+    /// selection without reading the body: a one-shot facade for a caller
+    /// holding no shared [`FactProbe`] batch (it opens one
+    /// [`Self::probe_batch`] transaction). The prepare reuse decision reads no
+    /// per-file `has_unit` probe: it reads each language's stored fact set
+    /// through one shared [`FactProbe`].
     pub fn has_unit(&self, lang: &str, rel: &str, oid: &str, cache_key: &CacheKey) -> bool {
         self.probe_batch().has_unit(lang, rel, oid, cache_key)
     }

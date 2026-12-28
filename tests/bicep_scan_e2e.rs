@@ -508,12 +508,6 @@ fn expected_file_edges() -> Vec<(String, String, String)> {
     edges
 }
 
-/// True only when the scan's `[load]` line ends in `full load skipped`.
-fn spliced(log: &str) -> bool {
-    log.lines()
-        .any(|l| l.contains("[load]") && l.trim_end().ends_with("full load skipped"))
-}
-
 /// The staged `bicepfrontend` the candidate spawns
 /// (`<profile>/frontends/bicepfrontend`), resolved from `testutil::apg_bin()`.
 /// Fails loudly naming the build when it is absent.
@@ -667,11 +661,11 @@ impl Parity {
     }
 
     /// One parity step in the worktree: write and commit `files`, run the
-    /// incremental scan (a bicep-only edit spawns only the bicep frontend — the
-    /// json/md/misc streams are skipped and their facts reused; the re-emitted
-    /// bicep scope does not cover the whole base, so the scan splices), check
+    /// rescan (a bicep-only edit spawns only the bicep frontend — the
+    /// json/md/misc streams are skipped and their facts reused, and the full
+    /// store is assembled and published through the one full bulk load), check
     /// `precondition(before, after)` on the bicep graphs, then a `--force`
-    /// rebuild must reproduce the incremental graph.
+    /// rebuild must reproduce the assembled graph.
     fn step(&self, files: &[(&str, &str)], precondition: impl FnOnce(&[String], &[String])) {
         let before = bicep_graph(&self.wt);
         for (rel, text) in files {
@@ -695,21 +689,22 @@ impl Parity {
             "a bicep-only edit must spawn only the bicep frontend: {log}"
         );
         assert!(
-            spliced(&log) && log.contains("[load] splice:"),
-            "the re-emitted bicep scope no longer covers the whole base, so it must splice: {log}"
+            log.contains("graph (full load):")
+                && log.contains("[load] writing parquet load files")
+                && log.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the rescan must assemble the full store and run the one full bulk load: {log}"
         );
-        assert!(
-            !log.contains("[load] full-load fallback"),
-            "the targeted incremental scan must splice, never take the full-load fallback: {log}"
-        );
-        let incremental = bicep_graph(&self.wt);
-        precondition(&before, &incremental);
+        let assembled = bicep_graph(&self.wt);
+        precondition(&before, &assembled);
         let log = self.apg(&self.wt, &["scan", ".", "--force"]);
-        assert!(!spliced(&log), "--force must full-rebuild: {log}");
+        assert!(
+            log.contains("graph (full load):") && log.contains("[load] Database::new"),
+            "--force must run the from-scratch in-process full load: {log}"
+        );
         assert_eq!(
-            incremental,
+            assembled,
             bicep_graph(&self.wt),
-            "incremental (left) bicep graph must equal the --force rebuild (right) ({rels:?})"
+            "assembled (left) bicep graph must equal the --force rebuild (right) ({rels:?})"
         );
     }
 }
@@ -1002,7 +997,7 @@ mod e2e {
     /// Dependent widening, the import target: `shared/store.bicep` renames its
     /// exported type, so `main.bicep`'s `import {skuName}` loses its symbol
     /// `uses` (main.bicep is not edited, its facts must re-emit); the import's
-    /// file edge stays; the spliced graph equals a `--force` rebuild.
+    /// file edge stays; the assembled graph equals a `--force` rebuild.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
     fn parity_import_retype_reresolves_dependent_import() {
@@ -1021,7 +1016,7 @@ mod e2e {
     /// Dependent widening, the module target: `net.bicep` is the target of
     /// `module net`. Adding a variable to it adds a Struct in that file, while
     /// the module's file edge and the rest of the file-dependency set stay
-    /// exactly the same; the spliced graph equals a `--force` rebuild.
+    /// exactly the same; the assembled graph equals a `--force` rebuild.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
     fn parity_module_target_edit_matches_force_rebuild() {
@@ -1043,8 +1038,8 @@ mod e2e {
     }
 
     /// The file-dependency edges (module, import, using, extends) survive the
-    /// full scan, the branch seed, a spliced edit of the root file, and a
-    /// `--force` rebuild that reproduces the spliced graph.
+    /// full scan, the branch seed, an incrementally assembled edit of the root
+    /// file, and a `--force` rebuild that reproduces the assembled graph.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
     fn file_dependency_edges_survive_full_and_spliced_builds() {
@@ -1054,7 +1049,7 @@ mod e2e {
         assert_eq!(file_edges(&p.wt), want, "branch seed");
         let touched = format!("{MAIN_BICEP}// touched\n");
         p.step(&[("main.bicep", &touched)], |_, _| {
-            assert_eq!(file_edges(&p.wt), want, "after a spliced root edit");
+            assert_eq!(file_edges(&p.wt), want, "after an assembled root edit");
         });
     }
 

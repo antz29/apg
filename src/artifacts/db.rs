@@ -6,13 +6,13 @@ use std::sync::{Mutex, OnceLock};
 
 use lbug::{Connection, Database, SystemConfig};
 
+use crate::artifacts::probe::{cell, query_rows};
 #[cfg(test)]
 use crate::layers::NodeProperties;
 use crate::load;
 use crate::schema::Record;
 use crate::session;
 use crate::specs;
-use crate::splice::seed::{cell, query_rows};
 
 /// The four Implementation labels a plan can declare as a **planned** node. A
 /// planned placeholder carries `status = 'planned'`; when a branch scan realizes
@@ -704,8 +704,7 @@ impl ArtifactDb {
     /// [`crate::git::db_recorded_scan`] reads, so the database's account of
     /// itself can never disagree with the row written for it.
     ///
-    /// The columns mirror the two existing writers exactly — the splice's step 9
-    /// ([`crate::splice::apply`]) and [`crate::load::tables::build_load_files`]'s
+    /// The columns mirror the sole writer exactly — [`crate::load::tables::build_load_files`]'s
     /// `Scan` table: `git_sha`/`content_key` are empty strings when `None`,
     /// `git_clean` renders `"true"`/`"false"` (empty when `None`), and
     /// `scanned_at` is **preserved** from the row being replaced — a metadata
@@ -949,31 +948,6 @@ impl ArtifactDb {
             &ledger,
         ))
     }
-
-    /// The held-handle twin of [`PreviousScan::capture`]: reads the previous
-    /// scan's snapshot (pending-state ledger and dirty counts, code universes
-    /// and kinds, `Agent` rows, `Scan` content key) over `self.conn()` through
-    /// [`query_rows`] and delegates to [`PreviousScan::capture_with`], failing
-    /// closed to `None` on any read error or pending state. Opens no second
-    /// database handle and makes no session request.
-    pub fn capture_previous_scan_from_db(&self) -> Option<PreviousScan> {
-        let conn = self.conn().ok()?;
-        PreviousScan::capture_with(|cypher| {
-            let (names, rows) = query_rows(&conn, cypher).ok()?;
-            Some(
-                rows.into_iter()
-                    .map(|row| {
-                        let mut object = serde_json::Map::new();
-                        for (index, name) in names.iter().enumerate() {
-                            object
-                                .insert(name.clone(), serde_json::Value::String(cell(&row, index)));
-                        }
-                        object
-                    })
-                    .collect(),
-            )
-        })
-    }
 }
 
 /// The **previous scan's database**, read once and carried forward by a rebuild:
@@ -998,14 +972,13 @@ pub struct PreviousScan {
     /// planned node keeps its identity.
     pub kinds: BTreeMap<String, String>,
     /// The previous database's `Agent` rows as export records (`name` is the
-    /// FQN with its `agent.` prefix stripped, matching
-    /// [`crate::splice::seed`]'s record identity), the roster the rebuild must
+    /// FQN with its `agent.` prefix stripped), the roster the rebuild must
     /// re-emit.
     pub agents: Vec<Record>,
     /// The content-identity key of the previous database's single `Scan` row —
     /// the tree the local `db.lbug` was built from — or `None` when the
-    /// database carries no `Scan` row or an empty key (the shape
-    /// [`crate::splice::seed::recorded_content_key`] reads).
+    /// database carries no `Scan` row or an empty key: the scan freshness
+    /// input.
     pub content_key: Option<String>,
 }
 
@@ -1016,14 +989,14 @@ impl PreviousScan {
     /// own: the scanned and planned code universes, every code row's label as
     /// its kind, and every `Agent` row. This is the scan's snapshot of the
     /// database it is about to replace — the source for the previous-database
-    /// read, splice eligibility, the kind map a rebuild carries for planned
-    /// nodes, and the Agent records it re-emits.
+    /// read, the kind map a rebuild carries for planned nodes, and the Agent
+    /// records it re-emits.
     ///
     /// **Fails closed.** An absent database, an unreadable one, a database
     /// carrying pending state (a dirty row or a pending-removal identity — a
     /// database left that way by the retired save model never seeds a rebuild),
     /// or any failed read yields `None`: never a partial snapshot and never a
-    /// hard error, so the incremental/splice path cannot seed from an
+    /// hard error, so the full-store assembly cannot seed from an
     /// untrustworthy previous database.
     ///
     /// The returned struct holds no `Database`, and the read opens no handle of

@@ -50,7 +50,7 @@ fn open_worktree_sha(wt: &Path) -> String {
 fn db_scan_row(apg: &Path) -> (String, String, String, String) {
     let db = apg::artifacts::ArtifactDb::open(apg).unwrap();
     let conn = db.conn().unwrap();
-    let (_, rows) = apg::splice::seed::query_rows(
+    let (_, rows) = apg::artifacts::probe::query_rows(
         &conn,
         "MATCH (s:Scan) RETURN s.git_sha, s.git_clean, s.content_key, s.scanned_at",
     )
@@ -58,10 +58,10 @@ fn db_scan_row(apg: &Path) -> (String, String, String, String) {
     assert_eq!(rows.len(), 1, "the database carries exactly one Scan row");
     let row = &rows[0];
     (
-        apg::splice::seed::cell(row, 0),
-        apg::splice::seed::cell(row, 1),
-        apg::splice::seed::cell(row, 2),
-        apg::splice::seed::cell(row, 3),
+        apg::artifacts::probe::cell(row, 0),
+        apg::artifacts::probe::cell(row, 1),
+        apg::artifacts::probe::cell(row, 2),
+        apg::artifacts::probe::cell(row, 3),
     )
 }
 
@@ -768,8 +768,11 @@ mod e2e {
         let db = apg::artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
         let conn = db.conn().unwrap();
         let (_, rows) =
-            apg::splice::seed::query_rows(&conn, "MATCH (f:File) RETURN f.fqn").unwrap();
-        let files: Vec<String> = rows.iter().map(|r| apg::splice::seed::cell(r, 0)).collect();
+            apg::artifacts::probe::query_rows(&conn, "MATCH (f:File) RETURN f.fqn").unwrap();
+        let files: Vec<String> = rows
+            .iter()
+            .map(|r| apg::artifacts::probe::cell(r, 0))
+            .collect();
         assert!(
             files.iter().any(|f| f == "tracked.md"),
             "a tracked file matching an ignore glob must stay graphed: {files:?}"
@@ -803,9 +806,7 @@ mod e2e {
     //   * `dirty_tree_at_same_sha_is_stale` — the dirty-tree arm;
     //   * `content_identity_byte_edit_invalidates` — the changed-bytes arm;
     //   * `is_fresh_requires_the_live_db` — absent DB / a DB with no `Scan`
-    //     row / a blank row;
-    //   * `diverged_authored_rows_are_not_fast_pathed` (tests/splice_e2e.rs) —
-    //     the DB↔tree authored-digest arm.
+    //     row / a blank row.
     // ------------------------------------------------------------------
 
     /// Freshness is judged from the per-invocation read-only session's
@@ -860,8 +861,8 @@ mod e2e {
     /// false and `is_stale` true, and re-anchoring the row to the tree restores
     /// freshness. The recorded raw sha is display-only under content identity: a
     /// foreign sha with the worktree's matching key stays fresh. No authored
-    /// rows are involved, so the authored-digest arm stays with
-    /// `diverged_authored_rows_are_not_fast_pathed`.
+    /// rows are involved, so the authored-digest arm is covered by the
+    /// full-store assembly tests.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/db.lbug); run via cargo test-e2e"]
     fn db_scan_row_diverging_from_the_worktree_git_state_is_unfresh() {

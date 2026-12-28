@@ -40,9 +40,11 @@ fn code_identities(dir: &Path) -> std::collections::BTreeSet<String> {
         ("Struct", "path"),
         ("Function", "path"),
     ] {
-        let (_, rows) =
-            apg::splice::query_rows(&conn, &format!("MATCH (n:{label}) RETURN n.{property}"))
-                .unwrap();
+        let (_, rows) = apg::artifacts::probe::query_rows(
+            &conn,
+            &format!("MATCH (n:{label}) RETURN n.{property}"),
+        )
+        .unwrap();
         ids.extend(rows.into_iter().filter_map(|row| row.into_iter().next()));
     }
     ids
@@ -640,7 +642,7 @@ mod e2e {
                 ("Struct", "path"),
                 ("Function", "path"),
             ] {
-                let (_, rows) = apg::splice::query_rows(
+                let (_, rows) = apg::artifacts::probe::query_rows(
                     &conn,
                     &format!("MATCH (n:{label}) RETURN n.{property}"),
                 )
@@ -1904,7 +1906,7 @@ mod e2e {
 
         // Spawn the real CLI and poll the store's own `intents` table until this
         // worktree's row is committed. `cmd_scan` holds it from before its first
-        // reuse read until after `run_pipeline` returns, so it is visible while
+        // reuse read until after `run_pipeline_impl` returns, so it is visible while
         // the child is still running.
         let mut child = ApgCommand::new(&["scan", "."])
             .cwd(&repo.root)

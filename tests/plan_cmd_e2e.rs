@@ -128,7 +128,7 @@ fn progress_has(bytes: &[u8], task: &str, status: &str) -> bool {
 fn db_completion_cells(db_path: &Path) -> Vec<(String, String)> {
     let db = lbug::Database::new(db_path, testutil::fixture_db_config().read_only(true)).unwrap();
     let conn = Connection::new(&db).unwrap();
-    let (_, rows) = apg::splice::seed::query_rows(
+    let (_, rows) = apg::artifacts::probe::query_rows(
         &conn,
         "MATCH (p:PlanPhase) RETURN p.number, p.completion ORDER BY p.number",
     )
@@ -136,8 +136,8 @@ fn db_completion_cells(db_path: &Path) -> Vec<(String, String)> {
     rows.iter()
         .map(|row| {
             (
-                apg::splice::seed::cell(row, 0),
-                apg::splice::seed::cell(row, 1),
+                apg::artifacts::probe::cell(row, 0),
+                apg::artifacts::probe::cell(row, 1),
             )
         })
         .collect()
@@ -1143,8 +1143,8 @@ mod e2e {
         // The seed's own digest equals the tree's with both derived values in
         // play: the seed-side column list carries `completion`.
         assert_eq!(
-            apg::splice::seed::seed_authored_identity(&db_path).unwrap(),
-            apg::splice::seed::tree_authored_identity(&apg_root).unwrap(),
+            apg::artifacts::probe::seed_authored_identity(&db_path).unwrap(),
+            apg::artifacts::probe::tree_authored_identity(&apg_root).unwrap(),
             "the seed DB must fold each phase's derived completion like the tree"
         );
         // ... and those cells are the projected verdicts, not two matching
@@ -1196,8 +1196,8 @@ mod e2e {
             "an absent completion is written as the empty string"
         );
         assert_eq!(
-            apg::splice::seed::seed_authored_identity(&absent_db).unwrap(),
-            apg::splice::seed::assembled_authored_identity(&absent),
+            apg::artifacts::probe::seed_authored_identity(&absent_db).unwrap(),
+            apg::artifacts::probe::assembled_authored_identity(&absent),
             "a PlanPhase carrying no completion must fold the same empty cell on both sides"
         );
 
@@ -1317,8 +1317,8 @@ mod e2e {
         // later.
         let db_path = apg_root.join(specs::TRANS).join("db.lbug");
         assert_eq!(
-            apg::splice::seed::seed_authored_identity(&db_path).unwrap(),
-            apg::splice::seed::tree_authored_identity(&apg_root).unwrap(),
+            apg::artifacts::probe::seed_authored_identity(&db_path).unwrap(),
+            apg::artifacts::probe::tree_authored_identity(&apg_root).unwrap(),
             "the committed projection must equal the committed tree"
         );
 
@@ -5005,7 +5005,7 @@ mod e2e {
             "2026-09-07T00:00:00Z",
         );
         assert!(
-            apg::splice::seed::tree_authored_identity(&apg_root).is_err(),
+            apg::artifacts::probe::tree_authored_identity(&apg_root).is_err(),
             "a malformed layers node file must fail the authored-ingest probe"
         );
         let apg::git::FreshnessSnapshot::Stale { differing, .. } =
@@ -5026,7 +5026,7 @@ mod e2e {
         write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(
-            apg::splice::seed::tree_authored_identity(&apg_root).is_ok(),
+            apg::artifacts::probe::tree_authored_identity(&apg_root).is_ok(),
             "the authored-ingest probe must succeed for the remedy arm"
         );
         std::fs::create_dir_all(wt.join("src")).unwrap();

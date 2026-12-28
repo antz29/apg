@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::cache::{
     CacheKey, FactProbe, FactSetView, FactStore, LanguageFactSet, Manifest, ScanConfigKey,
 };
-use crate::delta::{self, Delta, FullScanReason, ScanRecord};
+use crate::delta::{self, Delta, FullScanReason};
 use crate::git::{RepoStatusSource, StatusCollection, StatusSource};
 
 use super::language::language_of;
@@ -36,14 +36,11 @@ pub struct Prepared {
     pub targets_rel: BTreeSet<String>,
     /// The changed files (checkout-relative).
     pub changed_rel: BTreeSet<String>,
-    /// FQNs that disappeared with the delta's removed/renamed-away files — the
-    /// subtraction half of the full-universe seam.
-    pub removed_fqns: BTreeSet<String>,
     /// The feedback prune's complete departure set: every code FQN and `File`
     /// FQN the scan no longer carries (a deleted or renamed-away source file).
     /// Populated on the delta path and on every full-scan return that resolved a
     /// store; consumed only by the prune on whole-tree and restricted scans
-    /// alike, never the shared [`Self::removed_fqns`].
+    /// alike.
     pub departed_fqns: BTreeSet<String>,
     /// The checkout-relative files that are byte-identical to the prior scan
     /// and outside the target set — the fact-reuse candidates.
@@ -51,28 +48,11 @@ pub struct Prepared {
     /// The current content manifest (path → blob OID), built with the prepare
     /// so the pipeline can record it without re-walking the tree.
     pub manifest: Manifest,
-    /// The content-identity key of the recorded scan the delta was derived from
-    /// (`ScanRecord::content_key`), captured BEFORE the completed scan
-    /// overwrites this worktree's store scan row. The splice is eligible
-    /// only when the LOCAL
-    /// seed DB's own recorded key equals this — otherwise another worktree's
-    /// scan advanced the shared state past this worktree's DB and seeding would
-    /// publish a DB that is not a full rebuild (see
-    /// [`crate::splice::seed_checked`]).
-    pub recorded_content_key: Option<String>,
-    /// The previous worktree database's snapshot — the recorded `scanned` /
-    /// `planned` code universes, the code kinds, and the Agent records —
-    /// captured once per scan. `None` until the scan assigns that single
-    /// capture, and when the database is absent, unreadable, or carries
-    /// pending state. Threaded to the pipeline's consumers (the full-universe
-    /// base, splice eligibility, the seed's authored identity) so they never
-    /// open a second handle.
-    pub previous: Option<crate::artifacts::PreviousScan>,
 }
 
-/// The owned reuse plan `run_pipeline` consumes: the store root, the cache key,
-/// and the file units to splice. Owned (not borrowed) so the pipeline call site
-/// can pass `None` on the full path.
+/// The owned reuse plan `run_pipeline_impl` consumes: the store root, the cache
+/// key, and the file units to splice into the full-store assembly. Owned (not
+/// borrowed) so the pipeline call site can pass `None` on the full path.
 #[derive(Debug, Clone)]
 pub struct ReusePlan {
     pub store_root: PathBuf,
@@ -104,10 +84,10 @@ impl ReusePlan {
     }
 }
 
-/// The complete incremental input `run_pipeline` needs to (a) splice cached
-/// facts into the assembly and (b) record the just-completed scan back
-/// into the shared store. `None` on a caller that does not maintain the store
-/// (the hermetic test harness).
+/// The complete incremental input `run_pipeline_impl` needs to (a) splice cached
+/// facts into the full-store assembly and (b) record the just-completed scan
+/// back into the shared store. `None` on a caller that does not maintain the
+/// store (the hermetic test harness).
 #[derive(Debug, Clone)]
 pub struct PipelineInput {
     /// The shared store root, or `None` when the scan is not in a git repo.
@@ -121,34 +101,11 @@ pub struct PipelineInput {
     pub sha: String,
     /// The fact-reuse plan for the assembly (`None` on a full scan).
     pub reuse: Option<ReusePlan>,
-    /// The assembly discriminator: `true` only when the warm-cached path
-    /// completed for this scan, so `run_pipeline` keeps `ingest_with_reuse` +
-    /// `splice_cached`; `false` selects the ordinary full/incremental assembly.
-    pub warm: bool,
-    /// The previous database's snapshot ([`Prepared::previous`]), captured once
-    /// by the caller and carried here so `ingest_delta`, `finalize_delta_graph`,
-    /// the universe-aware cleanup and the digest never re-open `db.lbug`.
-    pub previous: Option<crate::artifacts::PreviousScan>,
     /// The FINAL re-emission target set (checkout-relative): the changed files
-    /// plus every observed file of a targeted language. This is the splice's
-    /// delete scope — it is threaded through, never re-derived. Empty on a
-    /// full-scan fallback.
+    /// plus every observed file of a targeted language. This is the full-store
+    /// assembly's re-emission scope — it is threaded through, never re-derived.
+    /// Empty on a full-scan fallback.
     pub targets_rel: BTreeSet<String>,
-    /// The changed/added/removed paths the delta was derived from (checkout-
-    /// relative) — the manifest-claim input of the spawn selection. Empty on a
-    /// full-scan fallback.
-    pub changed_rel: BTreeSet<String>,
-    /// The code FQNs that disappeared with the delta (the subtraction half of
-    /// the full-universe seam). The splice detaches them even when
-    /// their file path lies outside `targets_rel`. Empty on a full-scan
-    /// fallback.
-    pub removed_fqns: BTreeSet<String>,
-    /// The content-identity key of the recorded scan the delta was derived from
-    /// (`ScanRecord::content_key`), captured before the completed scan
-    /// overwrites the shared store. `None` on a full-scan fallback and on a
-    /// pre-hardening record; the splice refuses a seed that does not
-    /// match this key.
-    pub recorded_content_key: Option<String>,
 }
 
 /// True when the scan root IS the repository identity base
@@ -292,12 +249,9 @@ fn prepare_impl(
                 full_scan: Some(FullScanReason::NotAGitRepo),
                 targets_rel: BTreeSet::new(),
                 changed_rel: BTreeSet::new(),
-                removed_fqns: BTreeSet::new(),
                 departed_fqns: BTreeSet::new(),
                 reuse_candidates: Vec::new(),
                 manifest: manifest_of(scan_root),
-                recorded_content_key: None,
-                previous: None,
             };
         }
     };
@@ -314,19 +268,11 @@ fn prepare_impl(
             full_scan: Some(FullScanReason::Forced),
             targets_rel: BTreeSet::new(),
             changed_rel: BTreeSet::new(),
-            removed_fqns: BTreeSet::new(),
             departed_fqns,
             reuse_candidates: Vec::new(),
             manifest,
-            recorded_content_key: None,
-            previous: None,
         };
     }
-    // The content identity the delta is derived from, captured BEFORE the
-    // completed scan rewrites this worktree's store scan row: the
-    // splice seeds the LOCAL db.lbug and must refuse it when its own recorded
-    // key differs — another worktree scanned in between.
-    let recorded_content_key = ScanRecord::load(&store_root, scan_root).and_then(|r| r.content_key);
     // The delta: the caller's collection when it supplied one, else the
     // standalone capture the reference path performs.
     let plan = match status {
@@ -351,12 +297,9 @@ fn prepare_impl(
             full_scan: Some(reason),
             targets_rel: BTreeSet::new(),
             changed_rel: BTreeSet::new(),
-            removed_fqns: BTreeSet::new(),
             departed_fqns,
             reuse_candidates: Vec::new(),
             manifest,
-            recorded_content_key: None,
-            previous: None,
         };
     }
 
@@ -626,12 +569,9 @@ fn prepare_impl(
             full_scan: Some(FullScanReason::NoPreviousDatabase),
             targets_rel: BTreeSet::new(),
             changed_rel: BTreeSet::new(),
-            removed_fqns: BTreeSet::new(),
             departed_fqns,
             reuse_candidates: Vec::new(),
             manifest,
-            recorded_content_key: None,
-            previous: None,
         };
     }
 
@@ -641,25 +581,21 @@ fn prepare_impl(
     // spliced.
     reuse_candidates.retain(|f| !targets_rel.contains(&f.rel));
 
-    // Removed FQNs: every struct/function FQN the stored unit of a
-    // removed/renamed-away file declares (the full-universe subtraction half),
-    // derived from the recorded manifest's OID and the stored file units.
-    let mut removed_fqns: BTreeSet<String> = BTreeSet::new();
+    // The feedback prune's departure set: every struct/function FQN the stored
+    // unit of a removed/renamed-away file declares, plus, when the scan root IS
+    // the repository identity base, each departed path as its `File` FQN (the
+    // scan-root-relative path is then the repo-relative identity). Consumed by
+    // every scan's prune, restricted or whole-tree.
+    let mut departed_fqns: BTreeSet<String> = BTreeSet::new();
     if let Some(recorded) = &recorded {
         let probe = store.probe_batch();
         for rel in deleted
             .iter()
             .chain(git_delta.renamed.iter().map(|(old, _)| old))
         {
-            removed_fqns.extend(stored_code_fqns(recorded, &probe, &cache_key, rel));
+            departed_fqns.extend(stored_code_fqns(recorded, &probe, &cache_key, rel));
         }
     }
-
-    // The feedback prune's departure set: the removed FQNs plus, when the scan
-    // root IS the repository identity base, each departed path as its `File` FQN
-    // (the scan-root-relative path is then the repo-relative identity). Consumed
-    // by every scan's prune, restricted or whole-tree.
-    let mut departed_fqns = removed_fqns.clone();
     if scan_root_is_identity_base(scan_root) {
         departed_fqns.extend(deleted.iter().cloned());
         departed_fqns.extend(git_delta.renamed.iter().map(|(old, _)| old.clone()));
@@ -671,83 +607,10 @@ fn prepare_impl(
         full_scan: None,
         targets_rel,
         changed_rel,
-        removed_fqns,
         departed_fqns,
         reuse_candidates,
         manifest,
-        recorded_content_key,
-        previous: None,
     }
-}
-
-/// The full-universe seam: the complete code-FQN universe
-/// `layers::ingest_tree` validates authored `implemented-by` targets against, on
-/// the incremental path. Derived from the previous database's captured scanned
-/// universe MINUS the delta's removed FQNs UNION the delta's emitted real code
-/// FQNs — never from the target-only spool. The base is
-/// `Prepared.previous`'s snapshot, the single read `cmd_scan` took, so no file
-/// under an `apg/` root is read here.
-pub fn full_universe(prepared: &Prepared, emitted_fqns: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut universe: BTreeSet<String> = prepared
-        .previous
-        .as_ref()
-        .map(|p| p.scanned.clone())
-        .unwrap_or_default();
-    for f in &prepared.removed_fqns {
-        universe.remove(f);
-    }
-    universe.extend(emitted_fqns.iter().cloned());
-    universe
-}
-
-/// Whether the delta path must union the reused facts' code FQNs
-/// (`crate::warm::reuse_universe`) into [`full_universe`]. Returns `false` only
-/// when (a) a previous database was captured, (b) its content key and the
-/// shared record's key match under `crate::splice::seed::seed_key_matches`
-/// (both present and equal), and (c) every reused file with a recorded fact
-/// unit (`has_unit(lang, rel, oid)`) has its checkout-relative path — its File
-/// FQN — in `previous.scanned`. These are checked in that order, and the check
-/// stops at the first uncovered file. Check (c) tests the in-memory
-/// `previous.scanned` seed first and only probes the store (`has_unit`) for a
-/// file the local seed does not hold, so a seed that already covers every
-/// reused file costs no store lookup. Otherwise it returns `true`.
-///
-/// `false` means the local database holds the File of every reused file that
-/// has a recorded unit. Because it was built from the same tree content, it also
-/// holds the code FQNs and module scaffolding those units carry. Equal content
-/// keys alone are not enough: a key folds only the HEAD sha and the status
-/// entries, not the scan config. The scan config is the opaque `frontends.<id>`
-/// option maps folded into `CacheKey::compute`, so a local database built with a
-/// different `frontends` map than the shared record's scan may lack those units'
-/// FQNs, and check (c) finds them missing.
-///
-/// Edge cases:
-/// - A reused file with no recorded unit adds nothing to `reuse_universe`, so it
-///   is not checked.
-/// - When the scan root is below the git toplevel, a File FQN differs from the
-///   checkout-relative path, so the function returns `true` (the fail-safe
-///   direction).
-/// - Frontend options are not detected here: they live in the `frontends.<id>`
-///   maps folded into `CacheKey::compute`, not in the seed or content key.
-///
-/// The result only gates the `implemented-by` universe, never a graph row. No
-/// filesystem, no database.
-pub fn reuse_universe_needed(
-    previous: Option<&crate::artifacts::PreviousScan>,
-    local_seed_key: Option<&str>,
-    recorded_key: Option<&str>,
-    reused_files: &[(String, String, String)],
-    has_unit: impl Fn(&str, &str, &str) -> bool,
-) -> bool {
-    let Some(previous) = previous else {
-        return true;
-    };
-    if !crate::splice::seed::seed_key_matches(local_seed_key, recorded_key) {
-        return true;
-    }
-    reused_files
-        .iter()
-        .any(|(rel, lang, oid)| !previous.scanned.contains(rel) && has_unit(lang, rel, oid))
 }
 
 /// The absolute path of a checkout-relative path.

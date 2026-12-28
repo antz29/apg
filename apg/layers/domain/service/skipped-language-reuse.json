@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "skipped-language-reuse",
-  "body": "The capability that keeps a skipped language's facts and module scaffolding from the store on the same spawn verdict, so its nodes and edges survive the scan and its files enter the reuse plan rather than the delete scope.",
+  "body": "The capability that keeps a skipped language's facts and module scaffolding from the store on the same spawn verdict, so its nodes and edges survive the scan and enter the assembled graph.",
   "properties": {},
   "out": [
     {
@@ -24,19 +24,9 @@
       "kind": "reads",
       "target": "domain.entity.shared-fact-store",
       "properties": {}
-    },
-    {
-      "kind": "reads",
-      "target": "domain.entity.incremental-splice",
-      "properties": {}
     }
   ],
   "in": [
-    {
-      "kind": "contains",
-      "source": "domain.group.splice-equivalence",
-      "properties": {}
-    },
     {
       "kind": "realises",
       "source": "solution.component.scan-driver",
@@ -45,6 +35,11 @@
     {
       "kind": "realises",
       "source": "solution.component.fact-store",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
       "properties": {}
     }
   ]

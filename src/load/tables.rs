@@ -24,7 +24,10 @@ use crate::layers::{NodeProperties, properties_json};
 use super::parquet::{Col, lines, loc, write_parquet};
 
 /// Writes one PARQUET file per node table and one per rel-table `(from, to)`
-/// pair into `dir`. Columns match the LadybugDB table schema exactly.
+/// pair into `dir` — the full-store assembly's sole publication input, loaded
+/// whole by the one full bulk load ([`copy_from`]); no scan seeds a previous
+/// database or applies a delta graph as row DML. Columns match the LadybugDB
+/// table schema exactly.
 ///
 /// A durable node table's load rows are the clean durable base — `updated` is
 /// 0, and a per-invocation write never marks a row dirty — while the
@@ -1315,6 +1318,12 @@ pub fn label_of(k: NodeKind) -> &'static str {
 /// tables, the spec/plan node tables, and the rel tables (Contains extended
 /// with spec/plan pairs, plus the per-kind spec/plan rel tables).
 ///
+/// The schema serves the full-store assembly's one full bulk load: it is
+/// created on a fresh derived database ahead of [`copy_from`]'s whole-graph
+/// load of [`build_load_files`]'s parquet files, never an in-place or delta
+/// publication path. A schema-shape change fails the fingerprint check and
+/// rebuilds rather than migrating.
+///
 /// Every durable (`apg/layers/**`) node table carries the `updated` flag and
 /// the `PendingRemoval` ledger node table exists, both retained so a database
 /// left pending by the retired save model is detected rather than trusted; a
@@ -1485,7 +1494,10 @@ fn parquet_is_empty(path: &Path) -> bool {
 }
 
 /// Loads all PARQUET files in `dir` via `COPY FROM`, per `(from, to)` pair for
-/// multi-pair rel tables. A table whose load file is genuinely empty (zero
+/// multi-pair rel tables — the full-store assembly's one full bulk load of
+/// [`build_load_files`]'s whole-graph parquet files into the schema
+/// [`create_schema`] just created; no scan seeds a previous database or applies
+/// a delta graph as row DML. A table whose load file is genuinely empty (zero
 /// rows) is skipped: an empty `COPY` is pure per-statement overhead, and a
 /// code-only scan leaves dozens of authored/spine tables empty.
 pub fn copy_from(conn: &Connection, dir: &Path) -> anyhow::Result<()> {

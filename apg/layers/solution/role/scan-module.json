@@ -55,11 +55,6 @@
     },
     {
       "kind": "is-role",
-      "source": "solution.component.delta-splice",
-      "properties": {}
-    },
-    {
-      "kind": "is-role",
       "source": "solution.component.details-target-validation",
       "properties": {}
     },
@@ -231,16 +226,6 @@
     {
       "kind": "is-role",
       "source": "solution.component.spec-lint",
-      "properties": {}
-    },
-    {
-      "kind": "is-role",
-      "source": "solution.component.splice-eligibility-guard",
-      "properties": {}
-    },
-    {
-      "kind": "is-role",
-      "source": "solution.component.splice-equivalence-tests",
       "properties": {}
     },
     {
@@ -451,6 +436,16 @@
     {
       "kind": "is-role",
       "source": "solution.component.language-fact-set-reuse",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.scan-equivalence-tests",
       "properties": {}
     }
   ]

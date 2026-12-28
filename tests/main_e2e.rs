@@ -379,7 +379,7 @@ fn db_query(repo_dir: &Path, query: &str) -> Vec<Vec<String>> {
     let db = Database::new(&path, fixture_db_config().read_only(true))
         .unwrap_or_else(|_| panic!("open {}", path.display()));
     let conn = Connection::new(&db).unwrap();
-    let (_, rows) = splice::query_rows(&conn, query)
+    let (_, rows) = apg::artifacts::probe::query_rows(&conn, query)
         .unwrap_or_else(|e| panic!("{query} on {}: {e:#}", path.display()));
     drop(conn);
     drop(db);
@@ -735,103 +735,6 @@ fn md_mixed_fixture() -> Vec<(&'static str, &'static str)> {
         ("onlymdx/draft.mdx", "# Draft\n"),
         ("gen/generated.md", "# Generated\n"),
     ]
-}
-
-/// Builds a real on-disk DB at `path`: the schema comes from the process
-/// [`apg::testutil::schema_db_at`] template, and the real `build_load_files +
-/// copy_from` leg then loads the rows, so the dispatch under test sees a
-/// genuine previous database.
-fn win_c_build_db(path: &Path, graph: &graph::Graph) {
-    let ldir = path.parent().unwrap().join("load");
-    std::fs::create_dir_all(&ldir).unwrap();
-    load::build_load_files(graph, &ldir).unwrap();
-    let db = apg::testutil::schema_db_at(path);
-    let conn = Connection::new(&db).unwrap();
-    load::copy_from(&conn, &ldir).unwrap();
-    drop(conn);
-    drop(db);
-}
-
-/// A previous/next graph for the dispatch fixtures: the module, the target
-/// file, a struct and one function, plus the single `Scan` head.
-fn win_c_fixture(abs_file: &str, scan_sha: &str) -> graph::Graph {
-    use apg::graph::{Graph, Location, Node, NodeKind};
-    let located = |kind: NodeKind| Node {
-        kind,
-        location: Some(Location {
-            path: PathBuf::from(abs_file),
-            start: 0,
-            end: 1,
-            start_line: 1,
-            end_line: 1,
-        }),
-        ..Node::default()
-    };
-    let mut g = Graph::default();
-    g.nodes.insert(
-        "mod".to_string(),
-        Node {
-            kind: NodeKind::Module,
-            ..Node::default()
-        },
-    );
-    g.nodes
-        .insert(abs_file.to_string(), located(NodeKind::File));
-    g.nodes
-        .insert("mod.A".to_string(), located(NodeKind::Struct));
-    g.nodes
-        .insert("mod.A.f".to_string(), located(NodeKind::Function));
-    g.nodes.insert(
-        schema::SCAN_HEAD.to_string(),
-        Node {
-            kind: NodeKind::Scan,
-            git_sha: Some(scan_sha.to_string()),
-            content_key: Some(format!("key-{scan_sha}")),
-            scanned_at: Some(format!("t-{scan_sha}")),
-            ..Node::default()
-        },
-    );
-    g.contains.insert(("mod".to_string(), abs_file.to_string()));
-    g.contains
-        .insert((abs_file.to_string(), "mod.A".to_string()));
-    g.contains
-        .insert(("mod.A".to_string(), "mod.A.f".to_string()));
-    g
-}
-
-/// The incremental `PipelineInput` the dispatch fixtures pass: the reuse
-/// plan (the eligibility marker) plus the incremental target set. `warm`
-/// stays false (this drives the incremental splice path) and `previous` is the
-/// empty snapshot — the fixture carries no captured previous-scan universe.
-fn win_c_input(base: &Path, scan_root: &Path, targets_rel: &[&str]) -> incremental::PipelineInput {
-    use apg::cache::{CacheKey, Manifest, ScanConfigKey};
-    let key = CacheKey::compute(&ScanConfigKey::default());
-    incremental::PipelineInput {
-        store_root: Some(base.join("store")),
-        cache_key: key.clone(),
-        scan_root: scan_root.to_path_buf(),
-        manifest: Manifest::default(),
-        sha: "new".to_string(),
-        reuse: Some(incremental::ReusePlan {
-            store_root: base.join("store"),
-            cache_key: key,
-            files: Vec::new(),
-            reader_root: scan_root.to_string_lossy().into_owned(),
-            skipped_langs: BTreeSet::new(),
-        }),
-        warm: false,
-        previous: Some(artifacts::PreviousScan {
-            scanned: BTreeSet::new(),
-            planned: BTreeSet::new(),
-            kinds: BTreeMap::new(),
-            agents: Vec::new(),
-            content_key: None,
-        }),
-        targets_rel: targets_rel.iter().map(|s| s.to_string()).collect(),
-        changed_rel: BTreeSet::new(),
-        removed_fqns: BTreeSet::new(),
-        recorded_content_key: Some("key-old".to_string()),
-    }
 }
 
 // -----------------------------------------------------------------------
@@ -1858,7 +1761,7 @@ mod e2e {
             let db = Database::new(dir.join("db.lbug"), fixture_db_config()).unwrap();
             let conn = Connection::new(&db).unwrap();
             load::create_schema(&conn).unwrap();
-            let fingerprint = splice::extract_schema(&conn).unwrap();
+            let fingerprint = apg::artifacts::probe::extract_schema(&conn).unwrap();
             drop(conn);
             drop(db);
             let _ = std::fs::remove_dir_all(&dir);
@@ -1873,7 +1776,7 @@ mod e2e {
             )
             .unwrap();
             let conn = Connection::new(&db).unwrap();
-            splice::extract_schema(&conn).unwrap()
+            apg::artifacts::probe::extract_schema(&conn).unwrap()
         };
 
         // A `touch_db` fixture, which copies the template into place.
@@ -1888,7 +1791,7 @@ mod e2e {
             )
             .unwrap();
             let conn = Connection::new(&db).unwrap();
-            let fingerprint = splice::extract_schema(&conn).unwrap();
+            let fingerprint = apg::artifacts::probe::extract_schema(&conn).unwrap();
             drop(conn);
             drop(db);
             let _ = std::fs::remove_dir_all(&root);
@@ -6619,7 +6522,7 @@ mod e2e {
         for (path, language) in [
             ("tests/main_e2e.rs", "rust"),
             ("tests/common/mod.rs", "rust"),
-            ("tests/splice_e2e.rs", "rust"),
+            ("tests/ingest_e2e.rs", "rust"),
             ("src/tests.rs", "rust"),
             ("src/classify/tests.rs", "rust"),
             ("src/layers/tests.rs", "rust"),
@@ -8904,7 +8807,7 @@ mod e2e {
     /// A targeted re-scan of each change class yields a
     /// graph exactly equal to a fresh full scan of the same tree — same node
     /// set, same edge set, same unresolved targets. The full-scan oracle runs
-    /// with the shared fact store cleared (no reuse, no splice). Scratch /tmp
+    /// with the shared fact store cleared (no reuse). Scratch /tmp
     /// repos, CANDIDATE binary only.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
@@ -8976,7 +8879,7 @@ mod e2e {
             let (inc_nodes, inc_edges, inc_unres) = winb_graph(&repo_dir);
 
             // Oracle: a fresh FULL scan of the SAME tree with the fast-path,
-            // the DB, AND the shared fact cache cleared — no reuse/splice.
+            // the DB, AND the shared fact cache cleared — no reuse.
             std::fs::remove_file(repo_dir.join("apg/.trans/db.lbug")).unwrap();
             clear_shared_fact_store(&repo_dir);
             let full = winb_run(&repo_dir, &home, &["scan", "."]);
@@ -9089,37 +8992,27 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// A delta scan drops an authored `details` (Note) and `implemented-by`
+    /// A delta scan carries an authored `details` (Note) and `implemented-by`
     /// (Component) edge whose code target lives only in the reused shared-store
-    /// facts — present in the scan universe (via `reuse_universe`, so
-    /// `ingest_tree` does not refuse with `spec drift`) but absent from the
-    /// delta graph and the previous-scan kind snapshot. The scratch repo's
-    /// Python function is scanned once with the real Python frontend (recording
-    /// its fact unit in the shared store), then the repo is forced through a
-    /// stubbed `pyfrontend` (a language-identical artifact replacing the stub's
-    /// stream with nothing) so the local seed and shared manifest hold the
-    /// untouched `app.py` (unit reusable) while the local database lacks its
-    /// code FQN — the seed database holds four `misc` `File` rows (`notes.txt`,
-    /// `go.mod`, `.gitignore`, `.gitattributes`) with `app.py` absent because
-    /// the stub Python frontend emits nothing. The authored edges are added
-    /// afterwards; scan 3's `notes.txt` misc edit plus the two edited
-    /// `apg/layers/**/*.json` node files map through `language_of` to `misc`
-    /// and `json`, so the per-language spawn rule spawns only the `misc` and
-    /// `json` frontends (`json` emits nothing because the `apg/` layout is
-    /// pruned from the walk/manifest; Python is the skipped language and its
-    /// `app.py` facts are reused). The spawned `misc` frontend self-walks and
-    /// re-emits its whole stream, so the effective re-emission scope is all
-    /// four seed-db `File` rows (plus the two prepared `apg/layers/**` json
-    /// targets); the whole-base gate fires (scope ≥ base count) and drives the
-    /// full-load fallback re-assembly (never a splice), and the seed guard is
-    /// not consulted (no seed-guard refusal line appears). The delta scan
-    /// reuses `app.py` from the store, drops both edges from its target-only
-    /// delta graph in `finalize_delta_graph`, reports each drop naming the
-    /// source node, edge kind and missing target FQN on stderr and
-    /// `apg-frontend.log`, and the whole-base full-load fallback re-assembles
-    /// the full graph from the buffered spool and the unchanged-file reuse
-    /// plan, restoring the reused code target so both authored edges land in
-    /// the resulting database, and succeeds with no `spec drift` refusal.
+    /// facts: the full-store assembly merges the skipped Python language's cached
+    /// `app.py` unit into the same graph before the authored tail lands, so the
+    /// target is live, both authored edges land, and no `spec drift` refusal
+    /// fires. The scratch repo's Python function is scanned once with the real
+    /// Python frontend (recording its fact unit in the shared store), then the
+    /// repo is forced through a stubbed `pyfrontend` (a language-identical
+    /// artifact replacing the stub's stream with nothing) so the local seed and
+    /// shared manifest hold the untouched `app.py` (unit reusable) while the
+    /// local database lacks its code FQN — the seed database holds four `misc`
+    /// `File` rows (`notes.txt`, `go.mod`, `.gitignore`, `.gitattributes`) with
+    /// `app.py` absent because the stub Python frontend emits nothing. The
+    /// authored edges are added afterwards; scan 3's `notes.txt` misc edit plus
+    /// the two edited `apg/layers/**/*.json` node files map through `language_of`
+    /// to `misc` and `json`, so the per-language spawn rule spawns only the
+    /// `misc` and `json` frontends (`json` emits nothing because the `apg/`
+    /// layout is pruned from the walk/manifest; Python is the skipped language
+    /// and its `app.py` facts are spliced into the full-store assembly). The one
+    /// full bulk load publishes the assembled graph, the reused code target is
+    /// live, and both authored edges land in the resulting database.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fact store); run via cargo test-e2e"]
     fn delta_scan_reports_dropped_authored_details_and_implemented_by_edges() {
@@ -9241,7 +9134,7 @@ mod e2e {
         assert!(inc.status.success(), "the delta scan must succeed: {err}");
         assert!(
             err.contains("[scan] incremental:"),
-            "the scan must take the delta dispatch: {err}"
+            "the scan must take the incremental target path: {err}"
         );
         assert!(!err.contains("spec drift"), "no false spec drift: {err}");
         let mut spawns: Vec<&str> = err
@@ -9258,45 +9151,14 @@ mod e2e {
             "the misc edit plus the two authored json node files must spawn only the misc and json frontends: {err}"
         );
         assert!(
-            err.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the whole-base delta must take the full-load fallback: {err}"
-        );
-        assert!(
-            !err.contains("[load] splice:")
-                && !err.contains("full load skipped")
-                && err.contains("[load] writing parquet load files"),
-            "the whole-base delta must full-load, never splice: {err}"
+            err.contains("graph (full load):")
+                && err.contains("[load] writing parquet load files")
+                && err.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the delta scan must run the one full-store assembly and bulk load: {err}"
         );
 
-        let details_diag = format!(
-            "dropped authored details edge from implementation.note.scratch-note to missing code target {target_fqn}"
-        );
-        let implemented_diag = format!(
-            "dropped authored implemented-by edge from solution.component.scratch-seed to missing code target {target_fqn}"
-        );
-        let trans = repo_dir.join("apg/.trans");
-        let log = std::fs::read_to_string(trans.join("apg-frontend.log"))
-            .expect("the scan writes apg/.trans/apg-frontend.log");
-        for (label, diag) in [
-            ("details", &details_diag),
-            ("implemented-by", &implemented_diag),
-        ] {
-            assert!(
-                err.contains(diag.as_str()),
-                "stderr must report the dropped {label} edge: {err}"
-            );
-            assert!(
-                log.contains(diag.as_str()),
-                "apg-frontend.log must report the dropped {label} edge: {log}"
-            );
-        }
-
-        // The authored nodes landed, and the full-load fallback's re-assembled
-        // full graph restores the reused code target, so both authored edges
-        // land beside it.
+        // The authored nodes landed, and the full-store assembly keeps the
+        // reused code target, so both authored edges land beside it.
         assert_eq!(
             db_query(
                 &repo_dir,
@@ -9322,7 +9184,7 @@ mod e2e {
             )
             .len(),
             1,
-            "the full-load fallback must restore the reused code target"
+            "the full-store assembly must keep the reused code target"
         );
         let details_rows = db_query(
             &repo_dir,
@@ -9331,7 +9193,7 @@ mod e2e {
         assert_eq!(
             details_rows.len(),
             1,
-            "the details edge must land in the full-load fallback database"
+            "the details edge must land in the full-store assembly database"
         );
         assert_eq!(
             db_text(&details_rows[0], 0),
@@ -9345,7 +9207,7 @@ mod e2e {
         assert_eq!(
             implemented_rows.len(),
             1,
-            "the implemented-by edge must land in the full-load fallback database"
+            "the implemented-by edge must land in the full-store assembly database"
         );
         assert_eq!(
             db_text(&implemented_rows[0], 0),
@@ -9811,476 +9673,29 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // -----------------------------------------------------------------------
-    // Win-C DB-build dispatch (phase-03 task-4)
-    // -----------------------------------------------------------------------
-
-    #[test]
-    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
-    fn splice_dispatch_seeds_applies_and_publishes() {
-        let (base, repo_dir) = winb_scratch("splice-dispatch", &[]);
-        let apg_root = repo_dir.join(specs::LAYOUT);
-        let trans = apg_root.join(specs::TRANS);
-        std::fs::create_dir_all(&trans).unwrap();
-        let abs = repo_dir.join("a.go").to_string_lossy().into_owned();
-
-        // The previous scan's DB (full load) — the seed source.
-        let prev = win_c_fixture(&abs, "old");
-        win_c_build_db(&splice::db_path(&apg_root), &prev);
-
-        // The delta graph: a new function in the SAME (target) file and a fresh
-        // Scan head; everything else is reused.
-        let mut next = prev.clone();
-        {
-            use apg::graph::{Location, Node, NodeKind};
-            next.nodes.insert(
-                "mod.A.g".to_string(),
-                Node {
-                    kind: NodeKind::Function,
-                    location: Some(Location {
-                        path: PathBuf::from(&abs),
-                        start: 0,
-                        end: 1,
-                        start_line: 1,
-                        end_line: 1,
-                    }),
-                    ..Node::default()
-                },
-            );
-        }
-        next.nodes.get_mut(schema::SCAN_HEAD).unwrap().git_sha = Some("new".to_string());
-        next.contains
-            .insert(("mod.A".to_string(), "mod.A.g".to_string()));
-
-        let input = win_c_input(&base, &repo_dir, &["a.go"]);
-        let report = with_cwd(&trans, || {
-            let mut log = Log::new();
-            try_splice_build(&next, &input, &input.targets_rel, &apg_root, &mut log)
-        })
-        .expect("the splice build must not return a lock-order refusal")
-        .expect("the incremental dispatch must splice, not fall back");
-        assert!(report.scan_refreshed, "the Scan row must be refreshed");
-        assert!(
-            report.nodes_upserted >= 1,
-            "at least the new function is upserted: {report:?}"
-        );
-
-        // The published DB answers with the new unit, keeps the unaffected one,
-        // and carries the refreshed Scan head.
-        let db = Database::new(splice::db_path(&apg_root), fixture_db_config()).unwrap();
-        let conn = Connection::new(&db).unwrap();
-        let funcs = emit_json_rows(
-            conn.query("MATCH (f:Function) RETURN f.fqn AS fqn")
-                .unwrap(),
-        );
-        let head = emit_json_rows(
-            conn.query("MATCH (s:Scan) RETURN s.git_sha AS sha")
-                .unwrap(),
-        );
-        drop(conn);
-        drop(db);
-        assert!(
-            funcs.contains("mod.A.g"),
-            "the new function must be published: {funcs}"
-        );
-        assert!(
-            funcs.contains("mod.A.f"),
-            "an unaffected unit must survive: {funcs}"
-        );
-        assert!(
-            head.contains("new"),
-            "the Scan head must be refreshed: {head}"
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
-    fn splice_dispatch_falls_back_when_ineligible() {
-        let base = std::env::temp_dir().join(format!("apg-splice-fallback-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let apg_root = base.join("apg");
-        let trans = apg_root.join(specs::TRANS);
-        std::fs::create_dir_all(&trans).unwrap();
-        let abs = base.join("a.go").to_string_lossy().into_owned();
-        let graph = win_c_fixture(&abs, "new");
-        let input = win_c_input(&base, &base, &["a.go"]);
-        let db = splice::db_path(&apg_root);
-
-        // No previous DB: the dispatch declines and the full load runs.
-        assert!(
-            with_cwd(&trans, || {
-                let mut log = Log::new();
-                try_splice_build(&graph, &input, &input.targets_rel, &apg_root, &mut log)
-            })
-            .expect("the splice build must not return a lock-order refusal")
-            .is_none(),
-            "a missing previous db.lbug must fall back"
-        );
-
-        // A previous DB with an unclean WAL sidecar: the whole-file copy could
-        // lose unflushed rows, so the dispatch declines.
-        win_c_build_db(&db, &graph);
-        let wal = format!("{}.wal", db.display());
-        std::fs::write(&wal, b"unflushed").unwrap();
-        assert!(
-            with_cwd(&trans, || {
-                let mut log = Log::new();
-                try_splice_build(&graph, &input, &input.targets_rel, &apg_root, &mut log)
-            })
-            .expect("the splice build must not return a lock-order refusal")
-            .is_none(),
-            "a WAL sidecar on the previous db must fall back"
-        );
-        std::fs::remove_file(&wal).unwrap();
-
-        // A full-scan fallback (no phase-2 delta) never splices.
-        let mut full = win_c_input(&base, &base, &[]);
-        full.reuse = None;
-        assert!(
-            with_cwd(&trans, || {
-                let mut log = Log::new();
-                try_splice_build(&graph, &full, &full.targets_rel, &apg_root, &mut log)
-            })
-            .expect("the splice build must not return a lock-order refusal")
-            .is_none(),
-            "the full-scan path must never splice"
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// The delta/manifest are shared across worktrees while the
-    /// seed is the LOCAL `db.lbug`. When another worktree scans in between, the
-    /// shared scan record advances past this worktree's DB; the dispatch must
-    /// refuse the seed (falling back to the full load) rather than publish a DB
-    /// that is not a full rebuild — and must leave the previous DB untouched.
-    #[test]
-    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
-    fn splice_dispatch_falls_back_when_the_local_seed_is_stale() {
-        let (base, repo_dir) = winb_scratch("splice-stale", &[]);
-        let apg_root = repo_dir.join(specs::LAYOUT);
-        let trans = apg_root.join(specs::TRANS);
-        std::fs::create_dir_all(&trans).unwrap();
-        let abs = repo_dir.join("a.go").to_string_lossy().into_owned();
-        let db = splice::db_path(&apg_root);
-
-        // This worktree's local DB was built at content "key-old".
-        win_c_build_db(&db, &win_c_fixture(&abs, "old"));
-        let before = std::fs::read(&db).unwrap();
-
-        // The shared scan record the delta was derived from names a DIFFERENT
-        // tree ("key-other") — another worktree scanned in between.
-        let mut input = win_c_input(&base, &repo_dir, &["a.go"]);
-        input.recorded_content_key = Some("key-other".to_string());
-        let next = win_c_fixture(&abs, "new");
-        assert!(
-            with_cwd(&trans, || {
-                let mut log = Log::new();
-                try_splice_build(&next, &input, &input.targets_rel, &apg_root, &mut log)
-            })
-            .expect("the splice build must not return a lock-order refusal")
-            .is_none(),
-            "a seed built from a different tree than the shared record must fall back"
-        );
-        assert_eq!(
-            std::fs::read(&db).unwrap(),
-            before,
-            "the previous DB must be byte-identical when the splice is refused"
-        );
-
-        // The common single-worktree case — the shared record names the local
-        // DB's own tree — still splices.
-        let mut current = win_c_input(&base, &repo_dir, &["a.go"]);
-        current.recorded_content_key = Some("key-old".to_string());
-        let report = with_cwd(&trans, || {
-            let mut log = Log::new();
-            try_splice_build(&next, &current, &current.targets_rel, &apg_root, &mut log)
-        })
-        .expect("the splice build must not return a lock-order refusal")
-        .expect("a current local seed must still splice");
-        assert!(
-            report.scan_refreshed,
-            "the splice must refresh the Scan row"
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// With `specs.lock` held in this process and no live session, the seed's
-    /// recorded-content-key read refuses on lock order: `try_splice_build`
-    /// returns the distinguished `LockOrderRefusal` as its outermost error (no
-    /// full-load fallback, no publish) and the previous `db.lbug` stays
-    /// byte-identical. With `specs.lock` released, a non-lock-order fallback
-    /// (a `.wal` sidecar on the previous `db.lbug`) still returns `Ok(None)`.
-    #[test]
-    #[ignore = "e2e tier: real I/O (scratch repo/fs/git/db.lbug); run via cargo test-e2e"]
-    fn splice_seed_lock_order_refusal_propagates_out_of_try_splice_build() {
-        // The tag avoids the word `lock` in the scratch path: a session error
-        // renders that path in its text, and `is_transient_read_error` would
-        // classify the word as contention.
-        let (base, repo_dir) = winb_scratch("splice-seed-order", &[]);
-        let apg_root = repo_dir.join(specs::LAYOUT);
-        let trans = apg_root.join(specs::TRANS);
-        std::fs::create_dir_all(&trans).unwrap();
-        let abs = repo_dir.join("a.go").to_string_lossy().into_owned();
-
-        // The previous scan's DB (full load) — the seed source.
-        let prev = win_c_fixture(&abs, "old");
-        let db = splice::db_path(&apg_root);
-        win_c_build_db(&db, &prev);
-        let before = std::fs::read(&db).unwrap();
-
-        // The delta graph carries its fresh Scan row.
-        let next = win_c_fixture(&abs, "new");
-        let input = win_c_input(&base, &repo_dir, &["a.go"]);
-
-        let hold = apg::artifacts::acquire_spec_lock(&apg_root).unwrap();
-        let err = with_cwd(&trans, || {
-            let mut log = Log::new();
-            try_splice_build(&next, &input, &input.targets_rel, &apg_root, &mut log)
-        })
-        .expect_err("specs.lock held with no live session must propagate the lock-order refusal");
-        let refusal = err
-            .downcast_ref::<apg::session::LockOrderRefusal>()
-            .unwrap_or_else(|| {
-                panic!("the outermost error must be the distinguished LockOrderRefusal: {err:#}")
-            });
-        assert_eq!(refusal, &apg::session::LockOrderRefusal::new(&apg_root));
-        assert_eq!(
-            std::fs::read(&db).unwrap(),
-            before,
-            "the previous db.lbug must stay byte-identical on a lock-order refusal"
-        );
-        drop(hold);
-
-        // With specs.lock released, the WAL sidecar guard is still an ordinary
-        // full-load fallback (`Ok(None)`), not an error.
-        let wal = format!("{}.wal", db.display());
-        std::fs::write(&wal, b"unflushed").unwrap();
-        assert!(
-            with_cwd(&trans, || {
-                let mut log = Log::new();
-                try_splice_build(&next, &input, &input.targets_rel, &apg_root, &mut log)
-            })
-            .expect("a non-lock-order fallback must not return an error")
-            .is_none(),
-            "a WAL sidecar on the previous db.lbug must still fall back"
-        );
-        std::fs::remove_file(&wal).unwrap();
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// The ordinary scan summary names the load path: a body-only Go delta
-    /// spawns only the go frontend (`go.mod` and the misc `.gitignore` are
-    /// skipped and their facts reused), takes the splice path — the run
-    /// summary labels the graph `graph (delta):`, the splice report prints its
-    /// `database total:`, and the whole-base full-load fallback is never taken —
-    /// so the readout cannot be misread as a partial or corrupt graph. The
-    /// splice's reported node total agrees with `apg query`'s exact node total,
-    /// and the loaded graph itself is unchanged: `apg query`'s node and
-    /// relationship counts agree before and after the delta scan.
-    #[test]
-    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
-    fn delta_scan_readout_distinguishes_run_from_database_total() {
-        let (base, repo_dir) = winb_scratch("delta-readout", &winb_go_fixture());
-        let home = base.join("home");
-        let init = winb_run(&repo_dir, &home, &["init", "."]);
-        assert!(
-            init.status.success(),
-            "init: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        scratch_commit_all(&repo_dir, "apg init");
-
-        // A cold full scan builds the seed DB and labels the full-load path.
-        let cold = winb_run(&repo_dir, &home, &["scan", "."]);
-        assert!(
-            cold.status.success(),
-            "cold scan: {}",
-            String::from_utf8_lossy(&cold.stderr)
-        );
-        let cold_err = String::from_utf8_lossy(&cold.stderr);
-        assert!(
-            cold_err.contains("graph (full load):"),
-            "the cold scan must label the full load: {cold_err}"
-        );
-        assert!(
-            !cold_err.contains("full load skipped"),
-            "the cold scan must not splice: {cold_err}"
-        );
-
-        // Whole-graph counts through the public `apg query` surface.
-        let counts = || -> (String, String) {
-            let nodes = winb_run(
-                &repo_dir,
-                &home,
-                &[
-                    "query",
-                    "MATCH (n) RETURN label(n) AS kind, count(*) AS c ORDER BY kind",
-                ],
-            );
-            assert!(
-                nodes.status.success(),
-                "node counts: {}",
-                String::from_utf8_lossy(&nodes.stderr)
-            );
-            let rels = winb_run(
-                &repo_dir,
-                &home,
-                &[
-                    "query",
-                    "MATCH (a)-[r]->(b) RETURN label(r) AS kind, count(*) AS c ORDER BY kind",
-                ],
-            );
-            assert!(
-                rels.status.success(),
-                "relationship counts: {}",
-                String::from_utf8_lossy(&rels.stderr)
-            );
-            (
-                String::from_utf8_lossy(&nodes.stdout).into_owned(),
-                String::from_utf8_lossy(&rels.stdout).into_owned(),
-            )
-        };
-        let before = counts();
-
-        // A body-only edit: the content key changes, so the next scan is a
-        // delta, but no declaration, edge or unresolved target moves.
-        std::fs::write(
-            repo_dir.join("a/a.go"),
-            "package a\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf is the leaf function.\nfunc Leaf() int { return 42 }\n",
-        )
-        .unwrap();
-
-        let delta = winb_run(&repo_dir, &home, &["scan", "."]);
-        assert!(
-            delta.status.success(),
-            "delta scan: {}",
-            String::from_utf8_lossy(&delta.stderr)
-        );
-        let delta_err = String::from_utf8_lossy(&delta.stderr);
-        // The per-language spawn rule: the one-file Go body edit spawns ONLY
-        // the go frontend (`go.mod` toml and the misc `.gitignore` are skipped
-        // and their facts reused).
-        let spawns: Vec<&str> = delta_err
-            .lines()
-            .filter_map(|l| {
-                l.strip_prefix("[scan] running ")
-                    .and_then(|r| r.strip_suffix(" frontend..."))
-            })
-            .collect();
-        assert_eq!(
-            spawns,
-            vec!["go"],
-            "a one-file Go edit must spawn only the go frontend: {delta_err}"
-        );
-        // The splice path: the run summary labels the delta graph, the splice
-        // report prints the database total, and the whole-base full-load
-        // fallback is never taken.
-        assert!(
-            delta_err.contains("graph (delta):"),
-            "the delta run must label the delta graph path: {delta_err}"
-        );
-        assert!(
-            delta_err.contains("[load] splice:") && delta_err.contains("full load skipped"),
-            "the localized re-scan must take the splice path: {delta_err}"
-        );
-        assert!(
-            !delta_err.contains("[load] full-load fallback")
-                && !delta_err.contains("graph (full-load fallback):")
-                && !delta_err.contains("[load] writing parquet load files"),
-            "the localized re-scan must never take the whole-base full-load fallback: {delta_err}"
-        );
-        // The readout's node total comes ONLY from the number after the literal
-        // `database total:` label in the splice summary — anchoring on the
-        // label, never a generic first-`node(s)` match, which would grab the
-        // earlier `{n} node(s) upserted` run count and be silently wrong.
-        let reported_total: u64 = delta_err
-            .split_once("database total:")
-            .and_then(|(_, rest)| {
-                let digits: String = rest
-                    .trim_start()
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect();
-                digits.parse().ok()
-            })
-            .unwrap_or_else(|| {
-                panic!("the splice summary must carry a `<n> node(s)` database total: {delta_err}")
-            });
-
-        // The loaded graph is identical: the splice report's database total
-        // agrees with `apg query`'s exact post-delta total.
-        let after = counts();
-        // The same query family `counts()` runs, per-label rows summed: the
-        // exact post-delta node total `apg query` reports.
-        let exact_total: u64 = after
-            .0
-            .lines()
-            .skip(1)
-            .filter_map(|row| row.rsplit_once(','))
-            .map(|(_, count)| {
-                count
-                    .trim()
-                    .parse::<u64>()
-                    .expect("a per-label count is a number")
-            })
-            .sum();
-        assert_eq!(
-            reported_total, exact_total,
-            "the splice report's database total must equal `apg query`'s exact node total"
-        );
-        assert_eq!(
-            before, after,
-            "a body-only delta must leave every node and relationship count unchanged"
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// Every FULL-LOAD branch of an incremental scan
-    /// re-assembles the FULL graph before the load — the target-only delta graph
-    /// is never handed to `build_load_files`.
+    /// Every scan publishes the one full-store assembly: the authored
+    /// `apg/layers/**` rows and the fact-store code assembly land in the
+    /// database through the one full bulk load.
     ///
-    /// (a) A genuine mid-sequence DML failure: `install_apply_hook` fails after
-    /// the node delete/upsert stage (before any rel re-merge), so the seeded copy
-    /// is genuinely half-applied. `try_splice_build` must decline (`None`),
-    /// discard the partially mutated seeded copy, leave the previous `db.lbug`
-    /// byte-identical and leave no `.db.lbug.seed-*.tmp` sibling behind. The
-    /// guard-refusal arms are already pinned by
-    /// `splice_dispatch_falls_back_when_ineligible` and
-    /// `splice_dispatch_falls_back_when_the_local_seed_is_stale`; neither is
-    /// re-tested here.
+    /// (a) A spec-only durable delta — a node file written between scans beside
+    /// a one-file Go body edit — promotes the whole-language target set: the
+    /// one-file Go edit promotes every observed Go file (a/a.go, b/b.go, c/c.go)
+    /// plus the spec-only json node file (4 targets, 3 reused — go.mod toml and
+    /// the misc `.gitignore`/`.gitattributes` are skipped and reused), and
+    /// spawns only the `go` and `json` frontends (`json` emits nothing because
+    /// the `apg/` layout is pruned from the walk/manifest). The scan then
+    /// assembles the full graph and runs the one full bulk load
+    /// (`graph (full load):`, the parquet load files, the session's held
+    /// connection), so the authored Constraint row lands in the database, and
+    /// the published `db.lbug` equals a `--force` full rebuild of the same tree
+    /// on every table.
     ///
-    /// (b)(i) A spec-only durable delta — a node file written between scans by a
-    /// durable `apg node --durable` session write, beside a one-file Go body
-    /// edit — promotes the whole-language target set: the one-file Go edit
-    /// promotes every observed Go file (a/a.go, b/b.go, c/c.go) plus the
-    /// spec-only json node file (4 targets, 3 reused — go.mod toml and the
-    /// misc `.gitignore`/`.gitattributes` are skipped and reused), and spawns
-    /// only the `go` and `json` frontends (`json` emits nothing because the
-    /// `apg/` layout is pruned from the walk/manifest), so the whole-base scope
-    /// gate does not fire. The new authored Constraint row
-    /// leaves the seed's authored digest unrepresented, so `seed_checked`
-    /// refuses (`UnrepresentedAuthored`) and the scan still takes the full-load
-    /// fallback re-assembly: the `[load] full-load fallback: re-assembling the
-    /// full graph` line re-assembles from the buffered target spool plus the
-    /// unchanged-file reuse plan, no splice is published (`full load skipped`
-    /// never appears), the ordinary parquet full load runs, and the published
-    /// `db.lbug` equals a `--force` full rebuild of the same tree on every
-    /// table.
-    ///
-    /// (b)(ii) Pending state is pre-empted by `incremental::prepare`, which
-    /// returns the full-scan `Prepared(NoPreviousDatabase)` BEFORE the delta path
-    /// is chosen (an unsaved DB row must never seed the full universe or a
-    /// splice). That is an ELIGIBILITY full scan, not a delta fallback: no
-    /// `[scan] incremental:`, no `[load] full-load fallback:` and no
-    /// `[load] splice:`. `run_pipeline`'s own pending probe still discards the
-    /// derived index, and the published `db.lbug` still equals a `--force` full
-    /// rebuild on every table — a genuine full assembly, never a splice.
+    /// (b) Pending state is pre-empted by `incremental::prepare`, which returns
+    /// the full-scan `Prepared(NoPreviousDatabase)` BEFORE any reuse plan is
+    /// built. That is an ELIGIBILITY full scan: no `[scan] incremental:` line,
+    /// `run_pipeline_impl`'s pending probe still discards the derived index, the
+    /// one full bulk load runs, and the published `db.lbug` equals a `--force`
+    /// full rebuild on every table.
     ///
     /// Scratch `/tmp` repos only; CANDIDATE binary only
     /// (`global.constraint.no-real-project-test`).
@@ -10296,30 +9711,33 @@ mod e2e {
             let db = Database::new(path, fixture_db_config().read_only(true)).unwrap();
             let conn = Connection::new(&db).unwrap();
             let (names, tables) =
-                splice::query_rows(&conn, "CALL show_tables() RETURN name, type").unwrap();
-            let name_i = splice::column_index(&names, "name").unwrap();
-            let type_i = splice::column_index(&names, "type").unwrap();
+                apg::artifacts::probe::query_rows(&conn, "CALL show_tables() RETURN name, type")
+                    .unwrap();
+            let name_i = apg::artifacts::probe::column_index(&names, "name").unwrap();
+            let type_i = apg::artifacts::probe::column_index(&names, "type").unwrap();
             let mut out: BTreeMap<String, usize> = BTreeMap::new();
             for table_row in tables {
                 let table = db_text(&table_row, name_i);
                 let kind = db_text(&table_row, type_i);
-                let (tnames, trows) =
-                    splice::query_rows(&conn, &format!("CALL table_info('{table}') RETURN *"))
-                        .unwrap();
-                let prop_i = splice::column_index(&tnames, "name").unwrap();
+                let (tnames, trows) = apg::artifacts::probe::query_rows(
+                    &conn,
+                    &format!("CALL table_info('{table}') RETURN *"),
+                )
+                .unwrap();
+                let prop_i = apg::artifacts::probe::column_index(&tnames, "name").unwrap();
                 let mut props: Vec<String> = trows.iter().map(|r| db_text(r, prop_i)).collect();
                 props.sort();
                 let (_, rows) = if kind == "REL" {
                     let mut columns: Vec<String> = vec!["a.fqn".into(), "b.fqn".into()];
                     columns.extend(props.iter().map(|p| format!("r.`{p}`")));
-                    splice::query_rows(
+                    apg::artifacts::probe::query_rows(
                         &conn,
                         &format!("MATCH (a)-[r:{table}]->(b) RETURN {}", columns.join(", ")),
                     )
                     .unwrap()
                 } else {
                     let columns: Vec<String> = props.iter().map(|p| format!("n.`{p}`")).collect();
-                    splice::query_rows(
+                    apg::artifacts::probe::query_rows(
                         &conn,
                         &format!("MATCH (n:{table}) RETURN {}", columns.join(", ")),
                     )
@@ -10340,82 +9758,7 @@ mod e2e {
             out
         }
 
-        // ---- (a) mid-sequence DML failure --------------------------------
-        let (apply_base, apply_repo) = winb_scratch("mid-dml-apply", &[]);
-        let apply_root = apply_repo.join(specs::LAYOUT);
-        let trans = apply_root.join(specs::TRANS);
-        std::fs::create_dir_all(&trans).unwrap();
-        let abs = apply_repo.join("a.go").to_string_lossy().into_owned();
-
-        let prev = win_c_fixture(&abs, "old");
-        let prev_db = splice::db_path(&apply_root);
-        win_c_build_db(&prev_db, &prev);
-        let before = std::fs::read(&prev_db).unwrap();
-
-        let mut next = prev.clone();
-        {
-            use apg::graph::{Location, Node, NodeKind};
-            next.nodes.insert(
-                "mod.A.g".to_string(),
-                Node {
-                    kind: NodeKind::Function,
-                    location: Some(Location {
-                        path: PathBuf::from(&abs),
-                        start: 0,
-                        end: 1,
-                        start_line: 1,
-                        end_line: 1,
-                    }),
-                    ..Node::default()
-                },
-            );
-        }
-        next.nodes.get_mut(schema::SCAN_HEAD).unwrap().git_sha = Some("new".to_string());
-        next.contains
-            .insert(("mod.A".to_string(), "mod.A.g".to_string()));
-        let input = win_c_input(&apply_base, &apply_repo, &["a.go"]);
-
-        // The one-shot seam fires after the node delete/upsert stage and before
-        // the rel re-merge, so the seeded copy is genuinely half-applied.
-        splice::install_apply_hook(|| {
-            Err(anyhow::Error::msg(
-                "injected mid-sequence DML failure (test seam)",
-            ))
-        });
-        let declined = with_cwd(&trans, || {
-            let mut log = Log::new();
-            try_splice_build(&next, &input, &input.targets_rel, &apply_root, &mut log)
-        })
-        .expect("the splice build must not return a lock-order refusal");
-        assert!(
-            declined.is_none(),
-            "a mid-sequence DML failure must decline the splice and fall back to the full load"
-        );
-        assert_eq!(
-            std::fs::read(&prev_db).unwrap(),
-            before,
-            "the previous db.lbug must stay byte-identical after a declined splice"
-        );
-        let seed_temps: Vec<PathBuf> = std::fs::read_dir(&trans)
-            .unwrap()
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with(".db.lbug.seed-"))
-            })
-            .collect();
-        assert!(
-            seed_temps.is_empty(),
-            "a declined splice must discard its partially mutated seeded copy: {seed_temps:?}"
-        );
-        let apply_log = std::fs::read_to_string(trans.join("apg-frontend.log")).unwrap();
-        assert!(
-            apply_log.contains("injected mid-sequence DML failure"),
-            "the injected failure must be the logged decline cause (it fired after partial DML): {apply_log}"
-        );
-        let _ = std::fs::remove_dir_all(&apply_base);
-
-        // ---- (b)(i) spec-only durable delta: delta vs full re-assembly ------
+        // ---- (a) spec-only durable delta: full-store assembly vs full rebuild
         let (stale_base, stale_repo) = winb_scratch("mid-dml-stale-socket", &winb_go_fixture());
         let stale_home = stale_base.join("home");
         let stale_run = |args: &[&str]| -> String {
@@ -10449,26 +9792,25 @@ mod e2e {
         // Go edit: the targets are the whole go language plus the spec-only
         // json node file (4 target files, 3 reusable), and only the go and
         // json frontends spawn (json emits nothing — the apg/ layout is
-        // pruned), so the whole-base gate does not fire; the new authored
-        // Constraint row makes seed_checked refuse (UnrepresentedAuthored), so
-        // the full-load fallback re-assembles and must project the authored
-        // row.
+        // pruned). The scan assembles the full graph from the fact store and
+        // the authored layers, and the one full bulk load must project the
+        // authored row.
         let stale_layers = stale_repo.join("apg/layers/global/constraint");
         std::fs::create_dir_all(&stale_layers).unwrap();
         std::fs::write(
             stale_layers.join("mid-dml-probe.json"),
-            "{\n  \"layer\": \"global\",\n  \"type\": \"constraint\",\n  \"name\": \"mid-dml-probe\",\n  \"body\": \"The spec-only delta forces the full-load fallback.\"\n}\n",
+            "{\n  \"layer\": \"global\",\n  \"type\": \"constraint\",\n  \"name\": \"mid-dml-probe\",\n  \"body\": \"The spec-only delta is published by the full-store assembly.\"\n}\n",
         )
         .unwrap();
 
         let inc_err = stale_run(&["scan", "."]);
         assert!(
             inc_err.contains("[scan] incremental: 4 target file(s),"),
-            "the one-file edit plus the spec-only node file must take the delta path: {inc_err}"
+            "the one-file edit plus the spec-only node file must take the incremental target path: {inc_err}"
         );
         assert!(
             !inc_err.contains("0 reusable file(s)"),
-            "unchanged files' facts must be in the reuse plan (so the delta graph differs from the full graph): {inc_err}"
+            "unchanged files' facts must be in the reuse plan: {inc_err}"
         );
         let mut spawns: Vec<&str> = inc_err
             .lines()
@@ -10484,36 +9826,25 @@ mod e2e {
             "a one-file Go edit plus a spec-only node file must spawn only the go and json frontends: {inc_err}"
         );
         assert!(
-            inc_err.contains(
-                "[load] splice: rebuild-scan `splice`: previous db.lbug does not represent the \
-                 assembled graph's authored/transient rows"
-            ),
-            "the new authored Constraint row must refuse the seed (UnrepresentedAuthored): {inc_err}"
-        );
-        assert!(
-            inc_err.contains("[load] full-load fallback: re-assembling the full graph"),
-            "the full-load fallback must re-assemble the full graph: {inc_err}"
-        );
-        assert!(
-            !inc_err.contains("re-emitted file scope covers the whole base")
-                && !inc_err.contains("full load skipped")
-                && inc_err.contains("[load] writing parquet load files"),
-            "the seed-guard spec-only delta must full-load, never splice and never the whole-base gate: {inc_err}"
+            inc_err.contains("graph (full load):")
+                && inc_err.contains("[load] writing parquet load files...")
+                && inc_err.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the spec-only delta must take the one full-store assembly and bulk load: {inc_err}"
         );
         let stale_db = stale_repo
             .join(specs::LAYOUT)
             .join(specs::TRANS)
             .join("db.lbug");
-        let delta_fallback = every_table_snapshot(&stale_db);
+        let assembled = every_table_snapshot(&stale_db);
         stale_run(&["scan", ".", "--force"]);
         let forced_full = every_table_snapshot(&stale_db);
         assert_eq!(
-            delta_fallback, forced_full,
-            "the full-load fallback must equal a --force full rebuild on every table"
+            assembled, forced_full,
+            "the full-store assembly must equal a --force full rebuild on every table"
         );
         let _ = std::fs::remove_dir_all(&stale_base);
 
-        // ---- (b)(ii) pending state: the eligibility full scan -------------
+        // ---- (b) pending state: the eligibility full scan ----------------
         let (pending_base, pending_repo) = winb_scratch("mid-dml-pending", &winb_go_fixture());
         let pending_home = pending_base.join("home");
         let pending_run = |args: &[&str]| -> String {
@@ -10535,7 +9866,7 @@ mod e2e {
         );
 
         // The same one-file edit, but the database carries an admitted-but-
-        // unsaved durable row: `prepare` must pre-empt the delta path.
+        // unsaved durable row: `prepare` must pre-empt the incremental path.
         std::fs::write(
             pending_repo.join("a/a.go"),
             "package a\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf is the leaf function.\nfunc Leaf() int { return 9 }\n",
@@ -10563,19 +9894,17 @@ mod e2e {
         );
         assert!(
             !pending_err.contains("[scan] incremental:"),
-            "the pending cause must never choose the delta path: {pending_err}"
+            "the pending cause must never choose the incremental path: {pending_err}"
         );
         assert!(
-            !pending_err.contains("[load] full-load fallback:"),
-            "the pending cause is an eligibility full scan, not a delta fallback: {pending_err}"
-        );
-        assert!(
-            !pending_err.contains("[load] splice:"),
-            "the pending cause must never splice: {pending_err}"
+            pending_err.contains("graph (full load):")
+                && pending_err.contains("[load] writing parquet load files...")
+                && pending_err.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the pending cause must run the one full bulk load: {pending_err}"
         );
         assert!(
             pending_err.contains("[load] database carries pending state"),
-            "run_pipeline's pending probe must still discard the derived index: {pending_err}"
+            "run_pipeline_impl's pending probe must still discard the derived index: {pending_err}"
         );
         let pending_db = pending_apg.join(specs::TRANS).join("db.lbug");
         let pending_full = every_table_snapshot(&pending_db);
@@ -12571,7 +11900,7 @@ mod e2e {
             let (inc_nodes, inc_edges, inc_unres) = winb_graph(&repo_dir);
 
             // Oracle: a fresh FULL scan with the DB AND the shared fact cache
-            // cleared — no reuse/splice.
+            // cleared — no reuse.
             std::fs::remove_file(repo_dir.join("apg/.trans/db.lbug")).unwrap();
             clear_shared_fact_store(&repo_dir);
             let full = winb_run(&repo_dir, &home, &["scan", "."]);
@@ -13007,7 +12336,7 @@ mod e2e {
     /// spawns only the `misc` stream frontend (the promoted `go.mod` does not
     /// map to `go`: the manifest claim applies only to changed/removed paths)
     /// — the agent frontend is skipped and the cached roster re-emits exactly
-    /// one Agent row (the single-emitter invariant the `run_pipeline` guard
+    /// one Agent row (the single-emitter invariant the `run_pipeline_impl` guard
     /// preserves, pinned here alongside the plan task's `--assigned-to` row).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary); run via cargo test-e2e"]
@@ -14429,18 +13758,17 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// The full-scan realization matrix for a ROOT
+    /// The realization matrix for a ROOT
     /// crate. A planned `Module`, `File`, `Struct` and `Function` each declared
-    /// at its root-crate FQN must be REALIZED by the next full load — the
+    /// at its root-crate FQN must be REALIZED by the next scan — the
     /// placeholder replaced by the scanned declaration: `status` cleared, the
     /// location filled (File/Struct/Function), and the FQN kept. Module is
     /// inherently location-less (SPEC §4), so its realization is status + kind
     /// only.
     ///
-    /// The scan is forced onto the FULL-LOAD path (the branch's seeded
-    /// database is removed first), which is the seam this matrix evidence-gates:
-    /// the incremental splice is a different path, covered by
-    /// `splice_e2e::planned_node_realizes_on_the_splice_for_every_kind`.
+    /// Every scan runs the one full-store assembly: the branch's database is
+    /// removed first, so the scanner re-emits the whole tree and the ingestor
+    /// assembles and publishes the full graph through the one full bulk load.
     ///
     /// Scratch /tmp repo + candidate binary only
     /// (`global.constraint.no-real-project-test`); a real rust-frontend build +
@@ -14606,8 +13934,8 @@ mod e2e {
         // Close the worktree's live session and drop the authoring database.
         // Nothing at these FQNs is scanned code yet, so the four declarations
         // are a plan of the delta, not the present; it also forces the evidence
-        // scan onto the FULL-LOAD path (without a previous database the
-        // incremental preparation cannot splice). The rebuild guard takes
+        // scan onto the full-scan path (without a previous database there is
+        // nothing to reuse). The rebuild guard takes
         // session.lock and closes the live session before the file is removed,
         // so no session keeps serving an unlinked handle.
         {
@@ -14675,8 +14003,7 @@ mod e2e {
     /// `Function` — status cleared, location filled (except the location-less
     /// `Module`), FQN kept — on BOTH build paths (an incremental Rust-only
     /// scan spawning only the rust frontend — `Cargo.toml` toml and the misc
-    /// `.gitignore` skipped and reused — taking the splice path against a
-    /// placeholder-bearing seed, then a full load).
+    /// `.gitignore` skipped and reused from the fact store — then a full load).
     ///
     /// The fixture is agentfrontend-shaped: root crate `rootcrate` plus a
     /// nested non-root package at `src/agentlib` whose cargo `[package] name`
@@ -14689,12 +14016,13 @@ mod e2e {
     /// reach the SAME realized shape.
     ///
     /// Evidence order: declare the planned nodes while only `rootcrate` has a
-    /// body, force a full load to record the planned placeholders (`status:
+    /// body, scan to record the planned placeholders (`status:
     /// planned`, no location), land the code, then (a) the incremental scan —
     /// the Rust-only edit spawns only the rust frontend (`Cargo.toml` toml and
     /// the misc `.gitignore` skipped and their facts reused), so the re-emitted
-    /// scope is the Rust stream (not the whole base) and it takes the splice
-    /// path against that placeholder-bearing seed — and (b) a FULL load with
+    /// scope is the Rust stream (not the whole base); the full-store assembly
+    /// merges the cached skipped-language facts and publishes the full graph
+    /// through the one full bulk load — and (b) a FULL load with
     /// the artifacts and the shared fact store dropped. Scratch /tmp repo +
     /// candidate binary only (`global.constraint.no-real-project-test`); a real
     /// rust-frontend build + scan is real I/O, so this is `#[ignore]`d e2e
@@ -14925,8 +14253,8 @@ mod e2e {
         clear_shared_fact_store(&repo_dir);
         let pre = run(&wt, &["scan", "."]);
         assert!(
-            !stderr_of(&pre).contains("full load skipped"),
-            "the pre-code scan must be a full load: {}",
+            stderr_of(&pre).contains("graph (full load):"),
+            "the pre-code scan must run the one full-store assembly: {}",
             stderr_of(&pre)
         );
         let planned = db_records(&wt);
@@ -14957,12 +14285,13 @@ mod e2e {
         // the delta holds the declarations. The Rust-only edit spawns only the
         // rust frontend (`Cargo.toml` toml and the misc `.gitignore` are
         // skipped and reused), so the re-emitted scope is the Rust stream (not
-        // the whole base) and the scan takes the splice path, never the
-        // whole-base full-load fallback.
+        // the whole base); the full-store assembly merges the cached
+        // skipped-language facts and publishes the full graph through the one
+        // full bulk load.
         let inc_err = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
             inc_err.contains("[scan] incremental:"),
-            "the post-code scan must take the incremental delta dispatch: {inc_err}"
+            "the post-code scan must take the incremental target path: {inc_err}"
         );
         let mut spawns: Vec<&str> = inc_err
             .lines()
@@ -14978,13 +14307,9 @@ mod e2e {
             "the Rust-only edit must spawn only the rust frontend: {inc_err}"
         );
         assert!(
-            inc_err.contains("[load] splice:") && inc_err.contains("full load skipped"),
-            "the post-code scan must take the splice path: {inc_err}"
-        );
-        assert!(
-            !inc_err.contains("[load] full-load fallback")
-                && !inc_err.contains("[load] writing parquet load files"),
-            "the post-code scan must never take the whole-base full-load fallback: {inc_err}"
+            inc_err.contains("graph (full load):")
+                && inc_err.contains("[load] writing parquet load files"),
+            "the post-code scan must run the one full-store assembly and bulk load: {inc_err}"
         );
         let recs = db_records(&wt);
         let (root_row, root_shape) = realized_row(
@@ -14992,7 +14317,7 @@ mod e2e {
             "function",
             ROOT_FQN,
             ROOT_PATH,
-            "splice/root",
+            "incremental/root",
             &mut failures,
         );
         let (module_row, module_shape) = realized_row(
@@ -15000,7 +14325,7 @@ mod e2e {
             "module",
             MODULE_FQN,
             "",
-            "splice/module",
+            "incremental/module",
             &mut failures,
         );
         let (file_row, file_shape) = realized_row(
@@ -15008,7 +14333,7 @@ mod e2e {
             "file",
             FILE_FQN,
             FILE_FQN,
-            "splice/file",
+            "incremental/file",
             &mut failures,
         );
         let (struct_row, struct_shape) = realized_row(
@@ -15016,7 +14341,7 @@ mod e2e {
             "struct",
             STRUCT_FQN,
             SEPARATE_PATH,
-            "splice/struct",
+            "incremental/struct",
             &mut failures,
         );
         let (sep_row, sep_shape) = realized_row(
@@ -15024,18 +14349,18 @@ mod e2e {
             "function",
             SEPARATE_FQN,
             SEPARATE_PATH,
-            "splice/separate",
+            "incremental/separate",
             &mut failures,
         );
         matrix.push(format!(
-            "splice path:\n  {module_row}\n  {file_row}\n  {struct_row}\n  {sep_row}\n  {root_row}"
+            "incremental path:\n  {module_row}\n  {file_row}\n  {struct_row}\n  {sep_row}\n  {root_row}"
         ));
         assert_eq!(
             root_shape, sep_shape,
-            "splice: the separate crate's Function must realize exactly as the root crate's \
+            "incremental: the separate crate's Function must realize exactly as the root crate's \
              does (root `{ROOT_FQN}` vs separate `{SEPARATE_FQN}`)"
         );
-        let splice_shapes = vec![
+        let incremental_shapes = vec![
             module_shape,
             file_shape,
             struct_shape,
@@ -15054,8 +14379,8 @@ mod e2e {
         clear_shared_fact_store(&repo_dir);
         let full_err = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
-            !full_err.contains("full load skipped"),
-            "the post-fallback scan must be a full load: {full_err}"
+            full_err.contains("[load] writing parquet load files"),
+            "the full load must run the one full bulk load: {full_err}"
         );
         let full_recs = db_records(&wt);
         let (full_root_row, full_root_shape) = realized_row(
@@ -15114,8 +14439,8 @@ mod e2e {
             full_root_shape,
         ];
         assert_eq!(
-            splice_shapes, full_shapes,
-            "the incremental splice and the full load must realize the same shape per kind"
+            incremental_shapes, full_shapes,
+            "the incremental assembly and the full load must realize the same shape per kind"
         );
 
         assert!(
@@ -15140,23 +14465,21 @@ mod e2e {
     /// (`src/lib.rs` + `src/other.rs`, `[scan] incremental: 2 target file(s)`),
     /// not `src/other.rs` alone. The
     /// per-language spawn rule spawns only the rust frontend (`Cargo.toml` and
-    /// the misc `.gitignore` are skipped and reused); the spawned rust frontend
-    /// self-walks and re-emits both `src/lib.rs` and `src/other.rs`, whose
-    /// two-file stream does not cover the base (`Cargo.toml`,
-    /// `.gitignore`/`.gitattributes`, `src/lib.rs`, `src/other.rs`), so that
-    /// follow-on scan takes the splice path (`[load] splice:` / `full load
-    /// skipped`), never the whole-base full-load fallback. The plan store still
-    /// declares the FQN planned, so the assembly re-admits that placeholder
-    /// before the re-emitted `src/lib.rs` declaration supersedes it on the
-    /// splice arm — and the published `db.lbug` must still carry the REAL row
+    /// the misc `.gitignore` are skipped and reused from the fact store); the
+    /// spawned rust frontend self-walks and re-emits both `src/lib.rs` and
+    /// `src/other.rs`, and the full-store assembly merges the cached
+    /// skipped-language facts and publishes the full graph through the one full
+    /// bulk load. The plan store still declares the FQN planned, so the assembly
+    /// re-admits that placeholder before the re-emitted `src/lib.rs` declaration
+    /// supersedes it — and the published `db.lbug` must still carry the REAL row
     /// (`status` cleared, location filled, FQN kept). A still-planned row is the
     /// divergence check: an assembly that let the placeholder win would publish
     /// it.
     ///
-    /// A force-full-load variant then drops the seed database while keeping
-    /// the shared fact store warm: the warm-cache assembly (zero frontends)
-    /// still takes the cached declaration, the missing seed makes the DB build
-    /// take the full-load branch, and the database must agree with the splice.
+    /// A full-load variant then drops the database while keeping the shared
+    /// fact store warm: the warm-cache assembly (zero frontends) still takes the
+    /// cached declaration, the missing database makes the DB build take the
+    /// full-load branch, and the database must agree with the incremental scan.
     /// The unchanged-tree follow-on then takes the freshness fast path and must
     /// leave the database untouched.
     ///
@@ -15359,10 +14682,10 @@ mod e2e {
         // (`src/lib.rs` + `src/other.rs`). The spawn rule spawns only the rust
         // frontend (`Cargo.toml` and the misc `.gitignore` are skipped and
         // reused), and the spawned rust frontend self-walks and re-emits BOTH
-        // `src/lib.rs` and `src/other.rs` — a two-file stream that does not
-        // cover the base, so the scan takes the splice path (the re-emitted
-        // `src/lib.rs` declaration superseding the still-declared planned
-        // placeholder), never the whole-base full-load fallback.
+        // `src/lib.rs` and `src/other.rs`; the full-store assembly merges the
+        // cached skipped-language facts and publishes the full graph through
+        // the one full bulk load, the re-emitted `src/lib.rs` declaration
+        // superseding the still-declared planned placeholder.
         std::fs::write(
             wt.join("src/other.rs"),
             "pub fn unrelated() -> i32 { 7 + 1 }\n",
@@ -15387,24 +14710,20 @@ mod e2e {
             "the unrelated Rust edit must spawn only the rust frontend: {reused}"
         );
         assert!(
-            reused.contains("[load] splice:") && reused.contains("full load skipped"),
-            "the reuse scan must take the splice path: {reused}"
+            reused.contains("graph (full load):")
+                && reused.contains("[load] writing parquet load files"),
+            "the reuse scan must run the one full-store assembly and bulk load: {reused}"
         );
-        assert!(
-            !reused.contains("[load] full-load fallback")
-                && !reused.contains("[load] writing parquet load files"),
-            "the reuse scan must never take the whole-base full-load fallback: {reused}"
-        );
-        let reused_span = assert_real_db(&wt, "reuse/splice", &mut evidence, &mut failures);
+        let reused_span = assert_real_db(&wt, "reuse/incremental", &mut evidence, &mut failures);
         assert_eq!(
             landing_span, reused_span,
             "the reused declaration must keep the realized node's span"
         );
 
-        // Force-full-load variant: drop the seed database but KEEP the warm
-        // fact store. The warm-cache assembly (zero frontends) still exercises
-        // the reused cached declaration and the missing seed makes the DB build
-        // full-load — both paths must agree with the splice.
+        // Force-full-load variant: drop the database but KEEP the warm fact
+        // store. The warm-cache assembly (zero frontends) still exercises the
+        // reused cached declaration and the missing database makes the DB build
+        // full-load — both paths must agree with the incremental scan.
         let _ = std::fs::remove_file(wt.join("apg/.trans/db.lbug"));
         let warm_full = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
@@ -15418,8 +14737,8 @@ mod e2e {
             "the warm-cache variant must spawn zero frontends: {warm_full}"
         );
         assert!(
-            warm_full.contains("[load] splice: no previous db.lbug to seed from — full load"),
-            "the only full-load reason may be the dropped seed: {warm_full}"
+            warm_full.contains("graph (full load):"),
+            "the variant must run the one full-store assembly: {warm_full}"
         );
         assert!(
             warm_full.contains("[load] writing parquet load files"),
@@ -15428,7 +14747,7 @@ mod e2e {
         let warm_span = assert_real_db(&wt, "warm/full", &mut evidence, &mut failures);
         assert_eq!(
             reused_span, warm_span,
-            "the full load must realize the same span as the splice"
+            "the full load must realize the same span as the incremental scan"
         );
 
         // Unchanged-tree follow-on: the freshness fast path returns before any
@@ -15477,9 +14796,9 @@ mod e2e {
     /// table this binary's schema does not declare).
     ///
     /// * `apg scan`: the same freshness verdict that makes `is_fresh` false
-    ///   sends `run_pipeline` down `force_full_load`, so the splice-seed reuse
-    ///   is skipped, `discard_derived_index` removes `db.lbug` with its
-    ///   `.wal`/`.shm` sidecars, and the full load rebuilds it from the durable
+    ///   routes `run_pipeline_impl` through the one full-store assembly,
+    ///   `discard_derived_index` removes `db.lbug` with its `.wal`/`.shm`
+    ///   sidecars, and the full load rebuilds it from the durable
     ///   `apg/layers/**` node files.
     /// * `apg query`: a read is handle-free and served by the worktree's live
     ///   session (the session's held connection; the query invocation opens no
@@ -15699,7 +15018,7 @@ mod e2e {
         );
         assert!(
             stderr.contains("[load] writing parquet load files"),
-            "the scan must take the full-load rebuild, not the splice seed: {stderr}"
+            "the scan must take the full-load rebuild: {stderr}"
         );
         assert!(
             !stderr.contains("fast-path"),
@@ -15831,11 +15150,10 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// The netbeans-scale acceptance. The whole delta-splice design is only
-    /// worth its complexity if, on a repository of the scale it was designed
-    /// for, ONE edited file rescans in bounded time while
-    /// still publishing a database indistinguishable from a full rebuild and
-    /// still refusing to splice a spec-only delta.
+    /// The netbeans-scale acceptance. On a repository of the scale it was
+    /// designed for, ONE edited file rescans in bounded time while still
+    /// publishing a database indistinguishable from a full rebuild, with every
+    /// scan running the one full-store assembly and the one full bulk load.
     ///
     /// The fixture is deliberately the LIGHTEST shape that crosses the pinned
     /// scale: >50k tracked files, all tiny residual `misc` sources (a `.txt`
@@ -15846,49 +15164,42 @@ mod e2e {
     /// Pinned in one scenario:
     /// 1. a cold full scan establishes the baseline and records the cold
     ///    `ingest_assembly_ns` from the machine-readable `[timing-json]` line;
-    /// 2. ONE `.txt` edit rescans via the incremental delta path — the
+    /// 2. ONE `.txt` edit rescans via the incremental target path — the
     ///    one-file misc edit spawns only the misc stream, whose frontend
-    ///    self-walks and re-emits the whole misc base, so the scan takes the
-    ///    whole-base full-load fallback and never splices — and completes in
+    ///    self-walks and re-emits the whole misc base, and the full-store
+    ///    assembly merges the cached skipped-language facts and publishes the
+    ///    full graph through the one full bulk load — and completes in
     ///    under the pinned **120 s** wall clock — this uncommitted arm is the
     ///    sole named evidence for the one-file-rescan requirement;
     /// 3. committing that same one-file edit leaves the tree CLEAN at the new
     ///    content, and the committed rescan (again spawning only the misc
     ///    stream, whose whole-language re-emission makes the whole misc base
     ///    the target set — the log's `[scan] incremental:` target count is the
-    ///    whole misc base) dispatches the delta, where the whole-base
-    ///    full-load fallback runs (`[load] full-load fallback: re-emitted file
-    ///    scope covers the whole base — skipping the splice`) and
-    ///    `full load skipped` never appears — under the same **120 s** bound,
-    ///    with its measured `committed delta: wall=… ms` printed. This is
-    ///    where the delta term lives: the fallback's DB-build dispatch, not
-    ///    ingest assembly (below);
+    ///    whole misc base) runs the one full-store assembly and bulk load —
+    ///    under the same **120 s** bound, with its measured
+    ///    `committed delta: wall=… ms` printed. This is where the rescan term
+    ///    lives: the full assembly's DB-build, not ingest assembly (below);
     /// 4. the incremental `ingest_assembly_ns` is under a fixed ceiling
     ///    (`INCREMENTAL_ASSEMBLY_CEILING_NS`, 10 s), generous to a warm
     ///    object-store cache. It is NOT compared as a fraction of the cold
     ///    full assembly: under the per-language spawn rule a changed-tree scan
     ///    spawns only the changed languages' frontends, and a spawned frontend
-    ///    self-walks and re-emits its whole language stream, so the delta path
-    ///    applies the whole emitted stream for correctness and incremental
-    ///    assembly tracks the emitted file count by design. The discriminating
-    ///    guard is this fixed ceiling together with the every-table `--force`
-    ///    equivalence below, not a cold-fraction;
-    /// 5. the incrementally published `db.lbug` equals a `--force` full
+    ///    self-walks and re-emits its whole language stream, so the full-store
+    ///    assembly applies the whole emitted stream for correctness and
+    ///    incremental assembly tracks the emitted file count by design. The
+    ///    discriminating guard is this fixed ceiling together with the
+    ///    every-table `--force` equivalence below, not a cold-fraction;
+    /// 5. the published `db.lbug` equals a `--force` full
     ///    rebuild of the SAME tree on EVERY table (row-for-row, multiplicity
     ///    included; only the `Scan.scanned_at` wall clock is normalised), so
-    ///    the delta path cannot silently diverge at scale;
+    ///    the assembly cannot silently diverge at scale;
     /// 6. adding ONE durable `apg/layers/global/constraint` node file (a
-    ///    spec-only delta whose authored rows the seed does not represent)
-    ///    selects only its language (`json`, which emits nothing because the
-    ///    `apg/` layout is pruned from the walk/manifest) instead of
-    ///    re-emitting the whole base, so the scan takes the delta dispatch and
-    ///    the whole-base gate does not fire. The new authored `Constraint` row
-    ///    leaves the seed's authored digest unrepresented, so the seed guard
-    ///    refuses (`UnrepresentedAuthored`) and the full-load fallback
-    ///    re-assembles the full graph (`[load] full-load fallback:
-    ///    re-assembling the full graph`) while `full load skipped` NEVER
-    ///    appears — and the new authored `Constraint` row is present, which a
-    ///    splice (it writes no authored row) could not produce.
+    ///    spec-only delta) selects only its language (`json`, which emits
+    ///    nothing because the `apg/` layout is pruned from the walk/manifest)
+    ///    instead of re-emitting the whole base, so the scan takes the
+    ///    incremental target path; the one full-store assembly admits the
+    ///    authored tail and the full bulk load projects the new authored
+    ///    `Constraint` row.
     /// 7. an unchanged-tree re-scan takes the freshness fast path — zero
     ///    frontends and `db.lbug` byte-identical — inside the
     ///    `WARM_NOOP_WALL_LIMIT` human-gate ceiling, with its measured wall
@@ -15903,38 +15214,39 @@ mod e2e {
         /// `"<NODE|REL>:<table>:<cells>"` with its multiplicity so a lost or
         /// duplicated row fails. Two stored-encoding details are normalised so
         /// the oracle compares semantics: the `Scan` row's wall-clock
-        /// `scanned_at`, and a rel's serialized-properties column — the full
-        /// load stores the canonical `{}` while a splice `MERGE` leaves the
-        /// column unset, both meaning "no properties" (the same normalisation
-        /// the `splice_e2e` every-table oracle applies).
+        /// `scanned_at`, and a rel's serialized-properties column, where the
+        /// canonical `{}` and an unset column both mean "no properties".
         fn every_table_snapshot(path: &Path) -> BTreeMap<String, usize> {
             let db = Database::new(path, fixture_db_config().read_only(true)).unwrap();
             let conn = Connection::new(&db).unwrap();
             let (names, tables) =
-                splice::query_rows(&conn, "CALL show_tables() RETURN name, type").unwrap();
-            let name_i = splice::column_index(&names, "name").unwrap();
-            let type_i = splice::column_index(&names, "type").unwrap();
+                apg::artifacts::probe::query_rows(&conn, "CALL show_tables() RETURN name, type")
+                    .unwrap();
+            let name_i = apg::artifacts::probe::column_index(&names, "name").unwrap();
+            let type_i = apg::artifacts::probe::column_index(&names, "type").unwrap();
             let mut out: BTreeMap<String, usize> = BTreeMap::new();
             for table_row in tables {
                 let table = db_text(&table_row, name_i);
                 let kind = db_text(&table_row, type_i);
-                let (tnames, trows) =
-                    splice::query_rows(&conn, &format!("CALL table_info('{table}') RETURN *"))
-                        .unwrap();
-                let prop_i = splice::column_index(&tnames, "name").unwrap();
+                let (tnames, trows) = apg::artifacts::probe::query_rows(
+                    &conn,
+                    &format!("CALL table_info('{table}') RETURN *"),
+                )
+                .unwrap();
+                let prop_i = apg::artifacts::probe::column_index(&tnames, "name").unwrap();
                 let mut props: Vec<String> = trows.iter().map(|r| db_text(r, prop_i)).collect();
                 props.sort();
                 let (_, rows) = if kind == "REL" {
                     let mut columns: Vec<String> = vec!["a.fqn".into(), "b.fqn".into()];
                     columns.extend(props.iter().map(|p| format!("r.`{p}`")));
-                    splice::query_rows(
+                    apg::artifacts::probe::query_rows(
                         &conn,
                         &format!("MATCH (a)-[r:{table}]->(b) RETURN {}", columns.join(", ")),
                     )
                     .unwrap()
                 } else {
                     let columns: Vec<String> = props.iter().map(|p| format!("n.`{p}`")).collect();
-                    splice::query_rows(
+                    apg::artifacts::probe::query_rows(
                         &conn,
                         &format!("MATCH (n:{table}) RETURN {}", columns.join(", ")),
                     )
@@ -15947,8 +15259,8 @@ mod e2e {
                         cells[i] = "<scanned-at>".to_string();
                     }
                     // A rel's properties column decodes to the same empty map
-                    // whether it is the canonical `{}` (a full load's row) or
-                    // the unset column the splice's `MERGE` leaves.
+                    // whether it is stored as the canonical `{}` or an unset
+                    // column.
                     if kind == "REL"
                         && let Some(i) = props.iter().position(|p| p == "properties")
                     {
@@ -16070,8 +15382,8 @@ mod e2e {
             "the cold scan must be a full load: {cold}"
         );
         assert!(
-            !cold.contains("full load skipped"),
-            "the cold scan must not splice: {cold}"
+            cold.contains("graph (full load):"),
+            "the cold scan must run the one full-store assembly: {cold}"
         );
         let cold_assembly_ns = timing_ns(&cold, "ingest_assembly_ns");
 
@@ -16079,14 +15391,14 @@ mod e2e {
         // Body-only edit of one tiny source. It stays uncommitted; the misc
         // frontend re-emits its whole language, so the target set becomes the
         // whole misc base; the warm fast path misses on the recorded content
-        // key and the delta path is chosen.
+        // key and the incremental target path is chosen.
         std::fs::write(repo_dir.join("d000/f00000.txt"), "note 0 edited\n").unwrap();
         let inc_start = std::time::Instant::now();
         let inc = stderr_of(&run_in(&repo_dir, &["scan", "."]));
         let inc_wall = inc_start.elapsed();
         assert!(
             inc.contains("[scan] incremental:"),
-            "the one-file edit must take the delta path: {inc}"
+            "the one-file edit must take the incremental target path: {inc}"
         );
         assert!(
             inc.contains("[scan] running misc frontend")
@@ -16097,15 +15409,8 @@ mod e2e {
             "the one-file misc edit must spawn the misc frontend only: {inc}"
         );
         assert!(
-            inc.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the one-file rescan must take the whole-base full-load fallback: {inc}"
-        );
-        assert!(
-            !inc.contains("full load skipped") && inc.contains("[load] writing parquet load files"),
-            "the one-file rescan must full-load, never splice: {inc}"
+            inc.contains("graph (full load):") && inc.contains("[load] writing parquet load files"),
+            "the one-file rescan must run the one full-store assembly and bulk load: {inc}"
         );
         let inc_assembly_ns = timing_ns(&inc, "ingest_assembly_ns");
 
@@ -16128,10 +15433,11 @@ mod e2e {
         // frontend self-walks and re-emits its whole language stream (the
         // frontends receive no target list, so cross-file resolution,
         // FQN-collision re-render and unchanged-file old-label deletion can
-        // only be applied by re-ingesting it). The delta path applies that
-        // whole emitted stream, so incremental assembly tracks the emitted
+        // only be applied by re-ingesting it). The full-store assembly applies
+        // that whole emitted stream, so incremental assembly tracks the emitted
         // file count BY DESIGN; a cold-fraction ratio cannot distinguish
-        // delta-bounded assembly and no smaller divisor is machine-stable.
+        // incremental-target-bounded assembly and no smaller divisor is
+        // machine-stable.
         // The guard is this fixed ceiling — with the every-table `--force`
         // equivalence below — not a fraction of the cold full assembly.
         assert!(
@@ -16184,8 +15490,8 @@ mod e2e {
             "the oracle must be a from-scratch full rebuild: {forced}"
         );
         assert!(
-            !forced.contains("full load skipped"),
-            "a --force rebuild must never splice: {forced}"
+            forced.contains("graph (full load):"),
+            "a --force rebuild must run the one full-store assembly: {forced}"
         );
         let forced_db = every_table_snapshot(&db_path);
         // Bounded discrepancy report: a full assert_eq of two 50k-row maps would
@@ -16223,13 +15529,13 @@ mod e2e {
             discrepancies.join("\n")
         );
 
-        // ---- (3b) committed one-file delta: the whole-base fallback ------
+        // ---- (3b) committed one-file delta: the full-store assembly -------
         // Commit the same one-file edit so the tracked tree is CLEAN at the
         // new content — the shape a user's own commit leaves. The committed
-        // rescan must still dispatch the incremental delta (the recorded
+        // rescan must still take the incremental target path (the recorded
         // scan predates the new HEAD); the structural frontend re-emits the
-        // whole base, so the scan takes the whole-base full-load fallback and
-        // never splices. The measured wall is printed for the human gate and
+        // whole base and the scan runs the one full-store assembly and full
+        // bulk load. The measured wall is printed for the human gate and
         // held to the same 120 s bound.
         let edited = "note 0 edited\n";
         scratch_commit_all(&repo_dir, "fixture: edit one misc file");
@@ -16272,7 +15578,7 @@ mod e2e {
         let committed_wall = committed_start.elapsed();
         assert!(
             committed.contains("[scan] incremental:"),
-            "the committed one-file edit must take the delta path: {committed}"
+            "the committed one-file edit must take the incremental target path: {committed}"
         );
         assert!(
             committed.contains("[scan] running misc frontend")
@@ -16283,17 +15589,10 @@ mod e2e {
             "the committed one-file misc edit must spawn the misc frontend only: {committed}"
         );
         assert!(
-            committed.contains(
-                "[load] full-load fallback: re-emitted file scope covers the whole base — \
-                 skipping the splice"
-            ),
-            "the committed one-file rescan must take the whole-base full-load fallback: \
-             {committed}"
-        );
-        assert!(
-            !committed.contains("full load skipped")
+            committed.contains("graph (full load):")
                 && committed.contains("[load] writing parquet load files"),
-            "the committed one-file rescan must full-load, never splice: {committed}"
+            "the committed one-file rescan must run the one full-store assembly and bulk load: \
+             {committed}"
         );
         eprintln!("committed delta: wall={} ms", committed_wall.as_millis());
         assert!(
@@ -16303,47 +15602,29 @@ mod e2e {
             committed_wall
         );
 
-        // ---- (4) spec-only delta: the full-load fallback stays intact -----
+        // ---- (4) spec-only delta: the full-store assembly projects it -----
         // ONE durable node file (a global constraint — prose, no spine edges)
         // is a spec-only delta: the added `apg/layers/...json` node file
         // selects only its language (`json`, which emits nothing because the
-        // `apg/` layout is pruned from the walk/manifest), so the re-emitted
-        // scope never covers the whole base and the whole-base gate does not
-        // fire. Its authored row is in the assembled graph but not in the
-        // seed, so the seed guard refuses (UnrepresentedAuthored) and the
-        // full-load fallback re-assembles the full graph before any splice is
-        // attempted, and the full load must project the authored row.
+        // `apg/` layout is pruned from the walk/manifest), so the scan takes
+        // the incremental target path. The one full-store assembly admits the
+        // authored tail and the full bulk load must project the authored row.
         let layers_dir = repo_dir.join("apg/layers/global/constraint");
         std::fs::create_dir_all(&layers_dir).unwrap();
         std::fs::write(
             layers_dir.join("acceptance-spec-only.json"),
-            "{\n  \"layer\": \"global\",\n  \"type\": \"constraint\",\n  \"name\": \"acceptance-spec-only\",\n  \"body\": \"The spec-only rescan never splices.\"\n}\n",
+            "{\n  \"layer\": \"global\",\n  \"type\": \"constraint\",\n  \"name\": \"acceptance-spec-only\",\n  \"body\": \"The spec-only rescan runs the full-store assembly.\"\n}\n",
         )
         .unwrap();
         let spec = stderr_of(&run_in(&repo_dir, &["scan", "."]));
         assert!(
             spec.contains("[scan] incremental:"),
-            "the spec-only change must still take the delta dispatch: {spec}"
+            "the spec-only change must still take the incremental target path: {spec}"
         );
         assert!(
-            !spec.contains("re-emitted file scope covers the whole base")
-                && !spec.contains("full load skipped"),
-            "a spec-only delta must never splice and never fire the whole-base gate: {spec}"
-        );
-        assert!(
-            spec.contains(
-                "[load] splice: rebuild-scan `splice`: previous db.lbug does not represent the \
-                 assembled graph's authored/transient rows"
-            ),
-            "the new authored Constraint row must refuse the seed (UnrepresentedAuthored): {spec}"
-        );
-        assert!(
-            spec.contains("[load] full-load fallback: re-assembling the full graph"),
-            "the fallback must re-assemble the full graph, never load the delta: {spec}"
-        );
-        assert!(
-            spec.contains("[load] writing parquet load files"),
-            "the fallback must run the ordinary full load: {spec}"
+            spec.contains("graph (full load):")
+                && spec.contains("[load] writing parquet load files"),
+            "a spec-only delta must run the one full-store assembly and bulk load: {spec}"
         );
         let constraint_rows = db_query(
             &repo_dir,
@@ -16353,7 +15634,7 @@ mod e2e {
             constraint_rows
                 .iter()
                 .any(|r| db_text(r, 0) == "global.constraint.acceptance-spec-only"),
-            "the full load must project the new authored Constraint row (a splice writes no authored row): {constraint_rows:?}"
+            "the full load must project the new authored Constraint row: {constraint_rows:?}"
         );
 
         let _ = std::fs::remove_dir_all(&base);
@@ -16449,15 +15730,16 @@ mod e2e {
         let cold_wall = cold_start.elapsed();
         let cold = String::from_utf8_lossy(&out.stderr);
 
-        // A true rebuild: a full load, never a splice, no incremental target
-        // selection, and the frontend phase actually ran (never the fast path).
+        // A true rebuild: the one full-store assembly and full bulk load, no
+        // incremental target selection, and the frontend phase actually ran
+        // (never the fast path).
         assert!(
             cold.contains("[load] writing parquet load files"),
             "the cold forced scan must be a full load: {cold}"
         );
         assert!(
-            !cold.contains("full load skipped"),
-            "a --force rebuild must never splice: {cold}"
+            cold.contains("graph (full load):"),
+            "the cold forced scan must run the one full-store assembly: {cold}"
         );
         assert!(
             !cold.contains("[scan] incremental:"),
@@ -18855,10 +18137,10 @@ mod e2e {
 
         // The tree authored-identity probe the freshness gate runs succeeds and
         // agrees with the scanned DB's authored digest.
-        let tree = apg::splice::seed::tree_authored_identity(&apg_root)
+        let tree = apg::artifacts::probe::tree_authored_identity(&apg_root)
             .expect("the tree authored-identity probe must succeed over a dropped dangling claim");
         let db_path = apg_root.join(specs::TRANS).join("db.lbug");
-        let seed = apg::splice::seed::seed_authored_identity(&db_path)
+        let seed = apg::artifacts::probe::seed_authored_identity(&db_path)
             .expect("the scanned DB's authored digest");
         assert_eq!(
             tree, seed,
@@ -20161,10 +19443,10 @@ mod e2e {
     /// A committed one-file body edit to `src/lib.rs` changes only the rust
     /// language: the toml manifests, misc `.gitignore`/`.gitattributes` and
     /// unchanged agent definition are skipped and their facts reused from the
-    /// fact store. The re-emitted rust scope no longer covers the whole base,
-    /// so the delta splices, and the published database equals a `--force`
-    /// rebuild of the same tree on every table (every node and rel table, row
-    /// for row with multiplicity).
+    /// fact store. The full-store assembly merges the cached skipped-language
+    /// facts and publishes the full graph through the one full bulk load, and
+    /// the published database equals a `--force` rebuild of the same tree on
+    /// every table (every node and rel table, row for row with multiplicity).
     ///
     /// Scratch `/tmp` repo + candidate binary + spawned rust/struct/agent
     /// frontends: real I/O, so this is `#[ignore]`d e2e.
@@ -20179,37 +19461,38 @@ mod e2e {
         /// `"<NODE|REL>:<table>:<cells>"` with its multiplicity so a lost or
         /// duplicated row fails. The `Scan` row's wall-clock `scanned_at` and
         /// the rel properties encoding are normalised so the two arms compare
-        /// semantics rather than storage detail (the splice's `MERGE` leaves
-        /// the properties column unset where a full load stores canonical
-        /// `{}`).
+        /// semantics rather than storage detail.
         fn every_table_snapshot(path: &Path) -> BTreeMap<String, usize> {
             let db = Database::new(path, fixture_db_config().read_only(true)).unwrap();
             let conn = Connection::new(&db).unwrap();
             let (names, tables) =
-                splice::query_rows(&conn, "CALL show_tables() RETURN name, type").unwrap();
-            let name_i = splice::column_index(&names, "name").unwrap();
-            let type_i = splice::column_index(&names, "type").unwrap();
+                apg::artifacts::probe::query_rows(&conn, "CALL show_tables() RETURN name, type")
+                    .unwrap();
+            let name_i = apg::artifacts::probe::column_index(&names, "name").unwrap();
+            let type_i = apg::artifacts::probe::column_index(&names, "type").unwrap();
             let mut out: BTreeMap<String, usize> = BTreeMap::new();
             for table_row in tables {
                 let table = db_text(&table_row, name_i);
                 let kind = db_text(&table_row, type_i);
-                let (tnames, trows) =
-                    splice::query_rows(&conn, &format!("CALL table_info('{table}') RETURN *"))
-                        .unwrap();
-                let prop_i = splice::column_index(&tnames, "name").unwrap();
+                let (tnames, trows) = apg::artifacts::probe::query_rows(
+                    &conn,
+                    &format!("CALL table_info('{table}') RETURN *"),
+                )
+                .unwrap();
+                let prop_i = apg::artifacts::probe::column_index(&tnames, "name").unwrap();
                 let mut props: Vec<String> = trows.iter().map(|r| db_text(r, prop_i)).collect();
                 props.sort();
                 let (_, rows) = if kind == "REL" {
                     let mut columns: Vec<String> = vec!["a.fqn".into(), "b.fqn".into()];
                     columns.extend(props.iter().map(|p| format!("r.`{p}`")));
-                    splice::query_rows(
+                    apg::artifacts::probe::query_rows(
                         &conn,
                         &format!("MATCH (a)-[r:{table}]->(b) RETURN {}", columns.join(", ")),
                     )
                     .unwrap()
                 } else {
                     let columns: Vec<String> = props.iter().map(|p| format!("n.`{p}`")).collect();
-                    splice::query_rows(
+                    apg::artifacts::probe::query_rows(
                         &conn,
                         &format!("MATCH (n:{table}) RETURN {}", columns.join(", ")),
                     )
@@ -20299,7 +19582,7 @@ mod e2e {
             let db = Database::new(&db_path, fixture_db_config().read_only(true))
                 .unwrap_or_else(|e| panic!("open {}: {e}", db_path.display()));
             let conn = Connection::new(&db).unwrap();
-            let (_, rows) = splice::query_rows(&conn, query).unwrap();
+            let (_, rows) = apg::artifacts::probe::query_rows(&conn, query).unwrap();
             rows.into_iter()
                 .filter_map(|row| row.into_iter().next())
                 .collect()
@@ -20426,7 +19709,7 @@ mod e2e {
         let log = scan(&["scan", "."]);
         assert!(
             log.contains("[scan] incremental:"),
-            "the Rust edit must take the delta path: {log}"
+            "the Rust edit must take the incremental target path: {log}"
         );
         assert_eq!(
             spawns(&log),
@@ -20441,14 +19724,8 @@ mod e2e {
             );
         }
         assert!(
-            log.contains("[load] splice:") && log.contains("full load skipped"),
-            "the re-emitted rust scope no longer covers the whole base, so the delta must \
-             splice: {log}"
-        );
-        assert!(
-            !log.contains("[load] full-load fallback")
-                && !log.contains("[load] writing parquet load files"),
-            "the spliced delta must never take a full load: {log}"
+            log.contains("graph (full load):") && log.contains("[load] writing parquet load files"),
+            "the re-emitted rust scope must run the one full-store assembly and bulk load: {log}"
         );
 
         // The edit's new declaration lands; the skipped languages' facts and

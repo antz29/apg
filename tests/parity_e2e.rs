@@ -85,9 +85,9 @@ fn scan_capturing(repo: &Repo, force: bool) -> String {
 }
 
 /// Deletes the fixture's derived database (and its `.wal`/`.shm` sidecars) so
-/// the next scan cannot take the unchanged-tree fast path — it resolves its
-/// code universe from the shared fact store's complete warm row instead (the
-/// warm-arm entry point, the one scan path with no in-ingest tail).
+/// the next scan cannot take the unchanged-tree fast path — it instead runs the
+/// one full-store assembly from the shared fact store's recorded scan row,
+/// spawning no frontend.
 fn discard_db(repo: &Repo) {
     let db = db_path(repo);
     for suffix in ["", ".wal", ".shm"] {
@@ -852,21 +852,21 @@ mod e2e {
     ///     beside `docs/guide.md` (`md`), `scripts/run.sh` (`sh`) and
     ///     `config/app.yaml` (`yaml`),
     /// (b) a post-edit **incremental** scan — the shell file is rewritten (a
-    ///     comment line, so the delta/splice path runs) with every graph
-    ///     identity preserved, and a normal `apg scan` applies the delta; the
-    ///     committed shell-only edit spawns only the `sh` frontend (the `sh`
-    ///     frontend self-walks and re-emits its whole stream),
+    ///     comment line) with every graph identity preserved, and a normal
+    ///     `apg scan` runs the one full-store assembly; the committed
+    ///     shell-only edit spawns only the `sh` frontend (the `sh` frontend
+    ///     self-walks and re-emits its whole stream),
     /// (c) a **warm** scan of the unchanged final tree — the local derived
     ///     database is discarded first so the unchanged-tree fast path cannot
-    ///     answer; the shared fact store's complete row drives the warm
-    ///     assembly, the one path that resolves its code universe up front
-    ///     (`warm_universe`) and has no in-ingest tail, spawning no frontend,
-    /// and the reference is a `--force` full rebuild of the same final tree,
-    /// which likewise spawns the present-file languages `md/sh/yaml/misc`.
-    /// The forced rebuild runs before the warm arm because it records the
-    /// complete scaffold row the warm probe reads; execution order is not the
-    /// path's identity — each arm is selected by the binary, and the assertions
-    /// below prove which path each one took.
+    ///     answer; the shared fact store's complete row drives the one
+    ///     full-store assembly (its reuse plan replayed), spawning no frontend,
+    ///     and the reference is a `--force` full rebuild of the same final tree,
+    ///     which likewise spawns the present-file languages `md/sh/yaml/misc`.
+    /// Every path runs the one full-store assembly and the one full bulk load;
+    /// only the frontend spawn selection differs. The forced rebuild runs before
+    /// the warm arm because it records the complete scaffold row the warm probe
+    /// reads; execution order is not the path's identity — each arm is selected
+    /// by the binary, and the assertions below prove which path each one took.
     ///
     /// Every path must assemble the identical code graph under phase 2's oracle
     /// (`matches`, no first difference), and the durable Component / its
@@ -922,10 +922,11 @@ mod e2e {
             full.nodes
         );
 
-        // (b) Post-edit incremental: rewrite the shell file's bytes so the delta
-        //     and splice path runs, while keeping every graph identity (the
-        //     `greet` function, its file and containment all survive). A comment
-        //     line changes the blob/oid but no FQN or edge.
+        // (b) Post-edit incremental: rewrite the shell file's bytes while keeping
+        //     every graph identity (the `greet` function, its file and
+        //     containment all survive); the one full-store assembly runs over the
+        //     emitted stream and the store's cached facts. A comment line changes
+        //     the blob/oid but no FQN or edge.
         repo.write(
             "scripts/run.sh",
             "#!/bin/sh\n\n# greeting entry point\ngreet() {\n  echo hello\n}\n\ngreet\n",
@@ -936,7 +937,7 @@ mod e2e {
         let incremental_authored = authored_rows(&db_path(&repo));
         assert!(
             incremental_stderr.contains("[scan] incremental:"),
-            "the post-edit scan must take the incremental delta/splice path: {incremental_stderr}"
+            "the post-edit scan must log the incremental scan counts: {incremental_stderr}"
         );
 
         // (c) Reference: a forced full rebuild of the same final tree. Run it
@@ -949,9 +950,9 @@ mod e2e {
 
         // (d) Warm scan of the unchanged final tree: discard the local derived
         //     database so the fast path cannot answer; the shared store's
-        //     complete row for this tree drives the warm assembly — the one path
-        //     that resolves its code universe up front (`warm_universe`) and has
-        //     no in-ingest tail.
+        //     complete row for this tree drives the one full-store assembly
+        //     (reuse plan replayed, no frontend spawned) with the same deferred
+        //     tail as every other path.
         discard_db(&repo);
         let warm_stderr = scan_capturing(&repo, false);
         let warm = snapshot(&repo);

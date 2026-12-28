@@ -16,7 +16,7 @@
   "in": [
     {
       "kind": "contains",
-      "source": "domain.group.splice-equivalence",
+      "source": "domain.group.store-assembly",
       "properties": {}
     }
   ]

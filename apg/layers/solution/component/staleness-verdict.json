@@ -27,11 +27,6 @@
     },
     {
       "kind": "realises",
-      "target": "domain.service.splice-eligibility",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
       "target": "domain.service.freshness-verdict-evaluation",
       "properties": {}
     },

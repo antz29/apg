@@ -9,13 +9,13 @@
   "out": [],
   "in": [
     {
-      "kind": "driven-by",
-      "source": "domain.service.splice-eligibility",
+      "kind": "requires",
+      "source": "requirements.stakeholder.multi-user-repo-team",
       "properties": {}
     },
     {
-      "kind": "requires",
-      "source": "requirements.stakeholder.multi-user-repo-team",
+      "kind": "driven-by",
+      "source": "domain.service.freshness-verdict-evaluation",
       "properties": {}
     }
   ]

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "full-load-log-line-assertions",
+  "body": "The full-load-path assertions in `tests/ingest_e2e.rs` pin the `[load] writing parquet load files` log line; upgrade to a structured path observable if that log wording changes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.ingest_e2e.e2e.splice_path_is_taken_and_equals_a_full_rebuild",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

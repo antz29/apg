@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "content-identity",
-  "body": "The content-identity key folding the HEAD commit and the working-tree content, recorded with the scan: the freshness rule's key and the seed guard's equivalence key.",
+  "body": "The content-identity key folding the HEAD commit and the working-tree content, recorded with the scan: the freshness rule's key.",
   "properties": {},
   "out": [],
   "in": [

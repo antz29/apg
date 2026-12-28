@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "fallback-e2e-oracle-normalises-scanned-at",
-  "body": "The every-table oracle normalises the Scan row's wall-clock scanned_at before comparing two independent full assemblies; upgrade if the Scan row gains another per-run value or a deterministic-timestamp contract lands.",
+  "body": "The every-table oracle normalises the Scan row's wall-clock scanned_at before comparing two independent full assemblies; upgrade if the Scan row gains another per-run value or a deterministic-timestamp contract lands. The function's name still says it falls back to the full load from a mid-sequence DML failure while its body now covers only the full-load-only arms (the mid-DML splice arm is gone); rename it when a function rename operation edge is available, or leave it as a historical name.",
   "properties": {},
   "out": [
     {

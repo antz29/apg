@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "unresolved-resolution-follows-the-assembled-graph",
+  "body": "The assembled graph re-resolves each unresolved edge whose target FQN is a real Function or Struct into a calls or uses edge, and drops every UnresolvedTarget row no unresolved edge references.",
+  "properties": {
+    "feature": "scan-full-load-from-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.graph-materialization",
+      "properties": {}
+    }
+  ]
+}

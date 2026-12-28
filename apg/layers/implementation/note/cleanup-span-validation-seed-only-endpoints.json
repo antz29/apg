@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "cleanup-span-validation-seed-only-endpoints",
-  "body": "The Java/TS/JS/C# struct-span validation in cleanup consults graph.nodes only, so a contains edge whose Struct or Function far endpoint lives only in the pre-scan universe is retained by the universe-aware prune but then dropped for those languages; upgrade when a delta scan of those languages needs seed-only struct/function contains parents preserved.",
+  "body": "The Java/TS/JS/C# struct-span validation in `cleanup` consults `graph.nodes` only, so a `contains` edge whose far endpoint is absent from `graph.nodes` is dropped for those languages. The universe-aware keep closure is a no-op in the full-store assembly, where `opts.universe` is always empty (`pipeline` passes `BTreeSet::new()`; the assembled graph is the universe). Upgrade if a caller ever passes a non-empty universe: a seed-only struct/function contains parent would pass the keep closure but still be dropped by the span pass for those languages.",
   "properties": {},
   "out": [
     {

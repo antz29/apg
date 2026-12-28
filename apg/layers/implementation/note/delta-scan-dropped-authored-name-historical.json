@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "delta-scan-dropped-authored-name-historical",
+  "body": "The e2e test `delta_scan_reports_dropped_authored_details_and_implemented_by_edges` now pins that the reused cached code target keeps both authored edges live, so its name no longer describes what it asserts; the dropped-edge diagnostic stays unit-tested by `finalize_graph_reports_dropped_authored_code_edges` — rename the e2e test when a `function rename` operation edge is planned.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.delta_scan_reports_dropped_authored_details_and_implemented_by_edges",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

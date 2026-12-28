@@ -549,18 +549,14 @@ impl Session {
     ///
     /// The `rebuild-scan` operation is the non-force rebuilding scan's
     /// exclusive database-work request on the session's single connection
-    /// queue. Its `args` is the mode object the server validates —
-    /// `{"mode": "splice", "delta": <SpliceDeltaWire JSON>}` or
+    /// queue. Its `args` is the full-mode object the server validates —
     /// `{"mode": "full", "load_dir": "<absolute path>"}` — and it is always
     /// sent with `durable: false`. Its reply is exactly one terminal line:
-    /// `ok` (`status: "ok"`, no rows or columns) once the session's held
-    /// handle serves the rebuilt graph, returned as the one-line `Ok` — the
-    /// `splice` mode carries the serialized [`crate::splice::SpliceReport`]
-    /// counts in `result`, `full` leaves `result` null; or an `error` line
-    /// carrying the failure message, returned as `Err` with that message — a
-    /// splice error is the caller's signal to fall back to the `full` request,
-    /// while a `full` error fails the scan. No `rows` lines are accepted from
-    /// either mode; the bounded stream-end retry of [`request`] applies
+    /// `ok` (`status: "ok"`, no rows or columns, `result` null) once the
+    /// session's held handle serves the rebuilt graph, returned as the
+    /// one-line `Ok`; or an `error` line carrying the failure message,
+    /// returned as `Err` with that message, failing the scan. No `rows` lines
+    /// are accepted; the bounded stream-end retry of [`request`] applies
     /// unchanged.
     pub fn request(&self, request: &protocol::Request) -> anyhow::Result<Vec<protocol::Response>> {
         if request.operation != "rebuild-scan" {
@@ -601,8 +597,8 @@ impl Session {
 }
 
 /// Discards a `.trans` directory's derived database: `db.lbug` **and its
-/// `.wal`/`.shm` sidecars** (the suffixes [`crate::splice::publish`] asserts
-/// on), and nothing else. Best-effort — an absent artifact is not an error.
+/// `.wal`/`.shm` sidecars**, and nothing else. Best-effort — an absent
+/// artifact is not an error.
 ///
 /// Removing only `db.lbug` is not enough: a `db.lbug.wal` left behind by an
 /// unclean exit makes the next `Database::new("db.lbug")` panic with a

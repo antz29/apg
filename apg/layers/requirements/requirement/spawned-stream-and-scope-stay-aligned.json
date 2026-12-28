@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "spawned-stream-and-scope-stay-aligned",
-  "body": "The emitted stream and the downstream delta scope cover the spawned languages' files alone, so a skipped language's files enter the reuse plan rather than the delete scope.",
+  "body": "The emitted stream and the fact-set replacement cover the files of the spawned languages alone, so the files and scaffolding of a skipped language survive untouched in the assembled graph.",
   "properties": {
     "feature": "scan-spawn-changed-languages"
   },

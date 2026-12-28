@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "scan-builds-by-full-bulk-load-from-the-assembled-graph",
+  "body": "A scan builds its database by the full bulk load from the assembled graph alone: no scan seeds a previous database or applies a delta graph as row DML.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

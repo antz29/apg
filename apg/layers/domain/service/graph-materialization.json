@@ -2,17 +2,12 @@
   "layer": "domain",
   "type": "service",
   "name": "graph-materialization",
-  "body": "The capability that materialises the program graph as one derived database from the durable node files and the scanned code, and rebuilds it from scratch whenever its content is in doubt.",
+  "body": "The capability that materialises the program graph as one derived database: a scan assembles the full graph from every language's fact sets and the authored layer rows and publishes it by the full bulk load.",
   "properties": {},
   "out": [
     {
       "kind": "driven-by",
       "target": "requirements.requirement.assembled-edges-end-at-a-real-node",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.cached-fact-assembly-is-warm-only",
       "properties": {}
     },
     {
@@ -43,16 +38,6 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.one-file-rescan-stays-under-the-value-threshold",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.pre-scan-universe-from-the-previous-database",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.reused-stream-reproduces-every-node",
       "properties": {}
     },
     {
@@ -114,6 +99,51 @@
       "kind": "driven-by",
       "target": "requirements.requirement.layer-write-tests-need-no-branch-database",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-assembles-the-full-graph-from-the-fact-store",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.store-assembly-includes-authored-layer-rows",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.unresolved-resolution-follows-the-assembled-graph",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-db-equals-full-rebuild-for-all-tables",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.one-file-delta-matches-the-forced-rebuild",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spec-only-assembly-equivalence-tests",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.reused-fact-set-reproduces-every-node",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.changed-language-scan-equals-forced-rebuild",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spec-only-merge-leaves-main-db-stale",
+      "properties": {}
     }
   ],
   "in": [
@@ -139,11 +169,6 @@
     },
     {
       "kind": "realises",
-      "source": "solution.component.splice-eligibility-guard",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
       "source": "solution.component.code-target-drop-diagnostic",
       "properties": {}
     },
@@ -155,6 +180,11 @@
     {
       "kind": "realises",
       "source": "solution.component.artifact-write-decisions",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.store-assembly",
       "properties": {}
     }
   ]

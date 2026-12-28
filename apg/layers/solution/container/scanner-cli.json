@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "container",
   "name": "scanner-cli",
-  "body": "The apg binary: the scan driver and ingestor, the fact and delta machinery, git identity, the per-worktree live session, and the project lifecycle, owning canonical identity resolution, scan hygiene, and the project-start seeding path.",
+  "body": "The apg binary: the scan driver and ingestor, the fact store and graph assembly, git identity, the per-worktree live session, and the project lifecycle, owning canonical identity resolution, scan hygiene, and project-start seeding.",
   "properties": {
     "kind": "app"
   },
@@ -45,11 +45,6 @@
     {
       "kind": "contains",
       "target": "solution.component.constraint-scope",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "solution.component.delta-splice",
       "properties": {}
     },
     {
@@ -225,16 +220,6 @@
     {
       "kind": "contains",
       "target": "solution.component.spec-lint",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "solution.component.splice-eligibility-guard",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "solution.component.splice-equivalence-tests",
       "properties": {}
     },
     {
@@ -510,6 +495,16 @@
     {
       "kind": "contains",
       "target": "solution.component.language-fact-set-reuse",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.scan-equivalence-tests",
       "properties": {}
     }
   ],

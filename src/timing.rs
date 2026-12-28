@@ -27,9 +27,9 @@ pub(crate) enum Phase {
     /// Ingest + graph assembly: the ingestor passes and the `apg/layers` tree
     /// ingestion.
     IngestAssembly,
-    /// The DB build: the splice, or a full load (parquet load files,
-    /// `Database::new`, `create_schema`, `copy_from`) — the derived `db.lbug`
-    /// alone, nothing exported.
+    /// The DB build: one full bulk load (parquet load files, `Database::new`,
+    /// `create_schema`, `copy_from`) — the derived `db.lbug` alone, nothing
+    /// exported.
     DbLoad,
 }
 
@@ -218,13 +218,13 @@ impl TimingReport {
     }
 }
 
-/// The two phase durations [`crate::run_pipeline`] owns and hands back to
-/// `cmd_scan` for the report.
+/// The two phase durations [`crate::pipeline::run_pipeline_impl`] owns in the
+/// full-store assembly and hands back to `cmd_scan` for the report.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PipelineTimings {
     /// Ingest + graph assembly inside the pipeline.
     pub ingest_assembly: Duration,
-    /// The DB build (splice OR full load) of the derived `db.lbug`.
+    /// The DB build (one full bulk load) of the derived `db.lbug`.
     pub db_load: Duration,
 }
 

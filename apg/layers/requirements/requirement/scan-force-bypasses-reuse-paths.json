@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-force-bypasses-reuse-paths",
-  "body": "A forced scan rebuilds its graph from scratch: the freshness fast path finds its database absent, the shared fact store is bypassed and survives, and the splice seed is absent, so the selected frontends re-run and the full load alone runs.",
+  "body": "A forced scan runs the frontend of every present language, replaces each language fact set, and rebuilds the full graph from the fact store by the bulk load, taking no freshness fast path.",
   "properties": {
     "feature": "scan-force"
   },

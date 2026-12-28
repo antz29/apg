@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::artifacts::probe::SeedFallback;
 use crate::specs;
-use crate::splice::seed::SeedFallback;
 
 /// The git state of a directory at a point in time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1007,8 +1007,8 @@ pub(crate) fn freshness_facts_with_probes(
     mut presence: impl FnMut() -> Result<bool, FreshnessReadFailure>,
     mut recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
     mut pending_state: impl FnMut() -> anyhow::Result<bool>,
-    mut schema: impl FnMut() -> Result<(), crate::splice::seed::SeedFallback>,
-    mut authored_digest: impl FnMut() -> Result<String, crate::splice::seed::SeedFallback>,
+    mut schema: impl FnMut() -> Result<(), crate::artifacts::probe::SeedFallback>,
+    mut authored_digest: impl FnMut() -> Result<String, crate::artifacts::probe::SeedFallback>,
     mut tree_authored_digest: impl FnMut() -> anyhow::Result<String>,
 ) -> anyhow::Result<(bool, Option<RecordedScan>, Vec<&'static str>)> {
     if !presence()? {
@@ -1080,9 +1080,9 @@ pub(crate) fn freshness_facts_with_probes(
 /// (empty = fresh). Delegates to [`freshness_facts_with_probes`] with the
 /// session-request probes
 /// ([`db_recorded_scan_result`], [`crate::artifacts::db::db_has_pending_state_result`],
-/// [`crate::splice::seed::validate_compatible`],
-/// [`crate::splice::seed::seed_authored_identity`],
-/// [`crate::splice::seed::tree_authored_identity`]).
+/// [`crate::artifacts::probe::validate_compatible`],
+/// [`crate::artifacts::probe::seed_authored_identity`],
+/// [`crate::artifacts::probe::tree_authored_identity`]).
 ///
 /// The presence precondition is [`db_presence`]: `NotFound` alone is the
 /// `"database"` absence; any other metadata error is the facts' `Err`, a named
@@ -1091,7 +1091,7 @@ pub(crate) fn freshness_facts_with_probes(
 /// Only the `NotApplicable` preconditions — `"database"` and `"git sha"` — are
 /// reported alone: without them the remaining inputs cannot be evaluated. The
 /// `"recorded scan"` short-circuit still probes the tree through
-/// [`crate::splice::seed::tree_authored_identity`] and is accompanied by
+/// [`crate::artifacts::probe::tree_authored_identity`] and is accompanied by
 /// `"authored ingest"` when that probe errors. [`freshness_snapshot`] is the
 /// digest-free write-path wrapper over [`freshness_snapshot_with_probes`] with
 /// inert agreeing digest closures, so its evaluation consults the content key
@@ -1110,13 +1110,13 @@ pub(crate) fn freshness_facts_with_probes(
 /// is likewise that terminal `Err`.
 ///
 /// The tree authored-ingest probe
-/// ([`crate::splice::seed::tree_authored_identity`]) runs once per evaluation
+/// ([`crate::artifacts::probe::tree_authored_identity`]) runs once per evaluation
 /// on every path that can reach a `Stale` verdict. When it returns `Err`, the
 /// `"authored ingest"` differing label is pushed beside the DB facts and
 /// probes folded by [`seed_freshness_inputs`].
 ///
-/// The schema-shape ([`crate::splice::seed::validate_compatible`]) and authored
-/// digest ([`crate::splice::seed::seed_authored_identity`] against the tree
+/// The schema-shape ([`crate::artifacts::probe::validate_compatible`]) and authored
+/// digest ([`crate::artifacts::probe::seed_authored_identity`] against the tree
 /// probe) probes are folded by the pure [`seed_freshness_inputs`]: a
 /// **readable** database's mismatch stays a verdict (`"schema"`,
 /// `"authored digest"`), while a probe that cannot open/read the database
@@ -1143,9 +1143,9 @@ fn freshness_facts(
         || db_presence(apg_root),
         || db_recorded_scan_result(apg_root),
         || crate::artifacts::db::db_has_pending_state_result(apg_root),
-        || crate::splice::seed::validate_compatible(&database),
-        || crate::splice::seed::seed_authored_identity(&database),
-        || crate::splice::seed::tree_authored_identity(apg_root),
+        || crate::artifacts::probe::validate_compatible(&database),
+        || crate::artifacts::probe::seed_authored_identity(&database),
+        || crate::artifacts::probe::tree_authored_identity(apg_root),
     )
 }
 
@@ -1239,10 +1239,10 @@ pub fn freshness_snapshot_with_probes(
     presence: impl FnMut() -> Result<bool, FreshnessReadFailure>,
     recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
     pending_state: impl FnMut() -> anyhow::Result<bool>,
-    schema: impl FnMut() -> Result<(), crate::splice::seed::SeedFallback>,
+    schema: impl FnMut() -> Result<(), crate::artifacts::probe::SeedFallback>,
     // Ignored: the write-path snapshot consults no digest probes; the two
     // parameters stay for the 8-parameter compatibility signature.
-    _authored_digest: impl FnMut() -> Result<String, crate::splice::seed::SeedFallback>,
+    _authored_digest: impl FnMut() -> Result<String, crate::artifacts::probe::SeedFallback>,
     _tree_authored_digest: impl FnMut() -> anyhow::Result<String>,
 ) -> FreshnessSnapshot {
     match freshness_facts_with_probes(
@@ -1295,7 +1295,7 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
         || db_presence(apg_root),
         || db_recorded_scan_result(apg_root),
         || crate::artifacts::db::db_has_pending_state_result(apg_root),
-        || crate::splice::seed::validate_compatible(&database),
+        || crate::artifacts::probe::validate_compatible(&database),
         // Inert placeholders: the write-path snapshot consults no digest probes.
         || Ok(String::new()),
         || Ok(String::new()),
@@ -1333,8 +1333,8 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
 /// a database handle directly.
 ///
 /// **Authored/transient reconciliation**: the
-/// DB's own authored/transient digest ([`crate::splice::seed::seed_authored_identity`])
-/// must also equal the on-disk tree's ([`crate::splice::seed::tree_authored_identity`])
+/// DB's own authored/transient digest ([`crate::artifacts::probe::seed_authored_identity`])
+/// must also equal the on-disk tree's ([`crate::artifacts::probe::tree_authored_identity`])
 /// — the independent source of truth. This is the recovery safety net: a
 /// durability commit that re-anchors the DB `Scan` row to the current state
 /// cannot mask an authored row the DB dropped, because the DB digest is
@@ -1347,7 +1347,7 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
 /// session-request path) — because a database left
 /// ahead of the last durable state by the retired save model must not be served
 /// by the on-disk fast path; and its tables must match this
-/// binary's schema ([`crate::splice::seed::validate_compatible`]), because a
+/// binary's schema ([`crate::artifacts::probe::validate_compatible`]), because a
 /// database another binary wrote cannot be reasoned about. Either verdict is
 /// NOT fresh (fail closed).
 ///
@@ -1394,7 +1394,7 @@ pub fn is_fresh_with_state(apg_root: &Path, state: &GitState) -> bool {
 ///   not be read on a schema-broken-but-openable database (an unreadable DB
 ///   digest on a schema-`Ok` database is named contention, not this label);
 /// - `"authored ingest"` — the tree authored-ingest probe
-///   ([`crate::splice::seed::tree_authored_identity`]) errored, so a scan of
+///   ([`crate::artifacts::probe::tree_authored_identity`]) errored, so a scan of
 ///   the checkout cannot succeed;
 /// - `"content key"` — the recorded content-identity key is absent
 ///   (pre-hardening), the current identity cannot be read, or the key differs

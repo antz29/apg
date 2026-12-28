@@ -1309,7 +1309,7 @@ e2e scenario (the real-frontend acceptance scans and the pinned-scale rescan
 included). The runner builds every `*_e2e` test binary once and runs each as
 its own process under a bounded pool: `E2E_JOBS` concurrent binaries (default
 `min(8, CPU cores)`) at `E2E_THREADS` libtest threads each (default 4), heavy
-binaries (`splice_e2e`) capped lower, one log per binary under
+binaries capped at `min(2, E2E_THREADS)`, one log per binary under
 `target/e2e-logs/`, and a non-zero exit on any failure — and the opencode-suite
 boundary e2e. It is run-only for every agent except `build-implementer`, which
 owns `scripts/**`.

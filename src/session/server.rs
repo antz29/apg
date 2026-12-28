@@ -112,19 +112,13 @@ pub trait SessionIo {
     fn pending_state(&self) -> anyhow::Result<bool>;
 
     /// Flushes the held database's WAL into its main file so the database file
-    /// is self-contained when the handle closes (the splice seed clones the
-    /// file, not the sidecars).
+    /// is self-contained when the handle closes before a rebuild swaps it.
     fn checkpoint(&self) -> anyhow::Result<()>;
 
     /// Runs the schema-shape probe against the held database, returning the
     /// seed fallback when the held database's structural fingerprint cannot be
     /// read or differs from this binary's expected schema.
-    fn schema_compatible(&self) -> Result<(), crate::splice::seed::SeedFallback>;
-
-    /// Computes the held database's authored/transient digest through the same
-    /// canonical fold the splice seed compares against the tree, over the held
-    /// handle's `query_rows` (no second open, no `session::request`).
-    fn authored_digest(&self) -> Result<String, crate::splice::seed::SeedFallback>;
+    fn schema_compatible(&self) -> Result<(), crate::artifacts::probe::SeedFallback>;
 
     /// Acquires the exclusive blocking `apg/.trans/specs.lock` flock for the
     /// transient/reproject/pending-removal critical section, held until the
@@ -254,12 +248,8 @@ impl SessionIo for ArtifactDb {
         Ok(())
     }
 
-    fn schema_compatible(&self) -> Result<(), crate::splice::seed::SeedFallback> {
-        crate::splice::seed::validate_compatible_with(|cypher| self.query_rows(cypher))
-    }
-
-    fn authored_digest(&self) -> Result<String, crate::splice::seed::SeedFallback> {
-        crate::splice::seed::seed_authored_identity_with(|cypher| self.query_rows(cypher))
+    fn schema_compatible(&self) -> Result<(), crate::artifacts::probe::SeedFallback> {
+        crate::artifacts::probe::validate_compatible_with(|cypher| self.query_rows(cypher))
     }
 
     fn acquire_spec_lock(&self, apg_root: &Path) -> anyhow::Result<SpecLockHold> {
@@ -463,10 +453,10 @@ impl<I: SessionIo> SessionServer<I> {
     /// Performs the scan's database work on the worktree database and swaps the
     /// session's held seam handle at publish: checkpoints the held handle (so
     /// the file carries every committed row once the handle closes), closes
-    /// (drops) it, runs `work` with no handle held — the full load can discard
-    /// and rebuild `db.lbug`, and the splice can clone, apply and publish its
-    /// seeded copy — then opens a fresh handle at `apg_root` as the published
-    /// handle. A failing `work` propagates its error and leaves no handle held.
+    /// (drops) it, runs `work` with no handle held — the full load discards and
+    /// rebuilds `db.lbug` — then opens a fresh handle at `apg_root` over the
+    /// rebuilt database. A failing `work` propagates its error and leaves no
+    /// handle held.
     pub fn swap_handle<T>(
         &mut self,
         apg_root: &Path,
@@ -579,28 +569,12 @@ impl<I: SessionIo> SessionServer<I> {
     /// behind it waits for its reply and the scan opens no database handle
     /// elsewhere. Its `args` is an object carrying `mode`: `"full"` with a
     /// string `load_dir` — the client-prepared parquet load directory the
-    /// rebuilt graph is loaded from — or `"splice"` with an object `delta`
-    /// decoded as [`protocol::SpliceDeltaWire`] (`nodes`, `contains`, `calls`,
-    /// `uses`, `unresolved_calls`, `unresolved_uses`, `uses_properties`,
-    /// `targets`, `removed_fqns`, `git_sha`, `git_clean`, `content_key`,
-    /// `scanned_at`, `newly_real`, `expected_content_key` and
-    /// `assembled_authored`). A malformed `args`, an unknown `mode`, a mode's
-    /// missing argument or a `delta` whose node values are not serialized
-    /// `graph::Node` objects answers one `error` response line. A well-formed
+    /// rebuilt graph is loaded from. A malformed `args`, an unknown `mode` or
+    /// a missing `load_dir` answers one `error` response line. A well-formed
     /// request first drains the pending applied writes through
     /// [`durable::drain_pending_with`] (the scan rebuilds from the durable node
     /// files on disk); a drain error answers one `error` line carrying the
     /// message.
-    ///
-    /// The `splice` arm gates the seed over the held handle's [`SessionIo`]
-    /// probes only — the recorded `Scan` row's content key through
-    /// [`crate::splice::seed_key_matches`], the schema-shape probe, and the
-    /// held authored digest against `assembled_authored` — and on eligibility
-    /// checkpoints and drops the held handle ([`swap_handle`](Self::swap_handle)),
-    /// clones `<apg_root>/.trans/db.lbug` to a same-directory temp sibling,
-    /// opens the copy with `Database::new`, applies the delta, re-resolves its
-    /// `newly_real` unresolved edges, publishes the copy over `db.lbug`, and
-    /// reopens the held handle over the published database.
     ///
     /// The `full` arm discards the derived index at
     /// `<apg_root>/.trans/db.lbug` (plus its `.wal`/`.shm` sidecars) and
@@ -617,15 +591,10 @@ impl<I: SessionIo> SessionServer<I> {
     ///
     /// Reply contract: success answers exactly one `ok` response line
     /// (`status: "ok"`, empty `rows` and `columns`) after the swap reopened the
-    /// held handle over the rebuilt database — `result` is `null` for `full`
-    /// and the serialized [`crate::splice::SpliceReport`] for `splice` (the
-    /// client logs its per-run counts and the database total); a seed refusal
-    /// or a clone/apply/publish/swap failure discards the seeded copy and
-    /// answers exactly one `error` line carrying the reason, while a `full`
+    /// held handle over the rebuilt database — `result` is `null`; a
     /// discard/open/schema/load/swap failure answers one `error` line carrying
-    /// the message and leaves no handle held. Neither mode sends `rows` lines;
-    /// a failed `full` fails the scan, while a splice error is the client's
-    /// signal to fall back to a `full` request.
+    /// the message and leaves no handle held. It sends no `rows` lines, and a
+    /// failed `full` fails the scan.
     ///
     /// Every operation other than `query`, `write`, `nodes`, `transient`,
     /// `reproject`, `pending-removal`, `close` and `rebuild-scan` is unsupported
@@ -1018,11 +987,11 @@ impl<I: SessionIo> SessionServer<I> {
                 };
                 let Some(mode) = args.get("mode").and_then(|v| v.as_str()) else {
                     return failure(
-                        "rebuild-scan request requires a string `mode` argument (`full` or `splice`)"
+                        "rebuild-scan request requires a string `mode` argument (`full`)"
                             .to_string(),
                     );
                 };
-                let (full_load_dir, splice_delta) = match mode {
+                let load_dir = match mode {
                     "full" => {
                         let Some(load_dir) = args.get("load_dir").and_then(|v| v.as_str()) else {
                             return failure(
@@ -1030,39 +999,11 @@ impl<I: SessionIo> SessionServer<I> {
                                     .to_string(),
                             );
                         };
-                        (Some(load_dir.to_string()), None)
-                    }
-                    "splice" => {
-                        let Some(value) = args.get("delta").filter(|v| v.is_object()) else {
-                            return failure(
-                                "rebuild-scan `splice` request requires an object `delta` argument"
-                                    .to_string(),
-                            );
-                        };
-                        let delta: protocol::SpliceDeltaWire =
-                            match serde_json::from_value(value.clone()) {
-                                Ok(delta) => delta,
-                                Err(err) => {
-                                    return failure(format!(
-                                        "rebuild-scan `splice` request `delta` is malformed: {err}"
-                                    ));
-                                }
-                            };
-                        if let Some(fqn) = delta
-                            .nodes
-                            .iter()
-                            .find(|(_, value)| !splice_delta_node_valid(value))
-                            .map(|(fqn, _)| fqn)
-                        {
-                            return failure(format!(
-                                "rebuild-scan `splice` request `delta` node `{fqn}` is malformed"
-                            ));
-                        }
-                        (None, Some(delta))
+                        load_dir.to_string()
                     }
                     other => {
                         return failure(format!(
-                            "rebuild-scan request `mode` `{other}` is unsupported (expected `full` or `splice`)"
+                            "rebuild-scan request `mode` `{other}` is unsupported (expected `full`)"
                         ));
                     }
                 };
@@ -1081,43 +1022,15 @@ impl<I: SessionIo> SessionServer<I> {
                             .to_string(),
                     );
                 }
-                if let Some(load_dir) = full_load_dir {
-                    let apg_root = self.apg_root.clone();
-                    if let Err(err) =
-                        self.swap_handle(&apg_root, |root| full_load_and_replace(root, &load_dir))
-                    {
-                        return failure(format!("rebuild-scan `full` failed: {err:#}"));
-                    }
-                    return vec![protocol::Response {
-                        status: "ok".to_string(),
-                        result: None,
-                        error: None,
-                        rows: Vec::new(),
-                        columns: Vec::new(),
-                    }];
-                }
-                let Some(delta) = splice_delta else {
-                    return failure("rebuild-scan request carries no scan payload".to_string());
-                };
-                let Some(handle) = self.handle.as_ref() else {
-                    return failure(
-                        "rebuild-scan `splice`: session database handle is not open".to_string(),
-                    );
-                };
-                if let Some(reason) = splice_seed_refusal(handle, &delta) {
-                    return failure(format!("rebuild-scan `splice`: {reason}"));
-                }
-                let graph = delta.into_graph();
                 let apg_root = self.apg_root.clone();
-                let report = match self.swap_handle(&apg_root, |root| {
-                    splice_seed_and_publish(root, &delta, &graph)
-                }) {
-                    Ok(report) => report,
-                    Err(err) => return failure(format!("rebuild-scan `splice` failed: {err:#}")),
-                };
+                if let Err(err) =
+                    self.swap_handle(&apg_root, |root| full_load_and_replace(root, &load_dir))
+                {
+                    return failure(format!("rebuild-scan `full` failed: {err:#}"));
+                }
                 vec![protocol::Response {
                     status: "ok".to_string(),
-                    result: serde_json::to_value(report).ok(),
+                    result: None,
                     error: None,
                     rows: Vec::new(),
                     columns: Vec::new(),
@@ -1495,10 +1408,12 @@ pub fn serve_worktree(worktree: &Path) -> anyhow::Result<()> {
     serve_worktree_with_lock(worktree, false)
 }
 
-/// Performs the rebuilding scan's `full`-mode database work on the worktree
-/// database at `<apg_root>/.trans/db.lbug`: discards the derived index (with
-/// its `.wal`/`.shm` sidecars), opens a fresh database at that path, creates
-/// the schema and copies in the client-prepared parquet `load_dir`. Runs inside
+/// Performs the rebuilding scan's database work on the worktree database at
+/// `<apg_root>/.trans/db.lbug`: discards the derived index (with its
+/// `.wal`/`.shm` sidecars), opens a fresh database at that path with
+/// [`crate::artifacts::db::system_config`]`(false)`, creates the full schema
+/// ([`crate::load::create_schema`]) and loads the client-prepared parquet
+/// `load_dir` whole ([`crate::load::copy_from`]). Runs inside
 /// [`SessionServer::swap_handle`] with the old handle dropped, so the discard
 /// removes a file nobody holds open and the connection and database are dropped
 /// before the swap's `open_handle` reopens the freshly loaded file. Uses only
@@ -1516,261 +1431,4 @@ fn full_load_and_replace(apg_root: &Path, load_dir: &str) -> anyhow::Result<()> 
     drop(conn);
     drop(db);
     Ok(())
-}
-
-/// Whether a `SpliceDeltaWire.nodes` JSON value has the serialized
-/// `graph::Node` shape `SpliceDeltaWire::into_graph` deserializes (its private
-/// `WireNode` twin): `kind` one of the 26 lowercased `NodeKind` spellings, a
-/// well-typed optional `location`, and every optional field of its wire type.
-/// Guards the untrusted wire so a malformed node answers one `error` line
-/// instead of hitting `into_graph`'s `expect` panic.
-fn splice_delta_node_valid(value: &serde_json::Value) -> bool {
-    const KINDS: [&str; 26] = [
-        "module",
-        "struct",
-        "function",
-        "file",
-        "unresolvedtarget",
-        "language",
-        "requirement",
-        "note",
-        "feedback",
-        "planphase",
-        "task",
-        "stakeholder",
-        "user",
-        "group",
-        "entity",
-        "value",
-        "service",
-        "system",
-        "container",
-        "component",
-        "person",
-        "actor",
-        "role",
-        "constraint",
-        "agent",
-        "scan",
-    ];
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    if !object
-        .get("kind")
-        .and_then(|kind| kind.as_str())
-        .is_some_and(|kind| KINDS.contains(&kind))
-    {
-        return false;
-    }
-    if let Some(location) = object.get("location")
-        && !location.is_null()
-    {
-        let Some(location) = location.as_object() else {
-            return false;
-        };
-        if location
-            .get("path")
-            .and_then(|path| path.as_str())
-            .is_none()
-        {
-            return false;
-        }
-        for key in ["start", "end", "start_line", "end_line"] {
-            if location
-                .get(key)
-                .and_then(|n| n.as_u64())
-                .is_none_or(|n| n > u32::MAX as u64)
-            {
-                return false;
-            }
-        }
-    }
-    for key in [
-        "category",
-        "title",
-        "id",
-        "name",
-        "root",
-        "attribute",
-        "feature",
-        "body",
-        "sub_kind",
-        "deliverable",
-        "status",
-        "disposition",
-        "git_sha",
-        "content_key",
-        "scanned_at",
-    ] {
-        if let Some(field) = object.get(key)
-            && !field.is_null()
-            && !field.is_string()
-        {
-            return false;
-        }
-    }
-    if let Some(code_type) = object.get("code_type")
-        && !code_type.is_string()
-    {
-        return false;
-    }
-    for key in ["completion", "git_clean"] {
-        if let Some(field) = object.get(key)
-            && !field.is_null()
-            && !field.is_boolean()
-        {
-            return false;
-        }
-    }
-    if let Some(number) = object.get("number")
-        && !number.is_null()
-        && number.as_u64().is_none_or(|n| n > u32::MAX as u64)
-    {
-        return false;
-    }
-    if let Some(properties) = object.get("properties") {
-        let Some(properties) = properties.as_object() else {
-            return false;
-        };
-        if properties.values().any(|value| !value.is_string()) {
-            return false;
-        }
-    }
-    true
-}
-
-/// Gates the rebuilding scan's splice seed over the held handle's [`SessionIo`]
-/// probes only — never `splice::seed_checked` (which routes through
-/// `crate::session::request` and would deadlock this session's single
-/// connection queue): the recorded `Scan` row's content key through
-/// [`crate::splice::seed_key_matches`] against `expected_content_key`, the
-/// schema-shape probe, and the held authored digest against
-/// `assembled_authored`. Returns the refusal reason when the seed is ineligible.
-fn splice_seed_refusal<I: SessionIo>(
-    handle: &I,
-    delta: &protocol::SpliceDeltaWire,
-) -> Option<String> {
-    let seed_key = match handle.recorded_scan() {
-        Ok(scan) => scan.and_then(|scan| scan.content_key),
-        Err(err) => {
-            return Some(crate::splice::SeedFallback::Unreadable(err.to_string()).describe());
-        }
-    };
-    if !crate::splice::seed_key_matches(seed_key.as_deref(), delta.expected_content_key.as_deref())
-    {
-        return Some(
-            crate::splice::SeedFallback::StaleSeed {
-                seed: seed_key.unwrap_or_else(|| "(none)".to_string()),
-                recorded: delta
-                    .expected_content_key
-                    .clone()
-                    .unwrap_or_else(|| "(none)".to_string()),
-            }
-            .describe(),
-        );
-    }
-    if let Err(fallback) = handle.schema_compatible() {
-        return Some(fallback.describe());
-    }
-    let seed_authored = match handle.authored_digest() {
-        Ok(digest) => digest,
-        Err(fallback) => return Some(fallback.describe()),
-    };
-    if seed_authored != delta.assembled_authored {
-        return Some(
-            crate::splice::SeedFallback::UnrepresentedAuthored {
-                assembled: delta.assembled_authored.clone(),
-                seed: seed_authored,
-            }
-            .describe(),
-        );
-    }
-    None
-}
-
-/// Performs the session-side splice seed: clones `<apg_root>/.trans/db.lbug`
-/// to a same-directory temp sibling, opens the copy with `Database::new`,
-/// applies `graph` as the decoded delta, re-resolves its `newly_real`
-/// unresolved edges, and publishes the copy atomically over `db.lbug`. Runs
-/// under [`SessionServer::swap_handle`] with the held handle checkpointed and
-/// dropped, so the clone sees the closed database and the publish renames over
-/// a file nobody holds open. Returns the delta's [`SpliceReport`](crate::splice::SpliceReport).
-/// Any failure before publish discards the seeded copy.
-fn splice_seed_and_publish(
-    apg_root: &Path,
-    wire: &protocol::SpliceDeltaWire,
-    graph: &crate::graph::Graph,
-) -> anyhow::Result<crate::splice::SpliceReport> {
-    let db_path = apg_root.join(crate::specs::TRANS).join("db.lbug");
-    let temp_path = splice_temp_sibling(&db_path);
-    let _ = std::fs::remove_file(&temp_path);
-    if let Err(err) = crate::splice::seed::clone_or_copy(&db_path, &temp_path) {
-        return Err(anyhow::anyhow!(
-            "{}",
-            crate::splice::SeedFallback::Unreadable(format!(
-                "seed copy of {} failed: {err}",
-                db_path.display()
-            ))
-        ));
-    }
-    let opened = crate::artifacts::db::system_config(false)
-        .and_then(|config| Ok(lbug::Database::new(&temp_path, config)?));
-    let db = match opened {
-        Ok(db) => db,
-        Err(err) => {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(anyhow::anyhow!(
-                "{}",
-                crate::splice::SeedFallback::SeededCopyUnreadable(err.to_string())
-            ));
-        }
-    };
-    let seeded = crate::splice::SeededDb {
-        db,
-        temp_path,
-        target_path: db_path,
-    };
-    let delta = crate::splice::SpliceDelta {
-        graph,
-        targets: &wire.targets,
-        removed_fqns: &wire.removed_fqns,
-        scan: crate::splice::ScanRow {
-            git_sha: wire.git_sha.clone(),
-            git_clean: wire.git_clean,
-            content_key: wire.content_key.clone(),
-            scanned_at: wire.scanned_at.clone(),
-        },
-    };
-    let report = match seeded.apply(&delta) {
-        Ok(report) => report,
-        Err(err) => {
-            let _ = seeded.discard();
-            return Err(err);
-        }
-    };
-    if let Err(err) = seeded.conn().and_then(|conn| {
-        crate::splice::unresolved::resolve_delta_unresolved(&conn, &wire.newly_real)
-    }) {
-        let _ = seeded.discard();
-        return Err(err);
-    }
-    crate::splice::publish(seeded)?;
-    Ok(report)
-}
-
-/// A unique same-directory temp sibling of `target` for the session's splice
-/// seed copy (named with this process id and the current nanosecond time), so
-/// the publish's rename stays a same-filesystem atomic rename.
-fn splice_temp_sibling(target: &Path) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let file = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "db.lbug".to_string());
-    let dir = target.parent().unwrap_or_else(|| Path::new("."));
-    dir.join(format!(".{file}.seed-{}-{nanos}.tmp", std::process::id()))
 }

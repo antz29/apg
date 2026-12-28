@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "seed-e2e-uses-committed-layout-scaffold",
-  "body": "The seed e2e uses the existing warm_scratch committed layout scaffold (the same files apg init writes) instead of spawning apg init, keeping the test hermetic and frontend-only; upgrade to a real apg init subprocess only if the suite-install path itself needs e2e coverage.",
+  "body": "The seed e2e uses the existing warm_scratch committed layout scaffold (the same files apg init writes) instead of spawning apg init, keeping the test hermetic and frontend-only; upgrade to a real apg init subprocess only if the suite-install path itself needs e2e coverage. The seeded-worktree scan assertions also pin the exact `[load]` log wording (`graph (full load):`, `[load] writing parquet load files...`, `[load] db.lbug rebuilt on the session's held connection`); re-pin them when the pipeline's rebuild-scan log lines are reworded.",
   "properties": {},
   "out": [
     {

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-ingests-the-record-stream-once",
-  "body": "The scan derives the code universe its spec-identity checks resolve against within the one ingest of the scanner record stream that builds the graph.",
+  "body": "The scan derives the code universe its spec-identity checks resolve against within the one ingest of the assembled record stream that builds the graph.",
   "properties": {
     "feature": "scan-performance"
   },

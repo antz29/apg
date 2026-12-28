@@ -20,7 +20,12 @@
     },
     {
       "kind": "driven-by",
-      "source": "domain.service.splice-eligibility",
+      "source": "domain.service.project-integration",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.freshness-verdict-evaluation",
       "properties": {}
     }
   ]

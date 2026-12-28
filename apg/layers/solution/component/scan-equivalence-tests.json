@@ -1,0 +1,56 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "scan-equivalence-tests",
+  "body": "The end-to-end scan equivalence surface: a changed-language rescan and a spec-only change each yield a database equal to a full rebuild on every table, and the pinned-scale one-file rescan stays within its wall bound.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.pinned-scale-acceptance",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.source-layout",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.merge_spec_only_lands_authored_rows_in_main_db",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.incremental_e2e.e2e.foreign_partial_record_never_publishes_a_wrong_language_set",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.incremental_e2e.e2e.delta_record_merges_the_index_and_keeps_skipped_scaffolding",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.acceptance_one_file_rescan_stays_under_the_value_threshold",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.merge_guard_refuses_a_language_incomplete_main_graph",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

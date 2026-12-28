@@ -106,7 +106,7 @@
 # every `*_e2e` binary once and runs each as its own process under a bounded
 # pool: E2E_JOBS concurrent binaries (default min(8, CPU cores)) at
 # E2E_THREADS libtest threads each (default 4, the documented `cargo test-e2e`
-# alias value), heavy binaries (splice_e2e) capped lower; many concurrent
+# alias value), heavy binaries capped lower; many concurrent
 # `db.lbug` opens have been observed to flake with LadybugDB `Mmap ... failed`.
 set -euo pipefail
 
@@ -771,7 +771,6 @@ HERMETIC_E2E_EXCLUDES=(
   main_e2e:scan_then_immediate_plan_verify_treats_the_branch_graph_as_fresh
   main_e2e:post_scan_non_session_bookkeeping_mutations_treat_the_graph_as_fresh
   main_e2e:zero_target_incremental_scan_keeps_the_agent_roster_without_duplicates
-  main_e2e:delta_scan_readout_distinguishes_run_from_database_total
   # ... plus the scans that pair gofrontend with another frontend: the
   # structural claim (go+md, md+go) and the mixed Go+Python single graph.
   main_e2e:structural_scan_emits_file_node_per_tracked_file
@@ -814,19 +813,6 @@ HERMETIC_E2E_EXCLUDES=(
   main_e2e:acceptance_one_file_rescan_stays_under_the_value_threshold
   main_e2e:acceptance_cold_forced_scan_stays_under_the_value_threshold
 
-  # splice_e2e — Rust, rust+agent, cobol, sql and ps fixture scans.
-  splice_e2e:planned_node_realizes_on_the_splice_for_every_kind
-  splice_e2e:realization_keeps_every_incident_edge_on_the_real_node
-  splice_e2e:still_planned_node_keeps_its_node_and_edges_across_a_scan
-  splice_e2e:copy_uses_edge_survives_a_splice_rescan
-  splice_e2e:copy_uses_edge_survives_a_warm_full_load_reassembly
-  splice_e2e:sql_uses_edge_properties_survive_splice_and_warm_reassembly
-  splice_e2e:delta_cross_cut_reference_publishes_a_resolved_calls_edge
-  splice_e2e:delta_retains_authored_code_target_edges_without_a_full_load
-  splice_e2e:deleted_agent_definition_rescan_matches_a_full_rebuild
-  splice_e2e:ps_function_to_struct_label_change_splices_like_a_full_rebuild
-  splice_e2e:ps_struct_to_module_label_change_splices_like_a_full_rebuild
-
   # project_cmd_e2e — the three real-CLI scans/merges over Go fixtures.
   project_cmd_e2e:warm_cache_project_start_spawns_no_frontend_and_equals_a_full_scan
   project_cmd_e2e:merge_spec_only_lands_authored_rows_in_main_db
@@ -846,9 +832,8 @@ HERMETIC_E2E_EXCLUDES=(
 
   # The shared-store / incremental-reuse scenarios: each cold-scans a scratch
   # Go fixture with a real `apg scan`, so it spawns gofrontend (the D1
-  # module-scaffolding pair — splice_e2e:module_scaffolding_survives_a_partial_
-  # scan_that_skips_a_language and cache_e2e:module_scaffolding_covers_
-  # intermediates_descendants_and_round_trips — is in-memory/temp-dir only and
+  # module-scaffolding scenario cache_e2e:module_scaffolding_covers_
+  # intermediates_descendants_and_round_trips is in-memory/temp-dir only and
   # deliberately stays in the hermetic selection).
   cache_e2e:one_store_file_shared_by_every_worktree
   cache_e2e:concurrent_writers_wait_then_fail_with_the_named_contention_error
@@ -865,11 +850,6 @@ HERMETIC_E2E_EXCLUDES=(
   incremental_e2e:scanner_run_language_fact_set_replacement_spares_other_languages
   incremental_e2e:incremental_scan_equals_force_scan_on_every_table
   incremental_e2e:prepare_targets_a_language_without_a_complete_fact_set
-  splice_e2e:full_load_fallback_publishes_the_tree_authored_digest
-  splice_e2e:authored_digest_fallback_and_splice_paths_match_a_force_rebuild
-  splice_e2e:forced_scan_heals_a_poisoned_scaffolding_record
-  splice_e2e:reuse_paths_match_a_force_rebuild_on_every_code_table
-  splice_e2e:splice_is_taken_on_a_large_unresolved_fixture
   main_e2e:renamed_away_target_edge_is_dropped_and_the_scan_graph_stays_closed
   main_e2e:whole_tree_scan_prunes_feedback_for_a_deleted_target
   main_e2e:whole_tree_forced_scan_prunes_feedback_for_a_deleted_target

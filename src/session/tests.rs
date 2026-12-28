@@ -188,238 +188,6 @@ mod unit {
     }
 
     #[test]
-    fn splice_delta_wire_into_graph_round_trips_every_carried_node_and_edge() {
-        use crate::graph::{Graph, Location, Node, NodeKind};
-        use crate::layers::NodeProperties;
-        use std::collections::HashMap;
-
-        let mut graph = Graph::default();
-        graph.nodes.insert(
-            "src/lib.rs".to_string(),
-            Node {
-                kind: NodeKind::File,
-                location: Some(Location {
-                    path: PathBuf::from("src/lib.rs"),
-                    start: 0,
-                    end: 0,
-                    start_line: 1,
-                    end_line: 20,
-                }),
-                code_type: "src".to_string(),
-                ..Node::default()
-            },
-        );
-        graph.nodes.insert(
-            "rust.apg.src.lib.run".to_string(),
-            Node {
-                kind: NodeKind::Function,
-                location: Some(Location {
-                    path: PathBuf::from("src/lib.rs"),
-                    start: 10,
-                    end: 99,
-                    start_line: 3,
-                    end_line: 9,
-                }),
-                params: vec!["value".to_string()],
-                code_type: "src".to_string(),
-                ..Node::default()
-            },
-        );
-        graph.nodes.insert(
-            "rust.apg".to_string(),
-            Node {
-                kind: NodeKind::Module,
-                ..Node::default()
-            },
-        );
-        graph.nodes.insert(
-            "fmt.Errorf".to_string(),
-            Node {
-                kind: NodeKind::UnresolvedTarget,
-                category: Some("stdlib".to_string()),
-                ..Node::default()
-            },
-        );
-        graph.nodes.insert(
-            "scan/HEAD".to_string(),
-            Node {
-                kind: NodeKind::Scan,
-                git_sha: Some("abc123".to_string()),
-                git_clean: Some(true),
-                content_key: Some("key".to_string()),
-                scanned_at: Some("2026-12-22T00:00:00Z".to_string()),
-                ..Node::default()
-            },
-        );
-        graph.nodes.insert(
-            "requirements.requirement.demo".to_string(),
-            Node {
-                kind: NodeKind::Requirement,
-                body: Some("Demo.".to_string()),
-                properties: NodeProperties::from([("kind".to_string(), "feature".to_string())]),
-                ..Node::default()
-            },
-        );
-        graph
-            .contains
-            .insert(("rust.apg".to_string(), "src/lib.rs".to_string()));
-        graph.calls.insert((
-            "rust.apg.src.lib.run".to_string(),
-            "rust.apg.src.lib.help".to_string(),
-        ));
-        graph.uses.insert((
-            "rust.apg.src.lib.run".to_string(),
-            "rust.apg.src.lib.Helper".to_string(),
-        ));
-        graph.unresolved_calls.insert((
-            "rust.apg.src.lib.run".to_string(),
-            "fmt.Errorf".to_string(),
-            "func() error".to_string(),
-        ));
-        graph.unresolved_uses.insert((
-            "rust.apg.src.lib.run".to_string(),
-            "fmt.Stringer".to_string(),
-        ));
-        let uses_props = NodeProperties::from([("kind".to_string(), "copy".to_string())]);
-        graph.edge_properties.insert(
-            (
-                "uses",
-                "rust.apg.src.lib.run".to_string(),
-                "rust.apg.src.lib.Helper".to_string(),
-            ),
-            uses_props.clone(),
-        );
-        graph.edge_properties.insert(
-            (
-                "driven-by",
-                "domain.service.demo".to_string(),
-                "requirements.requirement.demo".to_string(),
-            ),
-            NodeProperties::new(),
-        );
-
-        let wire = protocol::SpliceDeltaWire {
-            nodes: graph
-                .nodes
-                .iter()
-                .map(|(fqn, node)| (fqn.clone(), serde_json::to_value(node).unwrap()))
-                .collect(),
-            contains: graph.contains.clone(),
-            calls: graph.calls.clone(),
-            uses: graph.uses.clone(),
-            unresolved_calls: graph.unresolved_calls.clone(),
-            unresolved_uses: graph.unresolved_uses.clone(),
-            uses_properties: vec![(
-                "rust.apg.src.lib.run".to_string(),
-                "rust.apg.src.lib.Helper".to_string(),
-                uses_props.clone(),
-            )],
-            targets: BTreeSet::from(["src/lib.rs".to_string()]),
-            removed_fqns: BTreeSet::from(["rust.apg.src.lib.gone".to_string()]),
-            git_sha: Some("abc123".to_string()),
-            git_clean: Some(true),
-            content_key: Some("key".to_string()),
-            scanned_at: "2026-12-22T00:00:00Z".to_string(),
-            newly_real: BTreeSet::from(["rust.apg.src.lib.run".to_string()]),
-            expected_content_key: Some("prev-key".to_string()),
-            assembled_authored: "digest".to_string(),
-        };
-
-        let rebuilt = wire.into_graph();
-        assert_eq!(rebuilt.nodes.len(), graph.nodes.len());
-        for (fqn, expected) in &graph.nodes {
-            let actual = rebuilt.nodes.get(fqn).expect(fqn);
-            assert_eq!(
-                serde_json::to_value(actual).unwrap(),
-                serde_json::to_value(expected).unwrap(),
-                "{fqn}"
-            );
-        }
-        assert!(
-            rebuilt.nodes["rust.apg.src.lib.run"].params.is_empty(),
-            "skipped params are not carried"
-        );
-        assert_eq!(rebuilt.contains, graph.contains);
-        assert_eq!(rebuilt.calls, graph.calls);
-        assert_eq!(rebuilt.uses, graph.uses);
-        assert_eq!(rebuilt.unresolved_calls, graph.unresolved_calls);
-        assert_eq!(rebuilt.unresolved_uses, graph.unresolved_uses);
-        assert_eq!(
-            rebuilt.edge_properties,
-            HashMap::from([(
-                (
-                    "uses",
-                    "rust.apg.src.lib.run".to_string(),
-                    "rust.apg.src.lib.Helper".to_string()
-                ),
-                uses_props,
-            )])
-        );
-    }
-
-    #[test]
-    fn splice_delta_wire_serializes_its_named_fields_and_round_trips() {
-        use crate::layers::NodeProperties;
-        use std::collections::{HashMap, HashSet};
-
-        let wire = protocol::SpliceDeltaWire {
-            nodes: HashMap::from([(
-                "rust.apg".to_string(),
-                json!({"kind": "module", "code_type": ""}),
-            )]),
-            contains: HashSet::from([("a".to_string(), "b".to_string())]),
-            calls: HashSet::from([("f".to_string(), "g".to_string())]),
-            uses: HashSet::from([("f".to_string(), "S".to_string())]),
-            unresolved_calls: HashSet::from([(
-                "f".to_string(),
-                "fmt.Errorf".to_string(),
-                "func() error".to_string(),
-            )]),
-            unresolved_uses: HashSet::from([("f".to_string(), "fmt.Stringer".to_string())]),
-            uses_properties: vec![(
-                "f".to_string(),
-                "S".to_string(),
-                NodeProperties::from([("kind".to_string(), "copy".to_string())]),
-            )],
-            targets: BTreeSet::from(["src/lib.rs".to_string()]),
-            removed_fqns: BTreeSet::from(["rust.apg.old".to_string()]),
-            git_sha: Some("abc".to_string()),
-            git_clean: Some(false),
-            content_key: Some("key".to_string()),
-            scanned_at: "now".to_string(),
-            newly_real: BTreeSet::from(["rust.apg.new".to_string()]),
-            expected_content_key: Some("prev".to_string()),
-            assembled_authored: "digest".to_string(),
-        };
-        let value = serde_json::to_value(&wire).unwrap();
-        for field in [
-            "nodes",
-            "contains",
-            "calls",
-            "uses",
-            "unresolved_calls",
-            "unresolved_uses",
-            "uses_properties",
-            "targets",
-            "removed_fqns",
-            "git_sha",
-            "git_clean",
-            "content_key",
-            "scanned_at",
-            "newly_real",
-            "expected_content_key",
-            "assembled_authored",
-        ] {
-            assert!(value.get(field).is_some(), "missing wire field `{field}`");
-        }
-        let line = serde_json::to_string(&wire).unwrap();
-        assert_eq!(
-            serde_json::from_str::<protocol::SpliceDeltaWire>(&line).unwrap(),
-            wire
-        );
-    }
-
-    #[test]
     fn project_hash_is_fnv1a_64_lowercase_hex() {
         assert_eq!(socket::project_hash(""), "cbf29ce484222325");
         assert_eq!(socket::project_hash("a"), "af63dc4c8601ec8c");
@@ -1023,8 +791,7 @@ mod int {
         query_result: server::QueryRows,
         recorded_scan: Option<crate::git::RecordedScan>,
         pending_state: bool,
-        schema_probe: Result<(), crate::splice::seed::SeedFallback>,
-        authored_digest_probe: Result<String, crate::splice::seed::SeedFallback>,
+        schema_probe: Result<(), crate::artifacts::probe::SeedFallback>,
         events: mpsc::Sender<Event>,
         release: mpsc::Receiver<()>,
         /// The error `acquire_spec_lock` returns when set; `None` acquires at
@@ -1074,7 +841,6 @@ mod int {
                     recorded_scan: None,
                     pending_state: false,
                     schema_probe: Ok(()),
-                    authored_digest_probe: Ok(String::new()),
                     events,
                     release,
                     spec_lock_error: None,
@@ -1240,12 +1006,8 @@ mod int {
             Ok(())
         }
 
-        fn schema_compatible(&self) -> Result<(), crate::splice::seed::SeedFallback> {
+        fn schema_compatible(&self) -> Result<(), crate::artifacts::probe::SeedFallback> {
             self.schema_probe.clone()
-        }
-
-        fn authored_digest(&self) -> Result<String, crate::splice::seed::SeedFallback> {
-            self.authored_digest_probe.clone()
         }
 
         fn acquire_spec_lock(&self, _apg_root: &Path) -> anyhow::Result<SpecLockHold> {

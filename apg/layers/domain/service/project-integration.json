@@ -39,6 +39,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.project-sync-preserves-a-blocked-item",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-lifecycle-leaves-the-graph-fresh",
+      "properties": {}
     }
   ],
   "in": [

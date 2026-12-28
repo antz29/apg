@@ -150,10 +150,10 @@ pub struct ScanRecord {
     /// The content-identity key of the tree this scan ran on — the same key
     /// the scan records in the database's `Scan` row (the `scan_meta` record),
     /// and the same tree `manifest` describes. It is captured here so the NEXT
-    /// scan can verify that this worktree's LOCAL `db.lbug` was built from the
-    /// very tree the SHARED delta is derived from (see
-    /// `crate::splice::seed_checked`). A missing key makes the incremental
-    /// splice ineligible — equivalence cannot be verified.
+    /// scan can match this row's tree against the checkout's current content
+    /// key and seed the one full-store assembly from the recorded facts when
+    /// they agree (see `crate::warm::warm_prepared`). A missing key never
+    /// matches — the assembly builds from a fresh frontend run instead.
     #[serde(default)]
     pub content_key: Option<String>,
 }

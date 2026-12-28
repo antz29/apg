@@ -606,9 +606,9 @@ impl FileIndex {
 /// scan that skips an unchanged language's frontend therefore cannot rebuild
 /// that scaffolding from the cached per-file units alone — the assembled
 /// graph — and, with it, the database rows it lands in — would be structurally
-/// incomplete even though the spliced DB kept the seed's rows. This record is
-/// stored per language under the same cache-key dir as the fact units and
-/// replayed whenever that language's frontend is skipped.
+/// incomplete even though the store-backed assembly preserves the seed's rows.
+/// This record is stored per language under the same cache-key dir as the fact
+/// units and replayed whenever that language's frontend is skipped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleScaffolding {
     /// The scaffolding's `Module` FQNs (sorted, deduped).

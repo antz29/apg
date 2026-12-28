@@ -1,7 +1,8 @@
-//! Warm-cache seed preparation and the reused-fact code-FQN universes.
+//! Warm-cache seed preparation: the warm verdict, the record-reproduction
+//! completeness check and the tool-owned-layout predicate.
 //!
-//! A cohesive single-responsibility module: the warm verdict and the
-//! reused-universe derivation.
+//! A cohesive single-responsibility module: judging whether a stored scan
+//! record reproduces a complete warm-cache seed for this checkout.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -48,10 +49,10 @@ pub fn warm_prepared(
     // Any committed row describing this tree under the current key will do; the
     // first one found is rebuilt from, whichever worktree wrote it. The row
     // carries no manifest, so keep the row's worktree id to read its refs.
-    let (row_id, record) = store.scans().into_iter().find_map(|(row_id, bytes)| {
+    let row_id = store.scans().into_iter().find_map(|(row_id, bytes)| {
         let record: delta::ScanRecord = postcard::from_bytes(&bytes).ok()?;
         (record.content_key.as_deref() == Some(current) && record.cache_key.matches(&cache_key))
-            .then_some((row_id, record))
+            .then_some(row_id)
     })?;
     // The row's worktree refs rows ARE its manifest (O(files), no source walk).
     let manifest = cache::Manifest {
@@ -157,121 +158,10 @@ pub fn warm_prepared(
         full_scan: None,
         targets_rel: BTreeSet::new(),
         changed_rel: BTreeSet::new(),
-        removed_fqns: BTreeSet::new(),
         departed_fqns: BTreeSet::new(),
         reuse_candidates,
         manifest,
-        recorded_content_key: record.content_key.clone(),
-        previous: None,
     })
-}
-
-/// The code-FQN universe of the shared store's complete warm cache — the
-/// full-universe seam's source when no local database exists yet (a fresh
-/// worktree): every fragment's re-based code FQNs (module FQNs included) plus
-/// every language's module scaffolding. The warm assembly produces exactly these
-/// nodes, so authored `implemented-by` validation sees a full rebuild's universe
-/// without the local `db.lbug` a full scan would have written.
-pub fn warm_universe(
-    store_root: &Path,
-    cache_key: &cache::CacheKey,
-    manifest: &cache::Manifest,
-    languages: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let store = cache::FactStore::at(store_root.to_path_buf()).load();
-    let mut out: BTreeSet<String> = BTreeSet::new();
-    let probe = store.probe_batch();
-    for (rel, oid) in &manifest.entries {
-        if tool_owned_layout(rel) {
-            continue;
-        }
-        let lang = incremental::language_of(rel);
-        let Some((frag, stored_root)) = probe.candidate(lang, rel, oid, cache_key) else {
-            continue;
-        };
-        let (modules, nodes, _) = frag.project(&stored_root, "");
-        out.extend(modules);
-        for (fqn, node) in nodes {
-            if node.status.is_none()
-                && matches!(
-                    node.kind,
-                    graph::NodeKind::Module
-                        | graph::NodeKind::Struct
-                        | graph::NodeKind::Function
-                        | graph::NodeKind::File
-                )
-            {
-                out.insert(fqn);
-            }
-        }
-    }
-    for lang in languages {
-        let digest = cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
-        if let Some(scaffolding) = store.scaffolding(lang, cache_key, &digest) {
-            out.extend(scaffolding.modules);
-        }
-    }
-    out
-}
-
-/// The code-FQN universe contributed by this scan's **reused** fact units: each
-/// reused file's re-based fragment FQNs plus every skipped language's replayed
-/// module scaffolding — exactly the code nodes the cached-fact assembly splices in
-/// from the shared store (the incremental sibling of [`warm_universe`]).
-///
-/// The incremental full-universe seam ([`incremental::full_universe`]) derives
-/// its base from THIS checkout's previous database, which can lag the shared
-/// store when another worktree scanned ahead: a file that is byte-identical to
-/// the shared record but newer than the local database is reused (not
-/// re-emitted), so its code FQNs would drop out of the universe and falsely trip
-/// `spec drift` during `implemented-by` validation. Unioning this set in closes
-/// that gap.
-pub fn reuse_universe(
-    store_root: &Path,
-    cache_key: &cache::CacheKey,
-    files: &[(String, String, String)],
-    scaffold_langs: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let store = cache::FactStore::at(store_root.to_path_buf()).load();
-    let mut out: BTreeSet<String> = BTreeSet::new();
-    let probe = store.probe_batch();
-    for (rel, lang, oid) in files {
-        if tool_owned_layout(rel) {
-            continue;
-        }
-        let Some((frag, stored_root)) = probe.candidate(lang, rel, oid, cache_key) else {
-            continue;
-        };
-        let (modules, nodes, _) = frag.project(&stored_root, "");
-        out.extend(modules);
-        for (fqn, node) in nodes {
-            if node.status.is_none()
-                && matches!(
-                    node.kind,
-                    graph::NodeKind::Module
-                        | graph::NodeKind::Struct
-                        | graph::NodeKind::Function
-                        | graph::NodeKind::File
-                )
-            {
-                out.insert(fqn);
-            }
-        }
-    }
-    // The skipped language's observed file set is exactly the reused files that
-    // carry its units: every one of its files is unchanged (otherwise the
-    // language would have a target and its frontend would run).
-    let observed: BTreeMap<String, String> = files
-        .iter()
-        .map(|(rel, _, oid)| (rel.clone(), oid.clone()))
-        .collect();
-    for lang in scaffold_langs {
-        let digest = cache::ModuleScaffolding::inputs_digest(lang, &observed);
-        if let Some(scaffolding) = store.scaffolding(lang, cache_key, &digest) {
-            out.extend(scaffolding.modules);
-        }
-    }
-    out
 }
 
 /// True when `modules` — one language's replayed [`cache::ModuleScaffolding`] —

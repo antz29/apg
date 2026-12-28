@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "graph-export-removed",
-  "body": "`apg/.trans` holds the derived database alone, so every surface that named a graph JSONL export — writer, readers, scan, splice, merge, tests, and documents — speaks of that database instead.",
+  "body": "`apg/.trans` holds the derived database alone, so every surface that named a graph JSONL export — writer, readers, scan, merge, tests, and documents — speaks of that database instead.",
   "properties": {},
   "out": [],
   "in": [

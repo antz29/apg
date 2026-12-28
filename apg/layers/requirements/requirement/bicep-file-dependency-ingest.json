@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "bicep-file-dependency-ingest",
-  "body": "The ingestor keeps each Bicep Struct-to-File uses edge of kind module, using, extends or import whose File target is repo-relative, in both a full build and a spliced incremental build.",
+  "body": "The ingestor keeps each Bicep Struct-to-File uses edge of kind module, using, extends or import whose File target is repo-relative, in both a full build and an incremental build assembled from the fact store.",
   "properties": {
     "feature": "bicep-frontend"
   },

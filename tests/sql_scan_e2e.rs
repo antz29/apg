@@ -169,10 +169,9 @@ fn sql_facts(repo: &Repo) -> BTreeSet<String> {
         .iter()
         .flat_map(|q| query_rows(repo, q))
         .map(|mut row| {
-            // The splice leaves the column unset only on Contains/Calls/UnresolvedCall/
-            // UnresolvedUse edges, where a full load writes `{}`; Uses rows carry the
-            // full load's rendering (`{}` when absent). Unset and `{}` both decode to
-            // the empty map, so compare the canonical encoding.
+            // The full bulk load writes the serialized `properties` column (`{}`
+            // when absent); an unset cell and `{}` both decode to the empty map,
+            // so compare the canonical encoding.
             if let Some(p) = row.get_mut("r.properties") {
                 let raw = p.as_str().or(p.is_null().then_some("")).expect("string");
                 *p = properties_json(&properties_from_json(raw).expect("properties")).into();
@@ -192,11 +191,11 @@ fn assert_facts_eq(got: &BTreeSet<String>, want: &BTreeSet<String>, ctx: &str) {
     );
 }
 
-/// A plain incremental whole-base scan (asserting the delta path, no sql
-/// failure and the per-language spawn rule — the sql frontend spawns exactly
-/// when the step targets sql, absent on a non-sql step whose sql facts are
-/// skipped and reused) followed by a `--force` full scan; returns both fact
-/// sets.
+/// A plain changed-tree whole-base scan (the one full-store assembly; asserting
+/// the `[scan] incremental:` line, no sql failure and the per-language spawn
+/// rule — the sql frontend spawns exactly when the step targets sql, absent on
+/// a non-sql step whose sql facts are skipped and reused) followed by a
+/// `--force` full scan; returns both fact sets.
 fn incremental_then_full(repo: &Repo, sql_runs: bool) -> (BTreeSet<String>, BTreeSet<String>) {
     let (out, log) = scan(repo, &[]);
     assert!(out.status.success(), "incremental scan: {log}");

@@ -1312,7 +1312,9 @@ mod e2e {
             },
             Some(&reuse),
             None,
-        );
+            None,
+        )
+        .unwrap();
         // All nodes landed and the cross-file call survived (it would be lost if
         // edges were merged per-unit before every node existed).
         assert!(graph.nodes.contains_key("b/b.go"), "{:?}", graph.nodes);
@@ -1473,7 +1475,9 @@ mod e2e {
             },
             Some(&reuse),
             None,
-        );
+            None,
+        )
+        .unwrap();
 
         // The same tree resolved from scratch: the cached targets are declared
         // here and the call/use are RESOLVED edges.
@@ -1912,7 +1916,8 @@ mod e2e {
             reader_root: "/x".into(),
             skipped_langs: ["csharp".into()].into_iter().collect(),
         };
-        let (assembled, _) = ingest_with_reuse(Vec::<Record>::new(), &opts, Some(&reuse), None);
+        let (assembled, _) =
+            ingest_with_reuse(Vec::<Record>::new(), &opts, Some(&reuse), None, None).unwrap();
 
         assert_eq!(
             assembled.nodes.get("csharp").map(|n| n.kind),
@@ -2065,7 +2070,9 @@ mod e2e {
                 reader_root: "/x".to_string(),
                 skipped_langs: skipped.iter().map(|l| (*l).to_string()).collect(),
             };
-            ingest_with_reuse(Vec::<Record>::new(), &opts, Some(&reuse), None).0
+            ingest_with_reuse(Vec::<Record>::new(), &opts, Some(&reuse), None, None)
+                .unwrap()
+                .0
         };
 
         // A complete record: the root, every module and every hierarchy edge.
@@ -2369,7 +2376,9 @@ mod e2e {
                 },
                 Some(&reuse),
                 Some(&mut progress),
-            );
+                None,
+            )
+            .unwrap();
             progress.summary();
         }
 
@@ -2473,17 +2482,17 @@ mod e2e {
         );
     }
 
-    /// The splice path END-TO-END: a scratch /tmp git repo driven by the
-    /// CANDIDATE binary only (global.constraint.no-real-project-test). (1) The
-    /// DETERMINISTIC per-language spawn and splice observables: the one-file Go
-    /// body edit spawns ONLY the go frontend (`go.mod` toml and the misc
-    /// `.gitignore`/`.gitattributes` are skipped and their facts reused) and
-    /// takes the splice path (`[load] splice:` / `full load skipped`, never the
-    /// whole-base full-load fallback line). (2) The ENUMERATED equivalence
-    /// oracle over the two `db.lbug` files: the spliced database vs a `--force`
-    /// rebuild on per-label and per-rel-type counts, the four code tables' full
-    /// row sets, the UnresolvedTarget set by FQN WITH categories (per-category
-    /// counts), the `Scan` row, and a spine query.
+    /// The full-store assembly path END-TO-END: a scratch /tmp git repo driven
+    /// by the CANDIDATE binary only (global.constraint.no-real-project-test).
+    /// (1) The DETERMINISTIC per-language spawn and full-load observables: the
+    /// one-file Go body edit spawns ONLY the go frontend (`go.mod` toml and the
+    /// misc `.gitignore`/`.gitattributes` are skipped and their facts reused)
+    /// and assembles the full store, publishing through the one full bulk load
+    /// (`[load] writing parquet load files`). (2) The ENUMERATED equivalence
+    /// oracle over the two `db.lbug` files: the localized rescan's database vs
+    /// a `--force` rebuild on per-label and per-rel-type counts, the four code
+    /// tables' full row sets, the UnresolvedTarget set by FQN WITH categories
+    /// (per-category counts), the `Scan` row, and a spine query.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn splice_path_is_taken_and_equals_a_full_rebuild() {
@@ -2547,7 +2556,7 @@ mod e2e {
         let trans = repo.root.join(apg::specs::LAYOUT).join(apg::specs::TRANS);
         let db_path = trans.join("db.lbug");
 
-        // The cold scan has no previous DB: a FULL load, with no splice verdict.
+        // The cold scan has no previous DB: a FULL load.
         let cold = run(&["scan", "."]);
         let cold_err = String::from_utf8_lossy(&cold.stderr).into_owned();
         assert!(cold.status.success(), "cold scan: {cold_err}");
@@ -2555,11 +2564,7 @@ mod e2e {
             cold_err.contains("[load] writing parquet load files"),
             "the cold scan must full-load: {cold_err}"
         );
-        assert!(
-            !cold_err.contains("[load] splice:"),
-            "the cold scan must not splice: {cold_err}"
-        );
-        // The cold scan's own Scan row — the seed the splice must REFRESH.
+        // The cold scan's own Scan row — the seed the rescan must REFRESH.
         let cold_scan = db_scan_row(&db_path);
 
         // A localized BODY-ONLY edit to the leaf file: `a.go` changes, b/c do not.
@@ -2586,18 +2591,15 @@ mod e2e {
             vec!["go"],
             "a one-file Go edit must spawn only the go frontend: {inc_err}"
         );
-        // The splice verdict is PRESENT (never the whole-base full-load fallback
-        // line): the re-emitted scope is the Go stream alone, not the whole base.
+        // The localized rescan assembles the full store and publishes through
+        // the one full bulk load: the re-emitted scope is the Go stream alone,
+        // but the published graph is the whole assembled store.
         assert!(
-            inc_err.contains("[load] splice:") && inc_err.contains("full load skipped"),
-            "the localized re-scan must take the splice path: {inc_err}"
-        );
-        assert!(
-            !inc_err.contains("[load] full-load fallback"),
-            "the localized re-scan must never take the full-load fallback: {inc_err}"
+            inc_err.contains("[load] writing parquet load files"),
+            "the localized re-scan must full-load: {inc_err}"
         );
 
-        // Snapshot the spliced database, then FORCE a full rebuild of the SAME
+        // Snapshot the rescanned database, then FORCE a full rebuild of the SAME
         // tree: clear the DB AND the shared fact cache and pass `--force` so
         // neither the fast-path nor win-B reuse can engage.
         //
@@ -2630,10 +2632,6 @@ mod e2e {
         assert!(
             full_err.contains("[load] writing parquet load files"),
             "the rebuild must full-load: {full_err}"
-        );
-        assert!(
-            !full_err.contains("[load] splice:"),
-            "a full rebuild must not emit the splice verdict: {full_err}"
         );
 
         // (2) The enumerated equivalence oracle over the two databases.
@@ -2992,7 +2990,7 @@ mod e2e {
             reader_root: "/fresh".to_string(),
             skipped_langs: BTreeSet::new(),
         };
-        let (assembled, _) = ingest_with_reuse(planned, &opts, Some(&reuse), None);
+        let (assembled, _) = ingest_with_reuse(planned, &opts, Some(&reuse), None, None).unwrap();
 
         // The per-kind realization matrix. Every kind is reported, so a RED run
         // names exactly which kinds the assembly masks (the pinned mechanism:
@@ -3360,7 +3358,7 @@ mod e2e {
         };
         let mut targeted = vec![cs()];
         targeted.extend(p2("Acme.Foo"));
-        let (filtered, _) = ingest_with_reuse(targeted, &opts, Some(&reuse), None);
+        let (filtered, _) = ingest_with_reuse(targeted, &opts, Some(&reuse), None, None).unwrap();
         check(&filtered, "reused");
         assert_eq!(nodes(&filtered), nodes(&full));
         assert_eq!(edges(&filtered), edges(&full));
@@ -3550,7 +3548,7 @@ mod e2e {
             };
             let mut stream = vec![cs()];
             stream.extend(fresh);
-            let (g, _) = ingest_with_reuse(stream, &opts, Some(&reuse), None);
+            let (g, _) = ingest_with_reuse(stream, &opts, Some(&reuse), None, None).unwrap();
             let _ = std::fs::remove_dir_all(&dir);
             g
         };
@@ -4040,7 +4038,9 @@ mod e2e {
             },
             Some(&reuse),
             None,
-        );
+            None,
+        )
+        .unwrap();
 
         for (from, to, k) in kinded {
             let edge = (
@@ -4270,7 +4270,7 @@ mod e2e {
         };
         let mut targeted = vec![cs()];
         targeted.extend(b_records("Alpha.M", "Alpha"));
-        let (filtered, _) = ingest_with_reuse(targeted, &opts, Some(&reuse), None);
+        let (filtered, _) = ingest_with_reuse(targeted, &opts, Some(&reuse), None, None).unwrap();
         assert!(filtered.calls.contains(&call), "{:?}", filtered.calls);
         assert!(filtered.uses.contains(&used), "{:?}", filtered.uses);
         assert_eq!(filtered.calls, full.calls);
@@ -4329,11 +4329,11 @@ mod e2e {
     /// the other worktree's yaml replacement, main's yaml fact set is incomplete
     /// for main, so the md-only edit targets md (changed) plus yaml (incomplete
     /// for main), spawns both the md and yaml frontends, re-emits md+yaml
-    /// replacing the yaml fact set back with main's, and splices on the small
-    /// base instead of taking the whole-base full-load fallback; the other
-    /// worktree's yaml record is never replayed. Once main's yaml fact set is
-    /// restored, the later committed md-only edit spawns only md; the forced
-    /// rebuild spawns the present-file languages and full-loads.
+    /// replacing the yaml fact set back with main's, and assembles the full
+    /// store, publishing through the one full bulk load; the other worktree's
+    /// yaml record is never replayed. Once main's yaml fact set is restored, the
+    /// later committed md-only edit spawns only md; the forced rebuild spawns
+    /// the present-file languages and full-loads.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/two worktrees/spawned apg/db.lbug); run via cargo test-e2e"]
     fn incremental_scan_equals_a_forced_full_scan_across_a_shared_store() {
@@ -4436,8 +4436,8 @@ mod e2e {
         // re-emitting md+yaml — replacing the yaml fact set back with main's —
         // while sh and misc stay skipped with their facts and scaffolding
         // reused. The re-emitted scope is a small part of the base, so the scan
-        // takes the splice path, never the whole-base full-load fallback, and
-        // replays nothing from the other worktree's yaml set.
+        // assembles the full store, publishing through the one full bulk load,
+        // and replays nothing from the other worktree's yaml set.
         repo.write("docs/a.md", "# A\n\nsecond\n");
         let incremental = scan(&repo.root, &["scan", "."]);
         assert!(
@@ -4451,12 +4451,8 @@ mod e2e {
             "an md-only edit must spawn md plus the incomplete yaml fact set: {incremental}"
         );
         assert!(
-            incremental.contains("[load] splice:") && incremental.contains("full load skipped"),
-            "the localized md rescan must take the splice path: {incremental}"
-        );
-        assert!(
-            !incremental.contains("[load] full-load fallback"),
-            "the localized md rescan must never take the full-load fallback: {incremental}"
+            incremental.contains("[load] writing parquet load files"),
+            "the localized md rescan must full-load: {incremental}"
         );
 
         let snapshot = scratch.join(format!("{tag}-snapshot"));
@@ -4466,15 +4462,11 @@ mod e2e {
 
         // (4) FORCE a full rebuild of the SAME tree without clearing the store,
         // so the shared per-language fact sets stay in place. The forced rebuild
-        // spawns the present-file languages and full-loads (no splice).
+        // spawns the present-file languages and full-loads.
         let forced = scan(&repo.root, &["scan", ".", "--force"]);
         assert!(
             forced.contains("[load] writing parquet load files"),
             "the forced rebuild must full-load: {forced}"
-        );
-        assert!(
-            !forced.contains("[load] splice:"),
-            "the forced rebuild must not splice: {forced}"
         );
 
         // (5) The oracle: identical code-node rows (identity, location,
@@ -4547,9 +4539,9 @@ mod e2e {
         // dirty working-tree edit above), so the incremental scan derives its
         // delta from the recorded commit and spawns only the md frontend: arm
         // (3) replaced the shared yaml fact set back with main's, so yaml is now
-        // complete for main and no longer targeted. The scan takes the splice
-        // path rather than the unchanged-tree fast path, a from-scratch load or
-        // the whole-base full-load fallback.
+        // complete for main and no longer targeted. The scan assembles the full
+        // store and publishes through the one full bulk load rather than taking
+        // the unchanged-tree fast path or a from-scratch load.
         repo.write("docs/a.md", "# A\n\nthird\n");
         repo.commit_all("third");
         assert!(
@@ -4568,12 +4560,8 @@ mod e2e {
             "the committed md-only edit must spawn only the md frontend: {committed}"
         );
         assert!(
-            committed.contains("[load] splice:") && committed.contains("full load skipped"),
-            "the committed md delta must take the splice path: {committed}"
-        );
-        assert!(
-            !committed.contains("[load] full-load fallback"),
-            "the committed md delta must never take the full-load fallback: {committed}"
+            committed.contains("[load] writing parquet load files"),
+            "the committed md delta must full-load: {committed}"
         );
         let committed_db = snapshot.join("committed-incremental.lbug");
         std::fs::copy(db_of(&repo.root), &committed_db).unwrap();
@@ -4584,10 +4572,6 @@ mod e2e {
         assert!(
             committed_forced.contains("[load] writing parquet load files"),
             "the committed forced rebuild must full-load: {committed_forced}"
-        );
-        assert!(
-            !committed_forced.contains("[load] splice:"),
-            "the committed forced rebuild must not splice: {committed_forced}"
         );
 
         // The post-commit oracle: identical code-node rows (identity, location,

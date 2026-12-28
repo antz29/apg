@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "git-e2e-authored-digest-doc-generic",
+  "body": "The doc comment on `db_scan_row_diverging_from_the_worktree_git_state_is_unfresh` refers generically to the full-store assembly tests for the authored-digest arm rather than naming one test; name the canonical authored-digest test here if one is later designated.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.git_e2e.e2e.db_scan_row_diverging_from_the_worktree_git_state_is_unfresh",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -277,8 +277,8 @@ fn natural_cmp(a: &Path, b: &Path) -> std::cmp::Ordering {
 /// It never returns a `.trans/plans/*.jsonl` file: that path is the plans-tier
 /// feedback mirror, owned by [`trans_mirror_files`]. This one function is what
 /// makes the scan re-ingest, the layer-write transient append
-/// (`layers::write::append_transient_records`) and the splice authored digest
-/// (`splice::seed::tree_authored_identity`) read the split store instead of
+/// (`layers::write::append_transient_records`) and the authored digest
+/// (`crate::artifacts::probe::tree_authored_identity`) read the split store instead of
 /// `plans/<project>.jsonl`.
 pub fn plan_files(apg_root: &Path) -> Vec<PathBuf> {
     let files = jsonl_files(&plan_store_dir(apg_root));

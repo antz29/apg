@@ -143,8 +143,9 @@ mod e2e {
         assert!(p.warm_cache, "{p:?}");
         assert!(p.delta.is_none());
 
-        // A recorded ANCESTOR that is not HEAD takes the incremental delta
-        // path (the warm verdict is exactly the recorded-HEAD condition).
+        // A recorded ANCESTOR that is not HEAD yields an incremental plan
+        // carrying the computed delta (the warm verdict is exactly the
+        // recorded-HEAD condition).
         ScanRecord {
             sha: base.clone(),
             cache_key: key.clone(),
@@ -183,7 +184,8 @@ mod e2e {
             matches!(reason, Some(FullScanReason::NotAncestor { .. })),
             "{reason:?}"
         );
-        // The plan refuses the incremental path (correct full-scan result).
+        // The plan requires a full scan and carries no delta (correct full-scan
+        // result).
         let p = plan(&dir, Some(&store), &ScanConfigKey::default());
         assert!(p.requires_full_scan());
         assert!(p.delta.is_none());
@@ -195,7 +197,7 @@ mod e2e {
     fn malformed_recorded_sha_forces_a_full_scan() {
         // A recorded sha that is not a valid object id cannot be verified as an
         // ancestor of HEAD; the fallback must fire (a correct full-scan), never
-        // fall through to the incremental path.
+        // fall through to an incremental verdict.
         let (dir, repo) = scratch("badsha");
         write(&dir, ".gitignore", "apg/.trans/\n");
         write(&dir, "a.go", "package a\n");
@@ -290,10 +292,12 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (temp dir + redb store); run via cargo test-e2e"]
     fn scan_record_content_key_round_trips_and_defaults_absent() {
         // The phase-01 content-identity key is part of the per-worktree scan
-        // record (feedback-101): the next scan's splice guard compares this
-        // against the local DB's own recorded key. A pre-hardening record (no
-        // field) loads with `None` — serde-defaults to absent — which simply
-        // makes the splice ineligible rather than failing to read the record.
+        // record (feedback-101): the next scan's warm-cache lookup compares it
+        // against the checkout's current tree content key. A pre-hardening
+        // record (no field) loads with `None` — serde-defaults to absent —
+        // which simply misses the warm-cache reuse (the scan runs the one
+        // full-store assembly without replaying recorded facts) rather than
+        // failing to read the record.
         let dir = std::env::temp_dir().join(format!("apg-scanrecord-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

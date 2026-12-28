@@ -343,12 +343,6 @@ fn expected_file_edges() -> Vec<(String, String, String)> {
     edges
 }
 
-/// True only when the scan's `[load]` line ends in `full load skipped`.
-fn spliced(log: &str) -> bool {
-    log.lines()
-        .any(|l| l.contains("[load]") && l.trim_end().ends_with("full load skipped"))
-}
-
 /// A `.tf`/`.tf.json`/`.tfvars`/`.tofu`/`.tftest.hcl`/`.tofutest.hcl`/
 /// `.terraform.lock.hcl` File test on `v`, in any case.
 fn tf_file(v: &str) -> String {
@@ -515,11 +509,11 @@ impl Parity {
     }
 
     /// One parity step in the worktree: write and commit `files`, run the
-    /// incremental scan (a terraform-only edit spawns only the terraform
-    /// frontend — the md/json/misc streams are skipped and their facts reused;
-    /// the re-emitted terraform scope does not cover the whole base, so the
-    /// scan splices), check `precondition(before, after)` on the terraform
-    /// graphs, then a `--force` rebuild must reproduce the incremental graph.
+    /// rescan (a terraform-only edit spawns only the terraform frontend — the
+    /// md/json/misc streams are skipped and their facts reused, and the full
+    /// store is assembled and published through the one full bulk load), check
+    /// `precondition(before, after)` on the terraform graphs, then a `--force`
+    /// rebuild must reproduce the assembled graph.
     fn step(&self, files: &[(&str, &str)], precondition: impl FnOnce(&[String], &[String])) {
         let before = tf_graph(&self.wt);
         for (rel, text) in files {
@@ -543,21 +537,22 @@ impl Parity {
             "a terraform-only edit must spawn only the terraform frontend: {log}"
         );
         assert!(
-            spliced(&log) && log.contains("[load] splice:"),
-            "the re-emitted terraform scope no longer covers the whole base, so it must splice: {log}"
+            log.contains("graph (full load):")
+                && log.contains("[load] writing parquet load files")
+                && log.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the rescan must assemble the full store and run the one full bulk load: {log}"
         );
-        assert!(
-            !log.contains("[load] full-load fallback"),
-            "the targeted incremental scan must splice, never take the full-load fallback: {log}"
-        );
-        let incremental = tf_graph(&self.wt);
-        precondition(&before, &incremental);
+        let assembled = tf_graph(&self.wt);
+        precondition(&before, &assembled);
         let log = self.apg(&self.wt, &["scan", ".", "--force"]);
-        assert!(!spliced(&log), "--force must full-rebuild: {log}");
+        assert!(
+            log.contains("graph (full load):") && log.contains("[load] Database::new"),
+            "--force must run the from-scratch in-process full load: {log}"
+        );
         assert_eq!(
-            incremental,
+            assembled,
             tf_graph(&self.wt),
-            "incremental (left) terraform graph must equal the --force rebuild (right) ({rels:?})"
+            "assembled (left) terraform graph must equal the --force rebuild (right) ({rels:?})"
         );
     }
 }
@@ -843,8 +838,8 @@ mod e2e {
 
     /// Struct-to-File `module-source` and `override` uses edges (unrooted,
     /// repo-relative File targets, kinds carried) hold after the full scan,
-    /// the branch seed, a spliced edit of the root file, and a `--force`
-    /// rebuild that reproduces the spliced graph.
+    /// the branch seed, an incrementally assembled edit of the root file, and
+    /// a `--force` rebuild that reproduces the assembled graph.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/terraformfrontend, db.lbug); run via cargo test-e2e"]
     fn file_dependency_edges_survive_full_and_spliced_builds() {
@@ -854,14 +849,14 @@ mod e2e {
         assert_eq!(file_edges(&p.wt), want, "branch seed");
         let touched = format!("{MAIN_TF}# touched\n");
         p.step(&[("main.tf", &touched)], |_, _| {
-            assert_eq!(file_edges(&p.wt), want, "after a spliced root edit");
+            assert_eq!(file_edges(&p.wt), want, "after an assembled root edit");
         });
     }
 
     /// Sibling-file change: `net/net.tf` references `var.location`, declared in
     /// its sibling `net/vars.tf`. Renaming the variable there turns the
-    /// reference into an unresolved `var.location`; the spliced graph equals a
-    /// `--force` rebuild.
+    /// reference into an unresolved `var.location`; the assembled graph equals
+    /// a `--force` rebuild.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/terraformfrontend, db.lbug); run via cargo test-e2e"]
     fn parity_sibling_file_change_reresolves_module_references() {
@@ -882,7 +877,7 @@ mod e2e {
 
     /// Module-source target change: `net/net.tf` is the target of the root
     /// `module "net"`. Adding a local block to it adds a Struct in that file,
-    /// the Struct-to-File edges stay exactly the same, and the spliced graph
+    /// the Struct-to-File edges stay exactly the same, and the assembled graph
     /// equals a `--force` rebuild.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/terraformfrontend, db.lbug); run via cargo test-e2e"]
@@ -906,7 +901,7 @@ mod e2e {
 
     /// Root-module retargeting: renaming `variable "location"` in `main.tf`
     /// makes the tfvars key `location` and the provider's `var.location`
-    /// unresolved (`var.location`, not a Struct); the spliced graph equals a
+    /// unresolved (`var.location`, not a Struct); the assembled graph equals a
     /// `--force` rebuild.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/terraformfrontend, db.lbug); run via cargo test-e2e"]

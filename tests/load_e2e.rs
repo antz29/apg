@@ -1,9 +1,9 @@
 mod common;
 
 use ::parquet::file::reader::{FileReader, SerializedFileReader};
+use apg::artifacts::probe::query_rows;
 use apg::graph::{Graph, Location, Node, NodeKind};
 use apg::load::*;
-use apg::splice::query_rows;
 use apg::testutil::fixture_db_config;
 use lbug::{Connection, Database};
 

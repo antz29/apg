@@ -1763,7 +1763,7 @@ mod e2e {
 
         // The Agent roster is the database's own `Agent` rows, as the export
         // records the rebuild re-emits (`agent.` prefix stripped).
-        let (_, agent_rows) = apg::splice::query_rows(
+        let (_, agent_rows) = apg::artifacts::probe::query_rows(
             &db.conn().unwrap(),
             "MATCH (n:Agent) RETURN n.fqn, n.path, n.start_line, n.end_line ORDER BY n.fqn",
         )
@@ -1771,13 +1771,13 @@ mod e2e {
         let db_agents: Vec<Record> = agent_rows
             .iter()
             .filter_map(|row| {
-                let fqn = apg::splice::cell(row, 0);
+                let fqn = apg::artifacts::probe::cell(row, 0);
                 let name = fqn.strip_prefix("agent.")?.to_string();
                 Some(Record::Agent {
                     name,
-                    path: apg::splice::cell(row, 1),
-                    start_line: apg::splice::cell(row, 2).parse().unwrap_or(0),
-                    end_line: apg::splice::cell(row, 3).parse().unwrap_or(0),
+                    path: apg::artifacts::probe::cell(row, 1),
+                    start_line: apg::artifacts::probe::cell(row, 2).parse().unwrap_or(0),
+                    end_line: apg::artifacts::probe::cell(row, 3).parse().unwrap_or(0),
                 })
             })
             .collect();

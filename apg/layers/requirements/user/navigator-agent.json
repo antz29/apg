@@ -37,11 +37,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.cached-fact-assembly-is-warm-only",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.call-authorised-by-owner-or-ancestor",
       "properties": {}
     },
@@ -123,11 +118,6 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.ignore-rules-drop-untracked-paths",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.incremental-splice-applies-a-delta-graph",
       "properties": {}
     },
     {
@@ -393,11 +383,6 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.transient-database-unreadability-is-retried-then-named-contention",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.unresolved-reresolution-is-bounded-by-the-delta",
       "properties": {}
     },
     {
@@ -1092,27 +1077,27 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.whole-base-delta-takes-the-full-load",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.small-scope-delta-takes-the-splice",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.whole-base-delta-matches-the-forced-rebuild",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.prepare-targets-a-language-without-a-complete-fact-set",
       "properties": {}
     },
     {
       "kind": "requires",
       "target": "requirements.requirement.prepare-probes-no-fact-units-per-file",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-assembles-the-full-graph-from-the-fact-store",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.unresolved-resolution-follows-the-assembled-graph",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.one-file-delta-matches-the-forced-rebuild",
       "properties": {}
     }
   ],

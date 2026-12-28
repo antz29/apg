@@ -1366,7 +1366,7 @@ pub fn task_recs(
 /// records the real git state of the checkout, so staleness behaves exactly like
 /// a real scan.
 ///
-/// `run_pipeline` writes relative to the process cwd, so every scan is
+/// `run_pipeline_impl` writes relative to the process cwd, so every scan is
 /// serialized behind a process-wide lock: concurrent scans (tests run in
 /// parallel) must never interleave their `set_current_dir`.
 pub fn scan_checkout(project_dir: &Path) -> anyhow::Result<()> {
@@ -1377,7 +1377,7 @@ pub fn scan_checkout(project_dir: &Path) -> anyhow::Result<()> {
 /// [`scan_checkout`] for a caller that already holds [`CWD_LOCK`]. It likewise
 /// produces the derived database alone (`graph.jsonl` is not part of the
 /// fixture). The scan
-/// mutates the process-global cwd (`run_pipeline` chdirs into `.trans`), so the
+/// mutates the process-global cwd (`run_pipeline_impl` chdirs into `.trans`), so the
 /// caller must guarantee exclusivity itself. A test that must run several scans
 /// folds them into ONE lock hold through this entry point, so it never
 /// re-queues on the shared lock between them (the re-queueing, not the scan
@@ -1545,9 +1545,9 @@ pub fn read_code_graph_snapshot(db_path: &Path) -> anyhow::Result<CodeGraphSnaps
     let mut nodes = Vec::new();
     for label in SNAPSHOT_NODE_TABLES {
         let (_, rows) =
-            crate::splice::query_rows(&conn, &format!("MATCH (n:{label}) RETURN n.fqn"))?;
+            crate::artifacts::probe::query_rows(&conn, &format!("MATCH (n:{label}) RETURN n.fqn"))?;
         for row in rows {
-            nodes.push(NodeRow::new(label, crate::splice::cell(&row, 0)));
+            nodes.push(NodeRow::new(label, crate::artifacts::probe::cell(&row, 0)));
         }
     }
 
@@ -1556,7 +1556,7 @@ pub fn read_code_graph_snapshot(db_path: &Path) -> anyhow::Result<CodeGraphSnaps
         let columns = rel_property_columns(&conn, table)?;
         let mut projection = vec!["a.fqn".to_string(), "b.fqn".to_string()];
         projection.extend(columns.iter().map(|column| format!("r.{column}")));
-        let (_, rows) = crate::splice::query_rows(
+        let (_, rows) = crate::artifacts::probe::query_rows(
             &conn,
             &format!(
                 "MATCH (a)-[r:{table}]->(b) RETURN {}",
@@ -1565,14 +1565,18 @@ pub fn read_code_graph_snapshot(db_path: &Path) -> anyhow::Result<CodeGraphSnaps
         )?;
         for row in rows {
             let mut edge = EdgeRow::new(
-                crate::splice::cell(&row, 0),
+                crate::artifacts::probe::cell(&row, 0),
                 table,
-                crate::splice::cell(&row, 1),
+                crate::artifacts::probe::cell(&row, 1),
             );
             for (i, column) in columns.iter().enumerate() {
                 match column.as_str() {
-                    "properties" => edge.properties = Some(crate::splice::cell(&row, i + 2)),
-                    "target_type" => edge.target_type = Some(crate::splice::cell(&row, i + 2)),
+                    "properties" => {
+                        edge.properties = Some(crate::artifacts::probe::cell(&row, i + 2))
+                    }
+                    "target_type" => {
+                        edge.target_type = Some(crate::artifacts::probe::cell(&row, i + 2))
+                    }
                     _ => {}
                 }
             }
@@ -1586,9 +1590,14 @@ pub fn read_code_graph_snapshot(db_path: &Path) -> anyhow::Result<CodeGraphSnaps
 /// The property columns a rel table declares, in `table_info` order — the
 /// schema-driven projection list [`read_code_graph_snapshot`] uses.
 fn rel_property_columns(conn: &lbug::Connection, table: &str) -> anyhow::Result<Vec<String>> {
-    let (_, rows) =
-        crate::splice::query_rows(conn, &format!("CALL table_info('{table}') RETURN name"))?;
-    Ok(rows.iter().map(|row| crate::splice::cell(row, 0)).collect())
+    let (_, rows) = crate::artifacts::probe::query_rows(
+        conn,
+        &format!("CALL table_info('{table}') RETURN name"),
+    )?;
+    Ok(rows
+        .iter()
+        .map(|row| crate::artifacts::probe::cell(row, 0))
+        .collect())
 }
 
 // ---------------------------------------------------------------------------

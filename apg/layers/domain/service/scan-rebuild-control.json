@@ -28,11 +28,6 @@
   ],
   "in": [
     {
-      "kind": "contains",
-      "source": "domain.group.splice-equivalence",
-      "properties": {}
-    },
-    {
       "kind": "realises",
       "source": "solution.component.forced-scan-discard",
       "properties": {}
@@ -40,6 +35,11 @@
     {
       "kind": "realises",
       "source": "solution.component.scan-driver",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
       "properties": {}
     }
   ]

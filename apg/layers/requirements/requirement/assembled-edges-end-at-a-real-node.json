@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "assembled-edges-end-at-a-real-node",
-  "body": "After assembly and splice every edge endpoint is a real node or an unresolved target, so an edge whose target FQN vanished is dropped rather than left dangling or fabricated into an unresolved target.",
+  "body": "After assembly every edge endpoint is a real node or an unresolved target, so an edge whose target FQN vanished is dropped rather than left dangling or fabricated into an unresolved target.",
   "properties": {
     "feature": "scan-cache"
   },

@@ -30,9 +30,11 @@ fn code_identities(dir: &std::path::Path) -> BTreeSet<String> {
         ("Struct", "path"),
         ("Function", "path"),
     ] {
-        let (_, rows) =
-            apg::splice::query_rows(&conn, &format!("MATCH (n:{label}) RETURN n.{property}"))
-                .unwrap();
+        let (_, rows) = apg::artifacts::probe::query_rows(
+            &conn,
+            &format!("MATCH (n:{label}) RETURN n.{property}"),
+        )
+        .unwrap();
         ids.extend(rows.into_iter().filter_map(|row| row.into_iter().next()));
     }
     ids
@@ -540,9 +542,9 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An incremental `record` replaces each TOUCHED language's stored fact set
-    /// wholesale from the delta graph (units, refs and scaffolding, so the
-    /// pre-delta scaffolding row under the old digest is dropped and the new
+    /// A full-load `record` replaces each EMITTED language's stored fact set
+    /// wholesale from the graph it is handed (units, refs and scaffolding, so
+    /// the previous scaffolding row under the old digest is dropped and the new
     /// scaffolding is keyed under the moved input digest) while a SKIPPED
     /// language's whole fact set (units, refs, scaffolding) stays byte-identical.
     /// Real temp-dir FactStore — e2e by the boundaries law.
@@ -656,18 +658,17 @@ mod e2e {
         .unwrap();
 
         // A skipped language's whole fact set is only ever written by a full
-        // scan; capture it to prove the delta path never touches it. The
-        // scaffolding row is addressed by the digest of the file set the full
-        // scan observed.
+        // scan; capture it to prove the record never touches it. The scaffolding
+        // row is addressed by the digest of the file set the full scan observed.
         let digest = |lang: &str| ModuleScaffolding::inputs_digest(lang, &manifest.entries);
         let java_before = FactStore::at(store_root.clone())
             .load()
             .language_fact_set("java", &cache_key)
             .expect("the full scan wrote the skipped language's fact set");
 
-        // The target-only delta graph: `src/a.go`/`src/c.go` re-emitted with a
-        // changed signature and a cross-cut call into an unchanged file's
-        // declaration; `src/old.go` was deleted, so the delta does not carry it.
+        // The partial graph the record is handed: `src/a.go`/`src/c.go` emitted
+        // with a changed signature and a cross-cut call into an unchanged file's
+        // declaration; `src/old.go` was deleted, so the graph does not carry it.
         let mut delta = Graph::default();
         delta.nodes.insert(
             "go".into(),
@@ -711,10 +712,10 @@ mod e2e {
             .map(|s| s.to_string())
             .collect();
         // A content-only edit to `src/a.go` moves its blob OID (the observed
-        // file set is unchanged), so the delta record must re-address the
-        // touched language's scaffolding under the POST-delta input digest
-        // while reading the stored record under the pre-delta one. `java`'s
-        // file set did not move, so its digest is unchanged.
+        // file set is unchanged), so the record must re-address the emitted
+        // language's scaffolding under the POST-edit input digest while reading
+        // the stored record under the pre-edit one. `java`'s file set did not
+        // move, so its digest is unchanged.
         let mut post_manifest = manifest.clone();
         post_manifest
             .entries
@@ -734,41 +735,41 @@ mod e2e {
             &post_manifest,
             "sha-delta",
             &targets,
-            true,
+            false,
         )
         .unwrap();
 
-        // The touched `go` fact set is replaced wholesale from the delta graph:
-        // its scaffolding is exactly the delta's extraction — `go.root` (no
-        // delta file) and `go.retired` (gone with its file) are absent, and each
-        // module carries only the delta file(s) it was emitted with.
+        // The emitted `go` fact set is replaced wholesale from the graph: its
+        // scaffolding is exactly the graph's extraction — `go.root` (no graph
+        // file) and `go.retired` (gone with its file) are absent, and each
+        // module carries only the file(s) the graph was emitted with.
         let store = FactStore::at(store_root.clone()).load();
         let go = store
             .scaffolding("go", &cache_key, &post_digest("go"))
-            .expect("the touched language has a record under the post-delta digest");
+            .expect("the emitted language has a record under the post-edit digest");
         assert!(go.modules.contains(&"go.svc".to_string()), "{go:?}");
         assert!(go.modules.contains(&"go.mixed".to_string()), "{go:?}");
         assert!(
             !go.modules.contains(&"go.root".to_string()),
-            "a module the delta graph does not carry is dropped by wholesale replacement: {go:?}"
+            "a module the graph does not carry is dropped by wholesale replacement: {go:?}"
         );
         assert!(
             !go.modules.contains(&"go.retired".to_string()),
-            "a module the delta graph lacks is dropped by wholesale replacement: {go:?}"
+            "a module the graph lacks is dropped by wholesale replacement: {go:?}"
         );
         assert_eq!(
             go.files["go.svc"],
             vec!["src/a.go".to_string()],
-            "the module carries only the delta's located files"
+            "the module carries only the graph's located files"
         );
         assert_eq!(
             go.files["go.mixed"],
             vec!["src/c.go".to_string()],
-            "the module carries only the delta's located files"
+            "the module carries only the graph's located files"
         );
         assert!(
             go.edges.is_empty(),
-            "the delta graph carries no module hierarchy edge: {go:?}"
+            "the graph carries no module hierarchy edge: {go:?}"
         );
         assert!(
             go.language_edges
@@ -781,19 +782,19 @@ mod e2e {
         assert!(
             !go.language_edges
                 .contains(&("go".to_string(), "go.retired".to_string())),
-            "a language edge to a module the delta lacks is dropped: {go:?}"
+            "a language edge to a module the graph lacks is dropped: {go:?}"
         );
 
         // The wholesale replacement drops the previous scaffolding row under the
-        // pre-delta digest: a prepare lookup addressed by that digest must not
+        // pre-edit digest: a prepare lookup addressed by that digest must not
         // find the superseded baseline scaffolding.
         assert!(
             store.scaffolding("go", &cache_key, &digest("go")).is_none(),
-            "the pre-delta scaffolding row does not survive the wholesale replacement"
+            "the previous scaffolding row does not survive the wholesale replacement"
         );
 
-        // The touched language's units and refs are replaced wholesale too: the
-        // units are the delta graph's located files (no superseded `b.go`/
+        // The emitted language's units and refs are replaced wholesale too: the
+        // units are the graph's located files (no superseded `b.go`/
         // `d.go`/`old.go` unit survives) and the refs are its observed manifest
         // entries.
         let go_set = store
@@ -810,7 +811,7 @@ mod e2e {
             .collect();
         assert_eq!(
             go_set.units, expected_units,
-            "the touched language's stored units are replaced wholesale"
+            "the emitted language's stored units are replaced wholesale"
         );
         let expected_refs: BTreeMap<String, String> = post_manifest
             .entries
@@ -820,12 +821,12 @@ mod e2e {
             .collect();
         assert_eq!(
             go_set.refs, expected_refs,
-            "the touched language's stored refs are its observed manifest entries"
+            "the emitted language's stored refs are its observed manifest entries"
         );
         assert_eq!(
             go_set.scaffolding.as_ref(),
             Some(&go),
-            "the touched language's fact set carries the replaced scaffolding"
+            "the emitted language's fact set carries the replaced scaffolding"
         );
 
         // The skipped language's stored fact set (units, refs, scaffolding) is
@@ -839,18 +840,18 @@ mod e2e {
             "a skipped language's fact set stays byte-identical"
         );
 
-        // An empty-target delta scan (no frontend spawned, authored-only delta
-        // graph) still keeps the touched language's scaffolding and the skipped
-        // language's fact set instead of wiping them.
+        // An empty graph (no frontend spawned, no located files) still keeps the
+        // emitted language's scaffolding and the skipped language's fact set
+        // instead of wiping them.
         record(
             &store_root,
             &cache_key,
             &scan_root,
             &Graph::default(),
             &post_manifest,
-            "sha-empty-delta",
+            "sha-empty",
             &BTreeSet::new(),
-            true,
+            false,
         )
         .unwrap();
         let after_empty = FactStore::at(store_root.clone()).load();
@@ -859,16 +860,16 @@ mod e2e {
                 .scaffolding("go", &cache_key, &post_digest("go"))
                 .unwrap(),
             go,
-            "an empty-target delta keeps the touched language's scaffolding"
+            "an empty graph keeps the emitted language's scaffolding"
         );
         assert_eq!(
             after_empty.language_fact_set("java", &cache_key).unwrap(),
             java_before,
-            "an empty-target delta keeps the skipped language's fact set"
+            "an empty graph keeps the skipped language's fact set"
         );
 
         // A second content-only edit moves the go input digest again. Wholesale
-        // replacement records the touched language's scaffolding under the new
+        // replacement records the emitted language's scaffolding under the new
         // digest and drops every prior row for the language, so the prepare
         // lookup addressed by the moved digest finds the emitted scaffolding and
         // the earlier digest's row is gone.
@@ -917,21 +918,21 @@ mod e2e {
             &scan_root,
             &scaffolding_delta,
             &post2_manifest,
-            "sha-rekey-delta",
+            "sha-rekey",
             &BTreeSet::new(),
-            true,
+            false,
         )
         .unwrap();
         let after_rekey = FactStore::at(store_root.clone()).load();
         let prepare_lookup = after_rekey
             .scaffolding("go", &cache_key, &post2_digest("go"))
             .expect(
-                "the touched language's scaffolding is keyed under the moved digest so \
+                "the emitted language's scaffolding is keyed under the moved digest so \
                  the prepare lookup finds it instead of promoting every file",
             );
         assert_eq!(
             prepare_lookup, expected,
-            "the stored scaffolding is the delta graph's extraction"
+            "the stored scaffolding is the graph's extraction"
         );
         assert!(
             after_rekey
@@ -945,7 +946,7 @@ mod e2e {
         assert_eq!(
             rekeyed_set.scaffolding.as_ref(),
             Some(&expected),
-            "the touched language's fact set carries the replaced scaffolding"
+            "the emitted language's fact set carries the replaced scaffolding"
         );
         let expected_units: BTreeMap<String, String> =
             ["src/a.go", "src/b.go", "src/c.go", "src/d.go"]
@@ -959,7 +960,7 @@ mod e2e {
                 .collect();
         assert_eq!(
             rekeyed_set.units, expected_units,
-            "the touched language's stored units are the delta graph's located files"
+            "the emitted language's stored units are the graph's located files"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1822,27 +1823,30 @@ mod e2e {
     /// ([`apg::cache::language_fact_set_complete`]) — and a reused unit that
     /// names a language root as an unresolved target, both make the recorded
     /// Language set untrustworthy. A language whose stored fact set is absent
-    /// or incomplete is a scan target whose frontend reruns rather than being
-    /// replayed, while the other languages' complete fact sets are spared and
-    /// reused, so the published Language set equals a `--force` rebuild's —
-    /// `json` present as a real `Language` (never replaced by an
-    /// `UnresolvedTarget` placeholder) and no spurious `dockerfile` root or
-    /// foreign module leaking out of the poisoned record.
+    /// or incomplete is a scan target whose frontend reruns instead of being
+    /// reused from the store, while the other languages' complete fact sets are
+    /// spared and reused; the scan's one full-store assembly merges the
+    /// re-emitted stream with the cached facts into one graph and publishes it
+    /// through the one full bulk load, so the published Language set equals a
+    /// `--force` rebuild's — `json` present as a real `Language` (never replaced
+    /// by an `UnresolvedTarget` placeholder) and no spurious `dockerfile` root
+    /// or foreign module leaking out of the poisoned record.
     ///
     /// A scratch `/tmp` repo (`README.md` + `data.json`, plus the fixture's own
     /// `.gitignore`) records the `md`/`json`/`misc` structural streams on one
-    /// cold scan. Two arms then poison the reuse state in isolation, each with
-    /// `db.lbug` discarded (the fact store kept) so the scan passes the
-    /// unchanged-tree fast path and reaches the warm probe:
+    /// cold full-load scan. Two arms then poison the reuse state in isolation,
+    /// each with `db.lbug` discarded (the fact store kept) so the scan passes
+    /// the unchanged-tree fast path and reaches the warm probe:
     ///
     /// - a foreign `json` scaffolding record — it attests a `dockerfile`
     ///   Language and roots a module there, so the `json` fact set is no longer
     ///   complete as a whole (its scaffolding attests another root and a module
-    ///   not rooted under `json`) — which a trusted replay would splice into the
-    ///   graph; the `md` and `misc` fact sets stay complete and are spared;
+    ///   not rooted under `json`) — which a trusted cache merge would fold into
+    ///   the assembled graph; the `md` and `misc` fact sets stay complete and
+    ///   are spared;
     /// - a genuine record beside an `unresolved` node naming `json` injected
     ///   into the unchanged `README.md` unit, which leaves every fact set
-    ///   complete by shape yet a warm assembly would admit the placeholder
+    ///   complete by shape yet the assembled graph would admit the placeholder
     ///   before the skipped json root — the shadow check, never fact-set
     ///   completeness, rejects it.
     ///
@@ -1850,14 +1854,16 @@ mod e2e {
     /// scan target and reruns the json frontend (no `warm cache`), and with
     /// `db.lbug` discarded the absent previous database takes the full-scan
     /// fallback (`FullScanReason::NoPreviousDatabase` — the `[scan] no usable
-    /// previous worktree database … — full scan` line) instead of `[scan]
-    /// incremental:`; each arm's published Language set and code identities
-    /// must match a subsequent `--force` rebuild's. Both poisons are then
-    /// re-posed for the ordinary `prepare`: with a changed `README.md` as the
-    /// sole stage-1 target, the foreign record's whole-language incomplete fact
-    /// set targets json and the shadowing unchanged unit is promoted by the
-    /// shadow check, putting the json stream out of reuse into the target set,
-    /// while the complete `misc` fact set is spared and stays a reuse candidate.
+    /// previous worktree database … — full scan` line) and the scan runs the one
+    /// full-store assembly and one full bulk load (`graph (full load):` /
+    /// `[load] writing parquet load files`); each arm's published Language set
+    /// and code identities must match a subsequent `--force` rebuild's. Both
+    /// poisons are then re-posed for the ordinary `prepare`: with a changed
+    /// `README.md` as the sole stage-1 target, the foreign record's
+    /// whole-language incomplete fact set targets json and the shadowing
+    /// unchanged unit is promoted by the shadow check, putting the json stream
+    /// out of reuse into the target set, while the complete `misc` fact set is
+    /// spared and stays a reuse candidate.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/struct frontend/fact store/db.lbug); run via cargo test-e2e"]
     fn foreign_partial_record_never_publishes_a_wrong_language_set() {
@@ -1894,6 +1900,11 @@ mod e2e {
             String::from_utf8_lossy(&cold.stderr)
         );
         let cold_err = String::from_utf8_lossy(&cold.stderr).into_owned();
+        assert!(
+            cold_err.contains("graph (full load):")
+                && cold_err.contains("[load] writing parquet load files"),
+            "the cold scan must run the one full-store assembly and the one full bulk load: {cold_err}"
+        );
         let scan_languages: Vec<String> = cold_err
             .lines()
             .find_map(|line| line.strip_prefix("Languages: "))
@@ -1910,7 +1921,7 @@ mod e2e {
                 lbug::Database::new(&db_path, apg::testutil::fixture_db_config().read_only(true))
                     .unwrap_or_else(|e| panic!("open {}: {e}", db_path.display()));
             let conn = lbug::Connection::new(&db).unwrap();
-            let (_, rows) = apg::splice::query_rows(&conn, query).unwrap();
+            let (_, rows) = apg::artifacts::probe::query_rows(&conn, query).unwrap();
             rows.into_iter()
                 .filter_map(|row| row.into_iter().next())
                 .collect()
@@ -1997,8 +2008,8 @@ mod e2e {
         };
 
         // Arm 1 — a foreign record and no shadowing unit. The json scaffolding
-        // attests another Language and roots a module there, so a trusted
-        // replay would splice that foreign module into the graph.
+        // attests another Language and roots a module there, so a trusted cache
+        // merge would fold that foreign module into the assembled graph.
         let mut foreign = correct.clone();
         foreign.languages.push("dockerfile".to_string());
         foreign.modules.push("dockerfile.scratch".to_string());
@@ -2091,6 +2102,11 @@ mod e2e {
             foreign_err.contains("[scan] running json frontend"),
             "the foreign record's language must rerun rather than be reused: {foreign_err}"
         );
+        assert!(
+            foreign_err.contains("graph (full load):")
+                && foreign_err.contains("[load] writing parquet load files"),
+            "the scan must assemble the one full-store graph and run the one full bulk load: {foreign_err}"
+        );
         let foreign_languages = fqns(&repo.root, language_query);
         assert!(
             foreign_languages.contains("json"),
@@ -2103,7 +2119,7 @@ mod e2e {
         let foreign_code = code_identities(&repo.root);
         assert!(
             !foreign_code.contains("dockerfile.scratch"),
-            "a foreign record's module must never be spliced into the graph: {foreign_code:?}"
+            "a foreign record's module must never enter the assembled graph: {foreign_code:?}"
         );
 
         // Arm 2 — a genuine record plus a reused unit that names the json
@@ -2202,6 +2218,11 @@ mod e2e {
         assert!(
             shadow_err.contains("[scan] running json frontend"),
             "the shadowed json language must rerun rather than be reused: {shadow_err}"
+        );
+        assert!(
+            shadow_err.contains("graph (full load):")
+                && shadow_err.contains("[load] writing parquet load files"),
+            "the scan must assemble the one full-store graph and run the one full bulk load: {shadow_err}"
         );
         let shadow_languages = fqns(&repo.root, language_query);
         assert!(
@@ -2326,7 +2347,7 @@ mod e2e {
                 .reuse_candidates
                 .iter()
                 .any(|f| f.rel == "data.json"),
-            "a promoted json file is re-emitted, never spliced: {:?}",
+            "a promoted json file is re-emitted by its frontend, never reused from the store: {:?}",
             prepared.reuse_candidates
         );
         assert!(
@@ -2398,7 +2419,7 @@ mod e2e {
                 .reuse_candidates
                 .iter()
                 .any(|f| f.rel == "data.json"),
-            "a promoted json file is re-emitted, never spliced: {:?}",
+            "a promoted json file is re-emitted by its frontend, never reused from the store: {:?}",
             prepared.reuse_candidates
         );
         assert!(
@@ -2421,19 +2442,20 @@ mod e2e {
 
     /// Delta scaling on a real scratch repo (candidate binary only): at a FIXED
     /// tracked-file scale, both a one-file and a wider (several-file) committed
-    /// post-commit delta finish under a fixed wall bound (a serial-pass noise
+    /// post-commit rescan finish under a fixed wall bound (a serial-pass noise
     /// tolerance documented on `WALL_BOUND_MS`), and the
-    /// `ingest-assembly` phase does not grow with delta width — assembly
-    /// consumes the spawned go frontend's emitted stream (all ten Go files in
-    /// both deltas), so it has no delta term. Under the per-language spawn rule
-    /// both committed Go deltas spawn ONLY the go frontend (the misc `go.mod`
-    /// and `.gitignore` are skipped and their facts reused) and take the splice
-    /// path (`[load] splice:` / `full load skipped`, never the whole-base
-    /// full-load fallback line), while a `--force` scan of the SAME tree runs a
-    /// from-scratch full load (`[load] Database::new`). The measured figures
-    /// are printed on one stable, greppable line for the gate report to quote.
-    /// Self-contained (`global.constraint.self-contained-tests`): scratch `/tmp`
-    /// repo only.
+    /// `ingest-assembly` phase does not grow with delta width — the full-store
+    /// assembly merges the spawned go frontend's emitted stream (all ten Go
+    /// files in both rescans) with the cached facts, so it has no delta term.
+    /// Under the per-language spawn rule both committed Go rescans spawn ONLY
+    /// the go frontend (the misc `go.mod` and `.gitignore` are skipped and their
+    /// facts reused) and publish through the one full bulk load (`graph (full
+    /// load):` / `[load] writing parquet load files`, rebuilt on the session's
+    /// held connection), while a `--force` scan of the SAME tree runs a
+    /// from-scratch in-process full load (`[load] Database::new`). The measured
+    /// figures are printed on one stable, greppable line for the gate report to
+    /// quote. Self-contained (`global.constraint.self-contained-tests`):
+    /// scratch `/tmp` repo only.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/fact store/db.lbug); run via cargo test-e2e"]
     fn delta_scaling_bounds_and_assembly_flatness_on_a_scratch_repo() {
@@ -2512,11 +2534,12 @@ mod e2e {
                 .collect()
         };
 
-        // The cold full scan: no seed to splice, so it full-loads and records
-        // the baseline database and fact store the deltas diff against.
+        // The cold full scan: no previous database, so it runs the in-process
+        // full load and records the baseline database and fact store the
+        // rescans diff against.
         let (_, _, _, cold_err) = scan(&["scan", "."]);
         assert!(
-            !cold_err.contains("[load] splice:") && cold_err.contains("[load] Database::new"),
+            cold_err.contains("graph (full load):") && cold_err.contains("[load] Database::new"),
             "the cold scan must be a from-scratch full load: {cold_err}"
         );
 
@@ -2530,12 +2553,10 @@ mod e2e {
             "a one-file Go edit must spawn only the go frontend: {one_err}"
         );
         assert!(
-            one_err.contains("[load] splice:") && one_err.contains("full load skipped"),
-            "a committed one-file Go delta must take the splice path: {one_err}"
-        );
-        assert!(
-            !one_err.contains("[load] full-load fallback"),
-            "the per-language delta must never take the full-load fallback: {one_err}"
+            one_err.contains("graph (full load):")
+                && one_err.contains("[load] writing parquet load files")
+                && one_err.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "a committed one-file Go delta must run the one full-store assembly and bulk load: {one_err}"
         );
 
         // A WIDE committed delta: several files changed in one commit, at the
@@ -2554,23 +2575,19 @@ mod e2e {
             "a wide Go edit must spawn only the go frontend: {wide_err}"
         );
         assert!(
-            wide_err.contains("[load] splice:") && wide_err.contains("full load skipped"),
-            "a committed wide Go delta must take the splice path: {wide_err}"
-        );
-        assert!(
-            !wide_err.contains("[load] full-load fallback"),
-            "the per-language delta must never take the full-load fallback: {wide_err}"
+            wide_err.contains("graph (full load):")
+                && wide_err.contains("[load] writing parquet load files")
+                && wide_err.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "a committed wide Go delta must run the one full-store assembly and bulk load: {wide_err}"
         );
 
-        // A `--force` scan of the SAME tree: discard the index and rebuild from
-        // scratch — the from-scratch full load the delta's splice is measured
-        // against.
+        // A `--force` scan of the SAME tree: close the session, discard the
+        // index and rebuild from scratch — the from-scratch full load the
+        // rescan's full bulk load is measured against.
         let (_, _, force_db_ns, force_err) = scan(&["scan", ".", "--force"]);
         assert!(
-            force_err.contains("[load] Database::new")
-                && !(force_err.contains("[load] splice:")
-                    && force_err.contains("full load skipped")),
-            "--force must run the from-scratch full load, never the splice: {force_err}"
+            force_err.contains("graph (full load):") && force_err.contains("[load] Database::new"),
+            "--force must run the from-scratch in-process full load: {force_err}"
         );
 
         // (1) Both committed deltas finish under the fixed wall bound.
@@ -2583,24 +2600,25 @@ mod e2e {
             "wide delta wall {wide_wall_ms}ms must be under {WALL_BOUND_MS}ms"
         );
 
-        // (2) Assembly has NO delta term: at a fixed tracked-file scale the
-        // spawned go frontend's emitted stream (all ten Go files in both
-        // deltas) drives `ingest-assembly`, so a six-file delta must not grow
-        // it proportionally to delta width (6x). Allow a 2x + 2 ms bracket for
-        // scheduling noise; the point is no width growth.
+        // (2) The full-store assembly has NO delta term: at a fixed tracked-file
+        // scale the spawned go frontend's emitted stream (all ten Go files in
+        // both rescans) drives `ingest-assembly`, so a six-file rescan must not
+        // grow it proportionally to delta width (6x). Allow a 2x + 2 ms bracket
+        // for scheduling noise; the point is no width growth.
         let assembly_cap_ns = one_asm_ns.saturating_mul(2).saturating_add(2_000_000);
         assert!(
             wide_asm_ns <= assembly_cap_ns,
             "ingest-assembly must not grow with delta width: one={one_asm_ns}ns wide={wide_asm_ns}ns (cap {assembly_cap_ns}ns)"
         );
 
-        // (3) Both deltas spliced (asserted above), the force scan ran the
-        // from-scratch full load. Print all figures.
+        // (3) Both rescans ran the full-store assembly and bulk load (asserted
+        // above), the force scan ran the from-scratch full load. Print all
+        // figures.
         println!(
             "delta scaling: one_file_wall_ms={one_wall_ms} wide_wall_ms={wide_wall_ms} \
              one_assembly_ns={one_asm_ns} wide_assembly_ns={wide_asm_ns} \
-             splice_db_load_ns={one_db_ns} force_db_load_ns={force_db_ns} \
-             wide_splice_db_load_ns={wide_db_ns}"
+             rescan_db_load_ns={one_db_ns} force_db_load_ns={force_db_ns} \
+             wide_rescan_db_load_ns={wide_db_ns}"
         );
 
         let _ = std::fs::remove_dir_all(&repo.root);
@@ -2653,31 +2671,36 @@ mod e2e {
                 .unwrap();
             let conn = lbug::Connection::new(&db).unwrap();
             let (names, tables) =
-                apg::splice::query_rows(&conn, "CALL show_tables() RETURN name, type").unwrap();
-            let name_i = apg::splice::column_index(&names, "name").unwrap();
-            let type_i = apg::splice::column_index(&names, "type").unwrap();
+                apg::artifacts::probe::query_rows(&conn, "CALL show_tables() RETURN name, type")
+                    .unwrap();
+            let name_i = apg::artifacts::probe::column_index(&names, "name").unwrap();
+            let type_i = apg::artifacts::probe::column_index(&names, "type").unwrap();
             let mut out: BTreeMap<String, usize> = BTreeMap::new();
             for table_row in tables {
-                let table = apg::splice::cell(&table_row, name_i);
-                let kind = apg::splice::cell(&table_row, type_i);
-                let (tnames, trows) =
-                    apg::splice::query_rows(&conn, &format!("CALL table_info('{table}') RETURN *"))
-                        .unwrap();
-                let prop_i = apg::splice::column_index(&tnames, "name").unwrap();
-                let mut props: Vec<String> =
-                    trows.iter().map(|r| apg::splice::cell(r, prop_i)).collect();
+                let table = apg::artifacts::probe::cell(&table_row, name_i);
+                let kind = apg::artifacts::probe::cell(&table_row, type_i);
+                let (tnames, trows) = apg::artifacts::probe::query_rows(
+                    &conn,
+                    &format!("CALL table_info('{table}') RETURN *"),
+                )
+                .unwrap();
+                let prop_i = apg::artifacts::probe::column_index(&tnames, "name").unwrap();
+                let mut props: Vec<String> = trows
+                    .iter()
+                    .map(|r| apg::artifacts::probe::cell(r, prop_i))
+                    .collect();
                 props.sort();
                 let (_, rows) = if kind == "REL" {
                     let mut columns: Vec<String> = vec!["a.fqn".into(), "b.fqn".into()];
                     columns.extend(props.iter().map(|p| format!("r.`{p}`")));
-                    apg::splice::query_rows(
+                    apg::artifacts::probe::query_rows(
                         &conn,
                         &format!("MATCH (a)-[r:{table}]->(b) RETURN {}", columns.join(", ")),
                     )
                     .unwrap()
                 } else {
                     let columns: Vec<String> = props.iter().map(|p| format!("n.`{p}`")).collect();
-                    apg::splice::query_rows(
+                    apg::artifacts::probe::query_rows(
                         &conn,
                         &format!("MATCH (n:{table}) RETURN {}", columns.join(", ")),
                     )
@@ -2763,7 +2786,7 @@ mod e2e {
                 lbug::Database::new(&db_path, apg::testutil::fixture_db_config().read_only(true))
                     .unwrap_or_else(|e| panic!("open {}: {e}", db_path.display()));
             let conn = lbug::Connection::new(&db).unwrap();
-            let (_, rows) = apg::splice::query_rows(&conn, query).unwrap();
+            let (_, rows) = apg::artifacts::probe::query_rows(&conn, query).unwrap();
             rows.into_iter()
                 .filter_map(|row| row.into_iter().next())
                 .collect()
@@ -3578,31 +3601,36 @@ mod e2e {
                 .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
             let conn = lbug::Connection::new(&db).unwrap();
             let (names, tables) =
-                apg::splice::query_rows(&conn, "CALL show_tables() RETURN name, type").unwrap();
-            let name_i = apg::splice::column_index(&names, "name").unwrap();
-            let type_i = apg::splice::column_index(&names, "type").unwrap();
+                apg::artifacts::probe::query_rows(&conn, "CALL show_tables() RETURN name, type")
+                    .unwrap();
+            let name_i = apg::artifacts::probe::column_index(&names, "name").unwrap();
+            let type_i = apg::artifacts::probe::column_index(&names, "type").unwrap();
             let mut out: BTreeMap<String, usize> = BTreeMap::new();
             for table_row in tables {
-                let table = apg::splice::cell(&table_row, name_i);
-                let kind = apg::splice::cell(&table_row, type_i);
-                let (tnames, trows) =
-                    apg::splice::query_rows(&conn, &format!("CALL table_info('{table}') RETURN *"))
-                        .unwrap();
-                let prop_i = apg::splice::column_index(&tnames, "name").unwrap();
-                let mut props: Vec<String> =
-                    trows.iter().map(|r| apg::splice::cell(r, prop_i)).collect();
+                let table = apg::artifacts::probe::cell(&table_row, name_i);
+                let kind = apg::artifacts::probe::cell(&table_row, type_i);
+                let (tnames, trows) = apg::artifacts::probe::query_rows(
+                    &conn,
+                    &format!("CALL table_info('{table}') RETURN *"),
+                )
+                .unwrap();
+                let prop_i = apg::artifacts::probe::column_index(&tnames, "name").unwrap();
+                let mut props: Vec<String> = trows
+                    .iter()
+                    .map(|r| apg::artifacts::probe::cell(r, prop_i))
+                    .collect();
                 props.sort();
                 let (_, rows) = if kind == "REL" {
                     let mut columns: Vec<String> = vec!["a.fqn".into(), "b.fqn".into()];
                     columns.extend(props.iter().map(|p| format!("r.`{p}`")));
-                    apg::splice::query_rows(
+                    apg::artifacts::probe::query_rows(
                         &conn,
                         &format!("MATCH (a)-[r:{table}]->(b) RETURN {}", columns.join(", ")),
                     )
                     .unwrap()
                 } else {
                     let columns: Vec<String> = props.iter().map(|p| format!("n.`{p}`")).collect();
-                    apg::splice::query_rows(
+                    apg::artifacts::probe::query_rows(
                         &conn,
                         &format!("MATCH (n:{table}) RETURN {}", columns.join(", ")),
                     )
@@ -4019,5 +4047,226 @@ mod e2e {
 
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A SPEC-ONLY change — one durable node file added under `apg/layers/**`
+    /// with no source-file change — still takes the non-force changed-tree scan
+    /// through the one full-store assembly and publishes exactly what a
+    /// `--force` rebuild publishes: the authored row lands in the assembled
+    /// database and every table, every row, with multiplicity, matches the
+    /// `--force` scan. The `Scan` row's wall-clock `scanned_at` and the rel
+    /// properties encoding are normalised, as in the sibling oracle.
+    /// Scratch `/tmp` repo + candidate binary + spawned Go frontend: e2e.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp repo/spawned apg/go frontend/fact store/db.lbug/git); run via cargo test-e2e"]
+    fn spec_only_change_assembles_like_a_full_rebuild() {
+        use apg::testutil::{ApgCommand, Repo};
+        use std::collections::BTreeMap;
+
+        /// Every row of every table in a DB file, keyed by
+        /// `"<NODE|REL>:<table>:<cells>"` with its multiplicity so a lost or
+        /// duplicated row fails. The `Scan` row's wall-clock `scanned_at` and
+        /// the rel properties encoding are normalised so the two arms compare
+        /// semantics rather than storage detail.
+        fn every_table_snapshot(path: &std::path::Path) -> BTreeMap<String, usize> {
+            let db = lbug::Database::new(path, apg::testutil::fixture_db_config().read_only(true))
+                .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+            let conn = lbug::Connection::new(&db).unwrap();
+            let (names, tables) =
+                apg::artifacts::probe::query_rows(&conn, "CALL show_tables() RETURN name, type")
+                    .unwrap();
+            let name_i = apg::artifacts::probe::column_index(&names, "name").unwrap();
+            let type_i = apg::artifacts::probe::column_index(&names, "type").unwrap();
+            let mut out: BTreeMap<String, usize> = BTreeMap::new();
+            for table_row in tables {
+                let table = apg::artifacts::probe::cell(&table_row, name_i);
+                let kind = apg::artifacts::probe::cell(&table_row, type_i);
+                let (tnames, trows) = apg::artifacts::probe::query_rows(
+                    &conn,
+                    &format!("CALL table_info('{table}') RETURN *"),
+                )
+                .unwrap();
+                let prop_i = apg::artifacts::probe::column_index(&tnames, "name").unwrap();
+                let mut props: Vec<String> = trows
+                    .iter()
+                    .map(|r| apg::artifacts::probe::cell(r, prop_i))
+                    .collect();
+                props.sort();
+                let (_, rows) = if kind == "REL" {
+                    let mut columns: Vec<String> = vec!["a.fqn".into(), "b.fqn".into()];
+                    columns.extend(props.iter().map(|p| format!("r.`{p}`")));
+                    apg::artifacts::probe::query_rows(
+                        &conn,
+                        &format!("MATCH (a)-[r:{table}]->(b) RETURN {}", columns.join(", ")),
+                    )
+                    .unwrap()
+                } else {
+                    let columns: Vec<String> = props.iter().map(|p| format!("n.`{p}`")).collect();
+                    apg::artifacts::probe::query_rows(
+                        &conn,
+                        &format!("MATCH (n:{table}) RETURN {}", columns.join(", ")),
+                    )
+                    .unwrap()
+                };
+                for mut cells in rows {
+                    if table == "Scan"
+                        && let Some(i) = props.iter().position(|p| p == "scanned_at")
+                    {
+                        cells[i] = "<scanned-at>".to_string();
+                    }
+                    if kind == "REL"
+                        && let Some(i) = props.iter().position(|p| p == "properties")
+                    {
+                        cells[2 + i] = apg::layers::properties_json(
+                            &apg::layers::properties_from_json(&cells[2 + i]).unwrap(),
+                        );
+                    }
+                    *out.entry(format!("{kind}:{table}:{}", cells.join("|")))
+                        .or_default() += 1;
+                }
+            }
+            drop(conn);
+            drop(db);
+            out
+        }
+
+        let repo = Repo::new("spec-only-change-full-rebuild");
+        let home = std::env::temp_dir().join(format!(
+            "apg-spec-only-change-full-rebuild-home-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_string_lossy().into_owned();
+        let db_path = repo.root.join("apg/.trans/db.lbug");
+        let scan = |args: &[&str]| -> String {
+            let out = ApgCommand::new(args)
+                .cwd(&repo.root)
+                .env("HOME", &home_s)
+                .output();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+
+        // Fixture: a Go source tree, no authored spec yet.
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write("a/a.go", "package a\n\nfunc A() int { return 1 }\n");
+        repo.commit_all("fixture: Go tree");
+        assert!(repo.is_clean(), "the fixture tree must be clean");
+
+        // The cold scan establishes the recorded scan row and full-loads.
+        let cold_log = scan(&["scan", "."]);
+        assert!(
+            cold_log.contains("[load] writing parquet load files"),
+            "the cold scan must full-load: {cold_log}"
+        );
+        assert!(
+            !cold_log.contains("forced rebuild"),
+            "the cold scan must not be a forced rebuild: {cold_log}"
+        );
+
+        // SPEC-ONLY change: add one durable node under `apg/layers/**` and
+        // commit it; no source file changes.
+        let authored_fqn = "global.constraint.spec-only-change";
+        let mut node = apg::testutil::node("global", "constraint", "spec-only-change");
+        node.body = "A spec-only change still assembles the full store.".to_string();
+        apg::layers::write_node(&repo.apg_root(), &node).unwrap();
+        repo.commit_all("spec-only: add a global constraint");
+        assert!(repo.is_clean(), "the spec-only tree must be clean");
+
+        // The non-force scan falls through the freshness fast path and runs the
+        // one full-store assembly + full bulk load.
+        let log = scan(&["scan", "."]);
+        assert!(
+            !log.contains("forced rebuild"),
+            "the spec-only scan must not be a forced rebuild: {log}"
+        );
+        assert!(
+            !log.contains("[scan] fast-path"),
+            "a changed durable tree must not fast-path: {log}"
+        );
+        assert!(
+            log.contains("graph (full load):") && log.contains("[load] writing parquet load files"),
+            "the spec-only changed-tree scan must run the full-store assembly and bulk load: {log}"
+        );
+
+        // Copy the non-force scan's published database aside so the `--force`
+        // oracle lands in its own db.lbug file.
+        let snapshot_dir = std::env::temp_dir().join(format!(
+            "apg-spec-only-change-full-rebuild-snapshot-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&snapshot_dir);
+        std::fs::create_dir_all(&snapshot_dir).unwrap();
+        let nonforced_db = snapshot_dir.join("nonforced.lbug");
+        std::fs::copy(&db_path, &nonforced_db).unwrap_or_else(|e| {
+            panic!(
+                "copy {} to {}: {e}",
+                db_path.display(),
+                nonforced_db.display()
+            )
+        });
+        let nonforced = every_table_snapshot(&nonforced_db);
+
+        // The oracle: a `--force` scan of the same tree into the repo's db.lbug.
+        let force_log = scan(&["scan", ".", "--force"]);
+        assert!(
+            force_log.contains("forced rebuild"),
+            "the oracle scan must be a forced full scan: {force_log}"
+        );
+        let forced = every_table_snapshot(&db_path);
+
+        // Non-vacuity + authored-row presence: both arms must carry the
+        // authored constraint and the scanned Go symbol, so an empty equality
+        // cannot pass.
+        for (arm, snap) in [("non-force", &nonforced), ("--force", &forced)] {
+            assert!(
+                !snap.is_empty(),
+                "the {arm} every-table oracle must enumerate rows: {snap:?}"
+            );
+            assert!(
+                snap.keys()
+                    .any(|k| k.starts_with("NODE:Constraint:") && k.contains(authored_fqn)),
+                "the {arm} database must carry the authored constraint {authored_fqn}: {snap:?}"
+            );
+            for needle in ["go.scratch/a.A", "a/a.go"] {
+                assert!(
+                    snap.keys().any(|k| k.contains(needle)),
+                    "the {arm} every-table oracle must carry `{needle}`: {snap:?}"
+                );
+            }
+        }
+
+        // Every table, every row, with multiplicity: the spec-only changed-tree
+        // scan's database must equal the `--force` rebuild's.
+        let mut discrepancies: Vec<String> = Vec::new();
+        for (row, count) in &nonforced {
+            match forced.get(row) {
+                Some(other) if other == count => {}
+                Some(other) => {
+                    discrepancies.push(format!("count {row}: non-force {count}, --force {other}"))
+                }
+                None => discrepancies.push(format!("only non-force: {row} x{count}")),
+            }
+        }
+        for (row, count) in &forced {
+            if !nonforced.contains_key(row) {
+                discrepancies.push(format!("only --force: {row} x{count}"));
+            }
+        }
+        assert!(
+            discrepancies.is_empty(),
+            "the spec-only changed-tree scan's database must equal a --force rebuild on every \
+             table; {} discrepanc(ies):\n{}",
+            discrepancies.len(),
+            discrepancies.join("\n")
+        );
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&snapshot_dir);
     }
 }

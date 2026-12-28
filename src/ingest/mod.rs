@@ -26,7 +26,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
-use crate::artifacts::PreviousScan;
 use crate::classify::gitignore::Gitignore;
 use crate::classify::{ApgConfig, classify_code_type};
 use crate::graph::{Graph, Location, Node, NodeKind};
@@ -78,10 +77,10 @@ pub struct IngestOptions<'a> {
     pub stamps: Option<&'a BTreeMap<u32, String>>,
 }
 
-/// Reuse/splice inputs for an incremental assembly: the
+/// Reuse inputs for the full-store assembly: the
 /// cached facts for files whose bytes AND resolution inputs are unchanged,
-/// projected onto the current worktree. The target-only re-emitted spool is
-/// ingested normally, then the cached units are spliced in.
+/// projected onto the current worktree. The emitted records are ingested
+/// first, then the cached units are merged in through [`splice_cached`].
 pub struct Reuse<'a> {
     /// The store the cached units live in (already loaded).
     pub store: &'a crate::cache::FactStore,
@@ -124,8 +123,8 @@ pub struct IngestReport {
 /// independent of record order.
 pub type ScannedUniverse = BTreeSet<String>;
 
-/// Derives [`ScannedUniverse`] from an assembled graph (the code graph built
-/// from the scanner stream, before any authored tail is appended).
+/// Derives [`ScannedUniverse`] from an assembled graph (the merged full-store
+/// code graph, before any authored tail is appended).
 pub fn scanned_universe(graph: &Graph) -> ScannedUniverse {
     graph
         .nodes
@@ -141,11 +140,11 @@ pub fn scanned_universe(graph: &Graph) -> ScannedUniverse {
         .collect()
 }
 
-/// A caller-supplied, deferred spec/plan record batch. [`ingest_records`]
-/// calls it exactly once, after the scanner stream has been consumed and the
-/// code graph built, with the [`ScannedUniverse`] derived from that graph; the
-/// returned records are appended into the same graph through the ordinary
-/// node/edge insertion path before the single finalize. An error aborts the
+/// A caller-supplied, deferred spec/plan record batch. [`ingest_with_reuse`]
+/// calls it exactly once, after the emitted records are ingested and the cached
+/// facts merged, with the [`ScannedUniverse`] derived from that merged graph;
+/// the returned records are admitted through a second [`ingest_records`] pass
+/// merged into the assembly before the single finalize. An error aborts the
 /// ingest (and the scan) before finalize, never finalizing a partial graph.
 pub type TailProvider<'a> = Box<dyn FnOnce(&ScannedUniverse) -> anyhow::Result<Vec<Record>> + 'a>;
 
@@ -248,14 +247,16 @@ fn insert_node(graph: &mut Graph, fqn: String, node: Node, progress: Option<&mut
     }
 }
 
-/// Materialise the `Language` root one admitted `applies-to` edge targets — the
-/// same node the scanned-stream roots get (Pass B4), through the same
-/// [`insert_node`] path, so a materialised root streams the same one `Language`
-/// symbol and kind tally a streamed root does. A language id **no scanned
-/// stream produced** still becomes a real `Language` node, so the dangling-edge
-/// cleanup cannot silently drop the edge. Idempotent beside a stream that
-/// already rooted it: a present node is never re-admitted, so never reported
-/// twice.
+/// Materialises one `Language` root — the one materialiser of the full-store
+/// assembly: scanned-stream admission (Pass B4), an admitted `applies-to` edge
+/// target, and the cached fact-set fold (a skipped language's replay and a
+/// cached namespace-less `Language -> File` edge) all route through it, through
+/// the same [`insert_node`] path, so a materialised root streams the same one
+/// `Language` symbol and kind tally a streamed root does. A language id **no
+/// scanned stream produced** still becomes a real `Language` node, so the
+/// dangling-edge cleanup cannot silently drop the edge. Idempotent beside a
+/// stream that already rooted it: a present node is never re-admitted, so never
+/// reported twice.
 fn materialise_language(graph: &mut Graph, fqn: &str, progress: Option<&mut Progress<'_>>) {
     if !graph.nodes.contains_key(fqn) {
         insert_node(
@@ -314,13 +315,11 @@ fn select_language(progress: &mut Option<&mut Progress<'_>>, language: &str) {
 
 /// Which final prune/validate pass [`ingest_records`] runs at the end.
 ///
-/// `Deferred` leaves it to the caller (the splice path finalizes once
-/// after the cached facts merge); `Full` is the ordinary [`finalize_graph`];
-/// `Delta` is [`finalize_delta_graph`] against the captured previous scan.
-enum Finalizer<'a> {
+/// `Deferred` leaves it to the caller (the full-store assembly finalizes once
+/// after the cached-fact merge); `Full` is the ordinary [`finalize_graph`].
+enum Finalizer {
     Deferred,
     Full,
-    Delta(Option<&'a PreviousScan>),
 }
 
 pub fn ingest(
@@ -328,108 +327,140 @@ pub fn ingest(
     opts: &IngestOptions,
     progress: Option<&mut Progress<'_>>,
 ) -> (Graph, IngestReport) {
-    ingest_records(records, opts, Finalizer::Full, progress, None)
-        .expect("a full ingest with no tail cannot fail")
+    ingest_records(records, opts, Finalizer::Full, progress)
 }
 
-/// [`ingest`] with cached-fact reuse.
+/// [`ingest`] with cached-fact reuse — the one full-store assembly.
 ///
-/// On the incremental path the caller ingests the **target-only** re-emitted
-/// spool here and passes the unaffected files' cached fact units via `reuse`.
-/// The assembler splices those units into the SAME in-memory graph, so the
-/// result is the full fact-spliced graph — exact node/edge/unresolved sets —
-/// and is the single graph consumed downstream (the incremental and splice
-/// paths both consume it).
+/// The emitted `records` are ingested first; the unaffected files' cached fact
+/// units are then merged in through [`splice_cached`], so the result is the
+/// full fact-merged graph — exact node/edge/unresolved sets. When a deferred
+/// spec/plan `tail` is supplied, the [`ScannedUniverse`] is derived from that
+/// merged graph, the provider runs against it, and its records are admitted
+/// through a second [`ingest_records`] pass whose graph is merged into the
+/// assembly (a real node beats a `planned` placeholder). Unresolved edges are
+/// then re-resolved against the assembled graph, and the single
+/// [`finalize_graph`] runs once. A tail provider error is returned before any
+/// finalize.
 ///
-/// Ordering: the spool (real, freshly resolved facts) is ingested first; cached
-/// units are then merged, with a freshly-emitted node at an FQN always winning
-/// over a cached one (the re-emitted target is authoritative). Cached units
-/// provide the unaffected files' nodes and edges.
-///
-/// Splice hand-off: the returned graph IS the splice delta
-/// source. The caller builds `splice::SpliceDelta { graph, targets,
-/// removed_fqns, scan }` from it — `targets` being the re-emission
-/// target set (the delete scope) and `removed_fqns` the delta's removed
-/// declarations — and the splicer derives its DML from exactly that. The
-/// previous database rows are never re-read and no second assembly runs; the
-/// full-record path ([`ingest`]) is unchanged.
-///
-/// `progress` streams one symbol per admitted code node from BOTH the spool
-/// ([`ingest_records`]) and the cached-fact splice ([`splice_cached`]), so the
-/// whole incremental assembly reports through one emitter.
+/// `progress` streams one symbol per admitted code node from the emitted
+/// records, the cached-fact splice and the merged tail, so the whole assembly
+/// reports through one emitter.
 pub fn ingest_with_reuse(
     records: impl IntoIterator<Item = Record>,
     opts: &IngestOptions,
     reuse: Option<&Reuse>,
     mut progress: Option<&mut Progress<'_>>,
-) -> (Graph, IngestReport) {
-    let (mut graph, mut report) = ingest_records(
-        records,
-        opts,
-        Finalizer::Deferred,
-        progress.as_deref_mut(),
-        None,
-    )
-    .expect("a deferred ingest with no tail cannot fail");
+    tail: Option<TailProvider<'_>>,
+) -> anyhow::Result<(Graph, IngestReport)> {
+    let (mut graph, mut report) =
+        ingest_records(records, opts, Finalizer::Deferred, progress.as_deref_mut());
     if let Some(reuse) = reuse {
-        splice_cached(&mut graph, reuse, progress);
-        // One finalize after the cached facts land, so an edge to a cached
-        // symbol is not pruned before its endpoint arrives.
-        report.diagnostics.extend(finalize_graph(&mut graph));
+        splice_cached(&mut graph, reuse, progress.as_deref_mut());
     }
-    (graph, report)
+    if let Some(provider) = tail {
+        let universe = scanned_universe(&graph);
+        let tail_records = provider(&universe)?;
+        let (tail_graph, tail_report) =
+            ingest_records(tail_records, opts, Finalizer::Deferred, None);
+        // Admit the tail graph into the assembly. A node the assembly already
+        // holds stands: the tail only fills a gap, a real node superseding a
+        // `planned` placeholder or replacing an `UnresolvedTarget`. A same-FQN
+        // identity repeated in both graphs — notably a `Language` root the
+        // scanned stream rooted and the tail materialised again for an
+        // `applies-to` edge — is admitted once and never reaches
+        // `insert_node`'s duplicate guard (a `Language` carries no location,
+        // so the same-source arm cannot recognise it).
+        for (fqn, node) in tail_graph.nodes {
+            if node.kind == NodeKind::UnresolvedTarget && graph.nodes.contains_key(&fqn) {
+                continue;
+            }
+            if let Some(existing) = graph.nodes.get(&fqn) {
+                let supersedes_planned =
+                    existing.status.as_deref() == Some("planned") && node.status.is_none();
+                let fills_unresolved = existing.kind == NodeKind::UnresolvedTarget;
+                if !supersedes_planned && !fills_unresolved {
+                    continue;
+                }
+            }
+            insert_node(&mut graph, fqn, node, progress.as_deref_mut());
+        }
+        macro_rules! merge_edges {
+            ($($field:ident),* $(,)?) => {
+                $(graph.$field.extend(tail_graph.$field);)*
+            };
+        }
+        merge_edges!(
+            contains,
+            calls,
+            uses,
+            unresolved_calls,
+            unresolved_uses,
+            details,
+            applies_to,
+            reviews,
+            gates,
+            driven_by,
+            represents,
+            spec_implemented_by,
+            publishes,
+            subscribes,
+            requires,
+            reads,
+            writes,
+            is_role,
+            realises,
+            assigned_to,
+            implements,
+            target,
+            module_create,
+            module_modify,
+            module_delete,
+            module_move,
+            module_rename,
+            file_create,
+            file_modify,
+            file_delete,
+            file_move,
+            file_rename,
+            struct_create,
+            struct_modify,
+            struct_delete,
+            struct_move,
+            struct_rename,
+            function_create,
+            function_modify,
+            function_delete,
+            function_move,
+            function_rename,
+        );
+        graph.edge_properties.extend(tail_graph.edge_properties);
+        report.skipped += tail_report.skipped;
+        report.shadowed_modules += tail_report.shadowed_modules;
+        report.shadowed_functions += tail_report.shadowed_functions;
+    }
+    // Convert unresolved edges whose target now resolves to a real node, and
+    // GC the `UnresolvedTarget` rows no unresolved edge still references.
+    resolve_unresolved_edges(&mut graph);
+    // One finalize after the cached facts and the tail land, so an edge to a
+    // cached or tail symbol is not pruned before its endpoint arrives.
+    report.diagnostics.extend(finalize_graph(&mut graph));
+    Ok((graph, report))
 }
 
-/// The target-only delta assembly — the splice path's
-/// counterpart of [`ingest_with_reuse`].
-///
-/// `records` is exactly what the caller buffered: the changed files'
-/// re-emitted spool plus the authored/transient layer+plan records and the
-/// captured previous scan's `Agent` roster (re-emitted because the agent
-/// frontend is skipped for an unchanged `.opencode/agents/` — without it the
-/// `Task`→`Agent` `AssignedTo` rows lose their far endpoint). The
-/// unaffected files' facts are deliberately NOT spliced in — the splice lands
-/// them against the seed database instead — so the result is the **delta
-/// graph** the splicer derives its DML from, never the full fact-spliced
-/// assembly, and no second `db.lbug` read happens here.
-///
-/// The finalizer is [`finalize_delta_graph`], which judges the delta's
-/// references against `previous` (the snapshot the caller captured) so a
-/// cross-cut edge into unchanged code survives instead of being pruned as
-/// dangling.
-pub fn ingest_delta(
-    records: impl IntoIterator<Item = Record>,
-    opts: &IngestOptions,
-    previous: Option<&PreviousScan>,
-    progress: Option<&mut Progress<'_>>,
-) -> (Graph, IngestReport) {
-    ingest_records(records, opts, Finalizer::Delta(previous), progress, None)
-        .expect("a delta ingest with no tail cannot fail")
-}
-
-/// [`ingest`] with a deferred spec/plan tail: after the scanner stream is
-/// consumed and the code graph built, `tail` is called with the
+/// [`ingest`] with a deferred spec/plan tail, routed through the one full-store
+/// assembly [`ingest_with_reuse`] with no stored reuse: after the scanner stream
+/// is consumed and the code graph built, `tail` is called with the
 /// [`ScannedUniverse`] derived from that graph and its records are appended
 /// into the SAME graph before the single finalize. A provider error is returned
-/// before Pass C/finalize, so a failed tail never finalizes a partial graph.
+/// before finalize, so a failed tail never finalizes a partial graph.
 pub fn ingest_with_tail(
     records: impl IntoIterator<Item = Record>,
     opts: &IngestOptions,
     progress: Option<&mut Progress<'_>>,
     tail: Option<TailProvider<'_>>,
 ) -> anyhow::Result<(Graph, IngestReport)> {
-    ingest_records(records, opts, Finalizer::Full, progress, tail)
-}
-
-/// [`ingest_delta`] with a deferred spec/plan tail (see [`ingest_with_tail`]).
-pub fn ingest_delta_with_tail(
-    records: impl IntoIterator<Item = Record>,
-    opts: &IngestOptions,
-    previous: Option<&PreviousScan>,
-    progress: Option<&mut Progress<'_>>,
-    tail: Option<TailProvider<'_>>,
-) -> anyhow::Result<(Graph, IngestReport)> {
-    ingest_records(records, opts, Finalizer::Delta(previous), progress, tail)
+    ingest_with_reuse(records, opts, None, progress, tail)
 }
 
 /// Merges cached per-file fact units into an assembled graph. A fresh node at
@@ -567,7 +598,7 @@ fn splice_cached(graph: &mut Graph, reuse: &Reuse, mut progress: Option<&mut Pro
     // pure-intermediate modules and every `Module -> Module` hierarchy edge —
     // which no per-file fact unit can express — must be replayed from the store
     // or the assembled graph — and, with it, the database rows it lands in — is
-    // structurally incomplete even when the spliced DB keeps the seed's rows.
+    // structurally incomplete.
     // Only a language the orchestrator actually skipped is replayed, so a
     // spawned language's fresh scaffolding (emitted unconditionally, outside the
     // emission filter) is never shadowed by stale cache rows.
@@ -619,17 +650,7 @@ fn splice_cached(graph: &mut Graph, reuse: &Reuse, mut progress: Option<&mut Pro
             }
             graph.contains.insert((lang.clone(), m.clone()));
         }
-        if !graph.nodes.contains_key(lang) {
-            insert_node(
-                graph,
-                lang.clone(),
-                Node {
-                    kind: NodeKind::Language,
-                    ..Node::default()
-                },
-                progress.as_deref_mut(),
-            );
-        }
+        materialise_language(graph, lang, progress.as_deref_mut());
         if let Some(scaffolding) = &scaffolding {
             for (from, to) in &scaffolding.edges {
                 graph.contains.insert((from.clone(), to.clone()));
@@ -669,15 +690,7 @@ fn splice_cached(graph: &mut Graph, reuse: &Reuse, mut progress: Option<&mut Pro
                     .is_some_and(|n| n.kind == NodeKind::File)
             {
                 select_language(&mut progress, &e.from);
-                insert_node(
-                    graph,
-                    e.from.clone(),
-                    Node {
-                        kind: NodeKind::Language,
-                        ..Node::default()
-                    },
-                    progress.as_deref_mut(),
-                );
+                materialise_language(graph, &e.from, progress.as_deref_mut());
             }
             if !graph.nodes.contains_key(&e.from) || !graph.nodes.contains_key(&e.to) {
                 continue;
@@ -732,8 +745,8 @@ fn splice_cached(graph: &mut Graph, reuse: &Reuse, mut progress: Option<&mut Pro
 /// edge carries none (a full scan's resolved edges do not). One hash pass over
 /// the nodes plus one `partition` per edge set replaces the old
 /// per-resolved-edge `retain` walk (O(nodes + edges)). The reference GC mirrors
-/// the DB splicer's rule — a shared row lives only while some unresolved edge
-/// names it.
+/// the full-store assembly's rule — a shared row lives only while some unresolved
+/// edge names it.
 fn resolve_unresolved_edges(graph: &mut Graph) {
     // The real (not still-planned) Function/Struct FQNs every edge is checked
     // against. `status` is `None` on every scanned declaration and `planned` on
@@ -791,23 +804,6 @@ fn resolve_unresolved_edges(graph: &mut Graph) {
         .retain(|fqn, node| node.kind != NodeKind::UnresolvedTarget || referenced.contains(fqn));
 }
 
-/// Loads a reusable cached unit for `(lang, rel, oid)` under `cache_key`. The
-/// inputs digest is read from the file's current bytes' candidate unit when the
-/// unit's own recorded inputs are needed; the caller keys reuse on the unit's
-/// recorded inputs, so a unit is returned only when it exists for this exact
-/// content+key. Input drift is checked by the store's index entry.
-pub fn load_reusable(
-    store: &crate::cache::FactStore,
-    lang: &str,
-    rel: &str,
-    oid: &str,
-    cache_key: &crate::cache::CacheKey,
-) -> Option<(crate::cache::FileFragment, String)> {
-    // `candidate` returns the unit regardless of input drift; the caller only
-    // routes here for units it already accepted, so use it directly.
-    store.probe_batch().candidate(lang, rel, oid, cache_key)
-}
-
 /// Admit a module FQN into the first-seen-ordered list, once.
 /// Returns true when newly admitted (pushed), false for a duplicate.
 fn admit_module(
@@ -830,22 +826,12 @@ fn admit_module(
 /// the records land (see [`Finalizer`]). `progress` streams one symbol per
 /// admitted code node ([`insert_node`]); the spec/plan records and the
 /// `ScanMeta`/`Unresolved` control kinds stay silent.
-///
-/// `tail`, when present, is a deferred spec/plan record provider: it is called
-/// once after the scanner stream is consumed and the code graph built, with the
-/// [`ScannedUniverse`] derived from that graph, and its records are appended
-/// into the same graph through the same insertion path before the single
-/// finalize. A provider error is returned before finalize. Returns an error
-/// (rather than a graph) only for such a tail failure; an absent tail cannot
-/// fail.
 fn ingest_records(
     records: impl IntoIterator<Item = Record>,
     opts: &IngestOptions,
-    finalizer: Finalizer<'_>,
+    finalizer: Finalizer,
     mut progress: Option<&mut Progress<'_>>,
-    tail: Option<TailProvider<'_>>,
-) -> anyhow::Result<(Graph, IngestReport)> {
-    let mut tail = tail;
+) -> (Graph, IngestReport) {
     let mut graph = Graph::default();
     let mut skipped = 0u64;
     let mut shadowed_modules = 0u64;
@@ -910,8 +896,7 @@ fn ingest_records(
             .as_nanos()
     ));
     let mut sw = BufWriter::new(std::fs::File::create(&spool).unwrap());
-    // The plan tier's own records, accumulated in stream order from BOTH record
-    // sources — the scan's authored chain and the deferred tail — so the derived
+    // The plan tier's own records, accumulated in stream order so the derived
     // completion verdict is folded once over exactly the set
     // `plan_cmd::store::load_store` reads. The phase, task and feedback records
     // are unconditional; a containment record joins only when its source is a
@@ -928,15 +913,10 @@ fn ingest_records(
     // `task_status_or_planned` fold and the blocking-feedback narrowing.
     let mut plan_records: Vec<Record> = Vec::new();
     // The scanner stream is consumed exactly once. The deferred node passes
-    // below run after it (they need every declaration seen); then the scanned
-    // code universe is derived from the built graph, and the caller's optional
-    // spec/plan tail — resolved against that universe — is streamed through this
-    // SAME record handling into the same graph, before the single finalize. A
-    // tail error aborts before the edge pass and any finalize, leaving no
-    // partially finalized graph.
+    // below run after it (they need every declaration seen).
     //
-    // `push_record!` is the one record→graph insertion path shared by the
-    // scanner stream and the tail; its `continue` targets the enclosing loop.
+    // `push_record!` is the one record→graph insertion path; its `continue`
+    // targets the enclosing loop.
     macro_rules! push_record {
         ($r:expr) => {{
             let record = $r;
@@ -1732,15 +1712,7 @@ fn ingest_records(
     // name) carries no language edge, matching the module node it lost.
     for language in &languages {
         select_language(&mut progress, language);
-        insert_node(
-            &mut graph,
-            language.clone(),
-            Node {
-                kind: NodeKind::Language,
-                ..Node::default()
-            },
-            progress.as_deref_mut(),
-        );
+        materialise_language(&mut graph, language, progress.as_deref_mut());
     }
     for (module, language) in &module_language {
         if graph
@@ -1794,26 +1766,7 @@ fn ingest_records(
         }
     }
 
-    // Derive the caller's spec/plan tail against the graph the scanner stream
-    // built, then append it through the same record handling into the same
-    // graph. The spool writer stays open so tail edges join the same edge pass;
-    // it is dropped (flushed) just before Pass C reads the spool.
-    let tail_records = match tail.take() {
-        Some(provider) => {
-            let universe = scanned_universe(&graph);
-            match provider(&universe) {
-                Ok(records) => records,
-                Err(error) => {
-                    let _ = std::fs::remove_file(&spool);
-                    return Err(error);
-                }
-            }
-        }
-        None => Vec::new(),
-    };
-    for r in tail_records {
-        push_record!(r);
-    }
+    // Drop (flush) the spool writer just before Pass C reads the spool.
     drop(sw);
 
     // Pass C: resolve edge endpoints from the spool.
@@ -2223,8 +2176,8 @@ fn ingest_records(
 
     // Project each phase's derived completion onto its `PlanPhase` node from the
     // plan tier's own accumulated records and the valid implementation-phase
-    // stamp evidence (`opts.stamps`), so the full, warm-splice and delta graphs
-    // all publish one verdict. The verdict is stamp-derived and four-condition:
+    // stamp evidence (`opts.stamps`), so the full-store assembly publishes one
+    // verdict. The verdict is stamp-derived and four-condition:
     // an unlatched phase completes only when it owns at least one task, every
     // task is `done` or `cancelled`, a current
     // `review:implementation-phase-<n>` stamp is present in the map, and zero
@@ -2284,17 +2237,16 @@ fn ingest_records(
         }
     }
 
-    // The final prune/validate pass runs HERE unless the caller deferred it; on
-    // the splice path the deferred cached facts are merged first, then
-    // the caller re-runs `finalize_graph`, so a freshly-emitted
+    // The final prune/validate pass runs HERE unless the caller deferred it; in
+    // the full-store assembly the deferred cached facts are merged first, then
+    // the caller runs `finalize_graph` once, so a freshly-emitted
     // edge to a cached symbol survives.
     let diagnostics = match finalizer {
         Finalizer::Deferred => Vec::new(),
         Finalizer::Full => finalize_graph(&mut graph),
-        Finalizer::Delta(previous) => finalize_delta_graph(&mut graph, previous),
     };
 
-    Ok((
+    (
         graph,
         IngestReport {
             skipped,
@@ -2302,7 +2254,7 @@ fn ingest_records(
             shadowed_functions,
             diagnostics,
         },
-    ))
+    )
 }
 
 /// A mutable `Graph` edge-set selector for one task-edge kind.
@@ -2367,9 +2319,10 @@ fn filter_task_ops(
 }
 
 /// The dangling-edge cleanup and spec/plan/spine edge validation (SPEC R2/R21,
-/// §7). Split out so the splice path can merge cached facts first and
-/// then finalize once — an edge to a symbol the target-only
-/// spool did not emit must not be pruned before the cached unit lands.
+/// §7). The full-store assembly's one finalizer: it runs once over the folded
+/// full graph — the emitted records, the cached fact sets and the deferred
+/// authored tail already merged — so an edge to a cached or tail symbol is not
+/// pruned before its endpoint arrives.
 ///
 /// Every validator resolves an endpoint through `graph.nodes` — the node the
 /// FQN currently holds, i.e. the realized Module/File/Struct/Function — never
@@ -2581,171 +2534,6 @@ pub(crate) fn finalize_graph(graph: &mut Graph) -> Vec<String> {
     graph.function_move = filter_task_ops(graph, &graph.function_move, NodeKind::Function);
     graph.function_rename = filter_task_ops(graph, &graph.function_rename, NodeKind::Function);
     dropped_authored_code_edges
-}
-
-/// The target-only counterpart of [`finalize_graph`].
-///
-/// A delta scan's spool emits only the changed files' facts, so the delta graph
-/// has no node for the unchanged files' code — yet a delta-emitted edge may
-/// target it. The full finalizer's "both endpoints must exist" prune would drop
-/// such a cross-cut edge, so this finalizer judges code endpoints against the
-/// **previous scan's universe** instead:
-///
-/// * a delta-emitted `unresolved_call`/`unresolved_use` whose target FQN+kind is
-///   real in the delta graph or in [`PreviousScan::scanned`] becomes the
-///   resolved `calls`/`uses` edge a full scan produces — the target node stays
-///   absent, so the edge is deliberately left dangling for the splice's
-///   DB-backed `endpoint_label`/`pair_allowed` to land against the seed. A
-///   still-planned target (`previous.planned`, or a delta graph node carrying
-///   `status: planned`) and a target absent from both universes stay
-///   unresolved;
-/// * the code-targeted authored edges — `details`, `reviews`,
-///   `spec_implemented_by` — keep their target when it lives in the delta graph
-///   or in `previous.scanned` ∪ `previous.planned`, and are dropped only when it
-///   lives in neither. The target's kind resolves from the captured snapshot
-///   when the delta graph has no node for it.
-///
-/// The exact endpoint-kind pairing a `calls`/`uses` table declares stays
-/// deferred to the splice (the DB-backed `pair_allowed`); only the target kind
-/// decides which table an unresolved reference flips into, because that is what
-/// tells a full scan's re-resolution whether the edge is a call (Function) or a
-/// use (Struct). Every other code edge and `contains` parent is left for the
-/// universe-aware [`crate::cleanup::cleanup`].
-///
-/// Returns one diagnostic per dropped authored `details` or `implemented-by`
-/// edge whose code target is absent from the delta universe.
-pub(crate) fn finalize_delta_graph(
-    graph: &mut Graph,
-    previous: Option<&PreviousScan>,
-) -> Vec<String> {
-    // Re-resolve delta-emitted references against the full universe.
-    let resolved_calls: Vec<(String, String)> = graph
-        .unresolved_calls
-        .iter()
-        .filter(|(_, to, _)| delta_real_code_kind(graph, previous, to) == Some(NodeKind::Function))
-        .map(|(from, to, _)| (from.clone(), to.clone()))
-        .collect();
-    for (from, to) in resolved_calls {
-        graph
-            .unresolved_calls
-            .retain(|(f, t, _)| !(f == &from && t == &to));
-        graph.calls.insert((from, to));
-    }
-
-    let resolved_uses: Vec<(String, String)> = graph
-        .unresolved_uses
-        .iter()
-        .filter(|(_, to)| delta_real_code_kind(graph, previous, to) == Some(NodeKind::Struct))
-        .map(|(from, to)| (from.clone(), to.clone()))
-        .collect();
-    for (from, to) in resolved_uses {
-        graph.unresolved_uses.remove(&(from.clone(), to.clone()));
-        graph.uses.insert((from, to));
-    }
-
-    // The reference GC mirrors the full scan's re-resolution: a shared
-    // `UnresolvedTarget` row lives only while some unresolved edge names it, so
-    // a now-resolved target's placeholder must not survive as a stray row.
-    let referenced: HashSet<String> = graph
-        .unresolved_calls
-        .iter()
-        .map(|(_, to, _)| to.clone())
-        .chain(graph.unresolved_uses.iter().map(|(_, to)| to.clone()))
-        .collect();
-    graph
-        .nodes
-        .retain(|fqn, node| node.kind != NodeKind::UnresolvedTarget || referenced.contains(fqn));
-
-    // Authored edges whose far endpoint may live only in the seed. An authored
-    // `details`/`implemented-by` edge whose code target is absent from the
-    // universe is dropped, and the drop is reported naming the source node, the
-    // edge kind and the target.
-    let mut dropped_authored_code_edges = Vec::new();
-    for (a, b) in &graph.details {
-        if kind_is(graph, a, NodeKind::Note) && delta_universe_kind(graph, previous, b).is_none() {
-            dropped_authored_code_edges.push(format!(
-                "dropped authored details edge from {a} to missing code target {b}"
-            ));
-        }
-    }
-    for (a, b) in &graph.spec_implemented_by {
-        if kind_is(graph, a, NodeKind::Component)
-            && delta_universe_kind(graph, previous, b).is_none()
-        {
-            dropped_authored_code_edges.push(format!(
-                "dropped authored implemented-by edge from {a} to missing code target {b}"
-            ));
-        }
-    }
-    graph.details = filter_edges(graph, &graph.details, |g, a, b| {
-        kind_is(g, a, NodeKind::Note) && delta_universe_kind(g, previous, b).is_some()
-    });
-    graph.reviews = filter_edges(graph, &graph.reviews, |g, a, b| {
-        kind_is(g, a, NodeKind::Feedback) && delta_universe_kind(g, previous, b).is_some()
-    });
-    graph.spec_implemented_by = filter_edges(graph, &graph.spec_implemented_by, |g, a, b| {
-        kind_is(g, a, NodeKind::Component)
-            && matches!(
-                delta_universe_kind(g, previous, b),
-                Some(NodeKind::Module | NodeKind::File | NodeKind::Struct | NodeKind::Function)
-            )
-    });
-    dropped_authored_code_edges
-}
-
-/// Maps a [`PreviousScan::kinds`] entry (`module`/`file`/`struct`/`function`)
-/// back to its [`NodeKind`].
-fn code_kind_from_label(label: Option<&str>) -> Option<NodeKind> {
-    match label {
-        Some("module") => Some(NodeKind::Module),
-        Some("file") => Some(NodeKind::File),
-        Some("struct") => Some(NodeKind::Struct),
-        Some("function") => Some(NodeKind::Function),
-        _ => None,
-    }
-}
-
-/// The real (not still-planned) Implementation kind `fqn` resolves to across
-/// the delta universe: the delta graph's node (an `UnresolvedTarget` placeholder
-/// is not a declaration, so it falls through), else a [`PreviousScan::scanned`]
-/// FQN whose kind comes from the captured snapshot. A `planned` delta node, a
-/// `previous.planned` FQN, and an FQN in neither universe all yield `None`.
-fn delta_real_code_kind(
-    graph: &Graph,
-    previous: Option<&PreviousScan>,
-    fqn: &str,
-) -> Option<NodeKind> {
-    if let Some(node) = graph.nodes.get(fqn) {
-        if node.kind == NodeKind::UnresolvedTarget {
-            // Not a declaration — judge by the previous scan below.
-        } else if node.status.as_deref() == Some("planned") {
-            return None;
-        } else {
-            return Some(node.kind);
-        }
-    }
-    let previous = previous?;
-    if previous.scanned.contains(fqn) {
-        code_kind_from_label(previous.kinds.get(fqn).map(String::as_str))
-    } else {
-        None
-    }
-}
-
-/// The kind `fqn` resolves to across the delta universe for an authored code
-/// edge: the delta graph's node (any status, so a planned target resolves) or a
-/// code FQN recorded in the previous scan's kind map (`scanned` ∪ `planned`).
-fn delta_universe_kind(
-    graph: &Graph,
-    previous: Option<&PreviousScan>,
-    fqn: &str,
-) -> Option<NodeKind> {
-    if let Some(node) = graph.nodes.get(fqn)
-        && node.kind != NodeKind::UnresolvedTarget
-    {
-        return Some(node.kind);
-    }
-    code_kind_from_label(previous?.kinds.get(fqn).map(String::as_str))
 }
 
 #[cfg(test)]

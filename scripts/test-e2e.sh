@@ -53,10 +53,10 @@ LOG_DIR="$TARGET_DIR/e2e-logs"
 
 # Heavy binaries open many databases and are capped to at most 2 libtest
 # threads regardless of E2E_THREADS: lbug reserves ~8 TiB of virtual address
-# space per Database, and splice_e2e has been observed to exhaust the process
-# address space at libtest's default parallelism. Extend this space-separated
-# list as new heavy crates appear.
-E2E_HEAVY_BINARIES="splice_e2e"
+# space per Database, so a binary opening many databases in one process can
+# exhaust the process address space at libtest's default parallelism. Extend
+# this space-separated list as new heavy crates appear.
+E2E_HEAVY_BINARIES=""
 
 # Contention-sensitive pinned-scale scenarios — their wall-clock acceptances
 # are measured, so the pool skips each one and the serial pass after the pool

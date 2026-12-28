@@ -219,6 +219,16 @@
       "kind": "requires",
       "target": "requirements.requirement.prepare-targets-a-language-without-a-complete-fact-set",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.store-assembly-includes-authored-layer-rows",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-assembles-the-full-graph-from-the-fact-store",
+      "properties": {}
     }
   ],
   "in": []

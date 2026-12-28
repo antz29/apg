@@ -36,11 +36,6 @@
       "properties": {}
     },
     {
-      "kind": "implemented-by",
-      "target": "rust.apg.splice.seed.tree_authored_identity",
-      "properties": {}
-    },
-    {
       "kind": "is-role",
       "target": "solution.role.scan-module",
       "properties": {}
@@ -51,8 +46,8 @@
       "properties": {}
     },
     {
-      "kind": "realises",
-      "target": "domain.service.splice-eligibility",
+      "kind": "implemented-by",
+      "target": "rust.apg.git.state.freshness_facts",
       "properties": {}
     }
   ],

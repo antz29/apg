@@ -624,7 +624,7 @@ mod unit {
     /// schema). Pure: the probe outcomes are constructed values.
     #[test]
     fn seed_freshness_inputs_separates_unreadable_from_mismatch() {
-        use crate::splice::seed::SeedFallback;
+        use crate::artifacts::probe::SeedFallback;
 
         let database = Path::new("/repo/apg/.trans/db.lbug");
         let unreadable = || SeedFallback::Unreadable("db.lbug is locked".into());
@@ -1486,7 +1486,7 @@ struct FreshnessLabelCase {
 /// pure classifier: pins the database-present flag, the recorded row carried,
 /// the differing-label set and the resulting `FreshnessSnapshot` verdict.
 fn check_freshness_label_case(case: &FreshnessLabelCase) {
-    use crate::splice::seed::SeedFallback;
+    use crate::artifacts::probe::SeedFallback;
 
     let state = GitState {
         sha: case.sha.map(str::to_string),
@@ -1629,7 +1629,7 @@ fn probed_freshness_snapshot(
     current: GitState,
     presence: impl FnMut() -> Result<bool, FreshnessReadFailure>,
     recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
-    schema: impl FnMut() -> Result<(), crate::splice::seed::SeedFallback>,
+    schema: impl FnMut() -> Result<(), crate::artifacts::probe::SeedFallback>,
 ) -> FreshnessSnapshot {
     freshness_snapshot_with_probes(
         std::path::Path::new("/repo/apg"),
@@ -2473,7 +2473,7 @@ mod int {
                 || Ok(case.pending),
                 || {
                     if case.schema_broken {
-                        Err(crate::splice::seed::SeedFallback::IncompatibleSchema(
+                        Err(crate::artifacts::probe::SeedFallback::IncompatibleSchema(
                             "missing table Foo".into(),
                         ))
                     } else {
@@ -2656,7 +2656,7 @@ mod int {
     /// classifying the lock/busy cause the retry acts on.
     #[test]
     fn freshness_snapshot_with_probes_classifies_terminal_retried_and_presence_contention() {
-        use crate::splice::seed::SeedFallback;
+        use crate::artifacts::probe::SeedFallback;
 
         let database = Path::new("/repo/apg/.trans/db.lbug");
         let current = GitState {

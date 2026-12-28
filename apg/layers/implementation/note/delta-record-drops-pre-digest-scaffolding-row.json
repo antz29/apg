@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "delta-record-drops-pre-digest-scaffolding-row",
-  "body": "`record` replaces each emitted language's stored fact set wholesale in its own transaction: `replace_language_fact_sets` calls `FactStore::drop_language_fact_set`, which removes every module-scaffolding row for that language under the cache key, so a row written under a pre-delta inputs digest does not survive the record commit. The scenario asserts the pre-delta digest scaffolding row is absent after the record commit and that the new scaffolding is keyed under the post-delta digest; upgrade the assertion if the replacement stops dropping the stored rows.",
+  "body": "`record` replaces each emitted language's stored fact set wholesale in its own transaction: `replace_language_fact_sets` calls `FactStore::drop_language_fact_set`, which removes every module-scaffolding row for that language under the cache key, so a row written under a pre-delta inputs digest does not survive the record commit. The scenario asserts the pre-delta digest scaffolding row is absent after the record commit and that the new scaffolding is keyed under the post-delta digest; upgrade the assertion if the replacement stops dropping the stored rows. The test keeps the historical name `delta_record_merges_the_index_and_keeps_skipped_scaffolding` and calls `incremental::record` directly, passing `delta = false`; `record`'s delta arm is exercised by `record_writes_only_the_target_files_units_with_a_full_scan_control`.",
   "properties": {},
   "out": [
     {

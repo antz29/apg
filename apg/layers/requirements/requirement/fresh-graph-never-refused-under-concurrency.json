@@ -14,11 +14,6 @@
       "properties": {}
     },
     {
-      "kind": "driven-by",
-      "source": "domain.service.splice-eligibility",
-      "properties": {}
-    },
-    {
       "kind": "requires",
       "source": "requirements.user.navigator-agent",
       "properties": {}

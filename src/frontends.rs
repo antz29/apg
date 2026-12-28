@@ -446,9 +446,9 @@ pub fn id_prefix_for(language: &str) -> &'static str {
 /// per-language spawn verdict ([`should_spawn_language`]), the changed and
 /// present language sets ([`changed_languages`] and `present_languages`), the
 /// skipped-language reuse plan (`incremental::prepare`'s configured-vs-observed
-/// language sets), and the delta splice scope (`pipeline::run_pipeline_impl`'s
-/// effective target scope). Compare buckets, never raw scan ids, so a `js`
-/// scan and a `ts` target name the same language.
+/// language sets), and the full-store assembly's target-language scope
+/// (`scan::cmd_scan`'s changed-tree spawn selection). Compare buckets, never
+/// raw scan ids, so a `js` scan and a `ts` target name the same language.
 pub fn language_bucket(scan_language: &str) -> &str {
     match scan_language {
         "js" => "ts",

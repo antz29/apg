@@ -14,29 +14,29 @@
     },
     {
       "kind": "contains",
-      "target": "requirements.requirement.spec-only-splice-equivalence-tests",
+      "target": "requirements.requirement.scan-db-equals-full-rebuild-for-all-tables",
       "properties": {}
     },
     {
       "kind": "contains",
-      "target": "requirements.requirement.splice-db-equals-full-rebuild-for-all-tables",
+      "target": "requirements.requirement.store-assembly-includes-authored-layer-rows",
       "properties": {}
     },
     {
       "kind": "contains",
-      "target": "requirements.requirement.splice-refused-when-authored-rows-unrepresented",
+      "target": "requirements.requirement.spec-only-assembly-equivalence-tests",
       "properties": {}
     }
   ],
   "in": [
     {
-      "kind": "driven-by",
-      "source": "domain.service.splice-eligibility",
+      "kind": "requires",
+      "source": "requirements.stakeholder.multi-user-repo-team",
       "properties": {}
     },
     {
-      "kind": "requires",
-      "source": "requirements.stakeholder.multi-user-repo-team",
+      "kind": "driven-by",
+      "source": "domain.service.graph-materialization",
       "properties": {}
     }
   ]

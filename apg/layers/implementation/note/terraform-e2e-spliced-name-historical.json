@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "terraform-e2e-spliced-name-historical",
+  "body": "`file_dependency_edges_survive_full_and_spliced_builds` retains the legacy \"spliced\" name while its body asserts the full-store assembly; rename it when a `function rename` operation edge is planned.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.terraform_scan_e2e.e2e.file_dependency_edges_survive_full_and_spliced_builds",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

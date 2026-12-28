@@ -882,7 +882,7 @@ unit/int test still sits in an inner `unit` or `int` submodule, so libtest's
 path filter selects a tier (`…::tests::unit::`, `…::tests::int::`). The **e2e**
 tier moved OUT of the production module tree into the crate's own top-level
 `tests/<module>_e2e.rs` integration crate — the root crate's `tests/*_e2e.rs`
-(e.g. `tests/main_e2e.rs`, `tests/splice_e2e.rs`, `tests/terraform_scan_e2e.rs`,
+(e.g. `tests/main_e2e.rs`, `tests/terraform_scan_e2e.rs`,
 `tests/bicep_scan_e2e.rs`) plus the frontend crates'
 `src/structlib/tests/structlib_e2e.rs`, `src/pylib/tests/pylib_e2e.rs`,
 `src/agentlib/tests/agentlib_e2e.rs`, `src/cobollib/tests/*_e2e.rs`,
@@ -921,11 +921,13 @@ cargo test-e2e      # e2e tier only, opt-in (= cargo test e2e:: -- --ignored --t
 ```
 
 The `--test-threads=4` bound is **required**, not cosmetic: lbug reserves ~8 TiB
-of virtual address space per `Database`, and the heavy `tests/splice_e2e.rs`
-exhausts the process address space at libtest's default thread count (`Buffer manager exception: Mmap for size 8796093022208 failed`) while
+of virtual address space per `Database`, so a binary opening many databases in
+one process can exhaust the address space at libtest's default thread count
+(`Buffer manager exception: Mmap for size 8796093022208 failed`) while
 passing at `--test-threads=4` with byte-identical test bodies. The alias is one
 libtest process; the gate's e2e step is the per-binary runner described below,
-which keeps the same thread default (4) and caps the heavy binaries lower.
+which keeps the same thread default (4) and caps any binary on its
+`E2E_HEAVY_BINARIES` list (currently empty) lower.
 
 `cargo test --lib` runs the lib target's **unit+int** tiers only and stays
 seconds-fast: the e2e tests are `#[ignore]`d and live in the per-crate
@@ -962,8 +964,9 @@ real-frontend acceptance scans and the pinned-scale rescan included). The runner
 builds every discovered `*_e2e` test binary once (`cargo test --no-run`, so a
 new `tests/foo_e2e.rs` joins automatically) and runs each as its own process
 under a bounded pool: `E2E_JOBS` concurrent binaries (default `min(8, CPU
-cores)`) at `E2E_THREADS` libtest threads each (default 4), heavy binaries
-(`splice_e2e`) capped at `min(2, E2E_THREADS)`, one log per binary under
+cores)`) at `E2E_THREADS` libtest threads each (default 4), any binary on the
+runner's `E2E_HEAVY_BINARIES` list (currently empty) capped at
+`min(2, E2E_THREADS)`, one log per binary under
 `target/e2e-logs/`, and a non-zero exit if any binary fails — and the
 opencode-suite boundary e2e (`bun test tests/boundary.e2e.test.ts` against the
 `cargo build` candidate; the boundary cases self-skip unless `APG_SUITE_E2E=1`)
@@ -1042,7 +1045,7 @@ a database directly uses a fixture-sized config:
   With all three unset it returns the engine default unchanged (the caller's
   `read_only` flag included), so production behaviour is identical. The one
   exception is the scan pipeline's full-load `Database::new`, which
-  `run_pipeline` always opens at the engine default.
+  `run_pipeline_impl` always opens at the engine default.
 - In-process test fixtures never touch the process environment (a process-wide
   `set_var` is banned under edition 2024 and would leak across parallel tests):
   `apg::testutil::fixture_db_config()` is a process-wide `OnceLock` built once

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "scan-driver",
-  "body": "The scan driver: chooses full or incremental work, selects targeted languages in one spawn round with skipped-language reuse, and drives the frontends, delta to the splice, warm assembly, seeded copy, and cache-key classification identity.",
+  "body": "The scan driver: chooses the warm, changed-language or forced scan, selects targeted languages in one spawn round with skipped-language reuse, runs the frontends, records each language's fact set, and drives the full graph assembly.",
   "properties": {},
   "out": [
     {
@@ -91,11 +91,6 @@
       "properties": {}
     },
     {
-      "kind": "implemented-by",
-      "target": "rust.apg.splice",
-      "properties": {}
-    },
-    {
       "kind": "is-role",
       "target": "solution.role.scan-module",
       "properties": {}
@@ -103,11 +98,6 @@
     {
       "kind": "realises",
       "target": "domain.service.graph-identity",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "target": "domain.service.incremental-delta-splice",
       "properties": {}
     },
     {
@@ -123,21 +113,6 @@
     {
       "kind": "realises",
       "target": "domain.service.scan-rebuild-control",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "target": "domain.service.splice-eligibility",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.pipeline.run_pipeline_with",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.main_e2e.e2e.delta_scan_readout_distinguishes_run_from_database_total",
       "properties": {}
     },
     {
@@ -173,11 +148,6 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.incremental.prepare.prepare_impl",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.ingest.load_reusable",
       "properties": {}
     },
     {

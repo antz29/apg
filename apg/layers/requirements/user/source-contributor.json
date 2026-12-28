@@ -169,11 +169,6 @@
       "kind": "requires",
       "target": "requirements.requirement.write-gate-decision-tables-pin-no-ingest-and-no-drain",
       "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.whole-base-scope-decision-is-a-unit-table",
-      "properties": {}
     }
   ],
   "in": []

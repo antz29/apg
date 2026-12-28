@@ -67,32 +67,12 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.pre-scan-universe-from-the-previous-database",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.reused-stream-reproduces-every-node",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.scan-reads-the-previous-database-first",
       "properties": {}
     },
     {
       "kind": "requires",
       "target": "requirements.requirement.spec-only-merge-leaves-main-db-stale",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.splice-db-equals-full-rebuild-for-all-tables",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.splice-refused-when-authored-rows-unrepresented",
       "properties": {}
     },
     {
@@ -107,17 +87,32 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.whole-base-delta-matches-the-forced-rebuild",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.language-fact-set-is-the-unit-of-storage",
       "properties": {}
     },
     {
       "kind": "requires",
       "target": "requirements.requirement.scanner-run-spares-other-language-fact-sets",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.spec-only-assembly-equivalence-tests",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-db-equals-full-rebuild-for-all-tables",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.one-file-delta-matches-the-forced-rebuild",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.reused-fact-set-reproduces-every-node",
       "properties": {}
     }
   ],

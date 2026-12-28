@@ -1,0 +1,66 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "store-assembly",
+  "body": "The fact-store graph assembly: it folds every language's current fact set and the authored `apg/layers/**` rows into one full graph, re-resolves unresolved edges against that graph, and publishes `db.lbug` by the full bulk load.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.graph-materialization",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.scan-performance",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.ingest.ingest_with_reuse",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.ingest.ingest_with_tail",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.ingest.materialise_language",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.load.tables.build_load_files",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.load.tables.create_schema",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.load.tables.copy_from",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.session.server.full_load_and_replace",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

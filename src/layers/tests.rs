@@ -3643,7 +3643,7 @@ fn apply_write_delta(
 }
 
 /// A pure stand-in for the session's `query_rows` seam, answering
-/// [`crate::splice::seed::seed_authored_identity_with`]'s authored-digest reads
+/// [`crate::artifacts::probe::seed_authored_identity_with`]'s authored-digest reads
 /// from the in-memory projection: the `Feedback` node-table rows and the
 /// `Feedback -[:Reviews]-> Struct` pair come from the projected rows (with the
 /// Feedback record's fields), every other table/pair answers empty. No
@@ -7378,7 +7378,7 @@ mod int {
                 .contains(&(feedback_fqn.to_string(), store.to_string())),
             "the tree assembly keeps the Reviews edge to the scanned code target"
         );
-        let tree_identity = crate::splice::seed::assembled_authored_identity(&tree_graph);
+        let tree_identity = crate::artifacts::probe::assembled_authored_identity(&tree_graph);
 
         // DB side: the mirror records project into the in-memory projection
         // double (the Feedback row and the Reviews edge), with no database open.
@@ -7398,7 +7398,7 @@ mod int {
             projection.has_edge("Reviews", feedback_fqn, store),
             "the transient write must project the Reviews edge"
         );
-        let db_identity = crate::splice::seed::seed_authored_identity_with(
+        let db_identity = crate::artifacts::probe::seed_authored_identity_with(
             projected_authored_rows(&projection, &records),
         )
         .unwrap();
@@ -7421,7 +7421,7 @@ mod int {
             !partial.has_edge("Reviews", feedback_fqn, store),
             "the control projection carries no Reviews edge"
         );
-        let partial_identity = crate::splice::seed::seed_authored_identity_with(
+        let partial_identity = crate::artifacts::probe::seed_authored_identity_with(
             projected_authored_rows(&partial, &records),
         )
         .unwrap();

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "review-record-lifecycle",
-  "body": "The review record lifecycle: each status transition is an appended event, an explicit removal deletes the items reviewing its target, and a scan deletes the items whose target the delta reports gone.",
+  "body": "The review record lifecycle: each status transition is an appended event, an explicit removal deletes the items reviewing its target, and a scan deletes the items whose target the assembled graph reports departed.",
   "properties": {},
   "out": [
     {

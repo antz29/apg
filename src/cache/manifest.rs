@@ -554,8 +554,8 @@ pub fn walk_files(
             // by `SKIP_DIRS`) but a FILE in a linked worktree; skip exactly that
             // entry. A tracked `.gitignore`/`.gitattributes`/`.gitmodules` is
             // ordinary scanned content — the structural `misc` stream graphs it
-            // — so it MUST stay in the manifest, or the cached/incremental/splice
-            // assemblies drop its File fact and the `misc.` scaffolding.
+            // — so it MUST stay in the manifest, or the full-store assembly
+            // drops its File fact and the `misc.` scaffolding.
             if name == ".git" {
                 continue;
             }

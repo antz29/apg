@@ -26,14 +26,14 @@ test-int = "test tests::int::"
 # `mod e2e` -- so the `e2e::` filter selects them (their libtest paths are
 # `e2e::<test>`, no longer `tests::e2e::<test>`).
 # Thread-bounded to 4: lbug reserves ~8 TiB of virtual address space per
-# `Database` and the heavy crates (e.g. `splice_e2e`) exhaust the process
-# address space at libtest's default parallelism
-# (`Buffer manager exception: Mmap for size 8796093022208 failed`), while they
-# pass at this bound.
+# `Database`, so a binary opening many databases in one process can exhaust
+# the process address space at libtest's default parallelism
+# (`Buffer manager exception: Mmap for size 8796093022208 failed`), while it
+# passes at this bound.
 test-e2e = "test e2e:: -- --ignored --test-threads=4"
 
 # Dev profile (stable since Rust 1.43): keep file/line backtraces while dropping
-# full dependency debug information, so the root crate and its 24 test-target
+# full dependency debug information, so the root crate and its 34 test-target
 # links build and link faster.
 [profile.dev]
 debug = "line-tables-only"

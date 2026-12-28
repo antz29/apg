@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "scan-assembles-the-full-graph-from-the-fact-store",
+  "body": "A scan assembles the full graph from the fact store — all current language fact sets plus the authored rows of `apg/layers/**` — and rebuilds `db.lbug` by the full bulk load.",
+  "properties": {
+    "feature": "scan-full-load-from-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.graph-materialization",
+      "properties": {}
+    }
+  ]
+}

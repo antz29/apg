@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "bicep-e2e-spliced-name-historical",
+  "body": "`file_dependency_edges_survive_full_and_spliced_builds` and its internal `p.step` naming keep the legacy \"spliced\" wording while the test now compares the full-store assembly against a `--force` rebuild; rename them when the plan covers a `function rename`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.bicep_scan_e2e.e2e.file_dependency_edges_survive_full_and_spliced_builds",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

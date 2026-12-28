@@ -11,11 +11,6 @@
       "properties": {}
     },
     {
-      "kind": "implemented-by",
-      "target": "rust.apg.ingest.finalize_delta_graph",
-      "properties": {}
-    },
-    {
       "kind": "realises",
       "target": "domain.service.graph-materialization",
       "properties": {}
@@ -23,6 +18,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.layers.tree.ingest_nodes",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.ingest.finalize_graph",
       "properties": {}
     }
   ],

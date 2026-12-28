@@ -486,7 +486,7 @@ fn seed_fact_rows(main_apg_root: &Path, main_root: &Path, wt_dir: &Path) -> anyh
 /// ordinary scan artifact and still copies) — and the main checkout's
 /// live-session runtime files (`session.lock`, `session-stderr.log`), so the
 /// new worktree is left session-free. Each file is staged through
-/// [`crate::splice::clone_or_copy`] (the seeded `db.lbug` included), so a CoW
+/// [`crate::artifacts::probe::clone_or_copy`] (the seeded `db.lbug` included), so a CoW
 /// clone is used where the filesystem supports one and a byte copy otherwise.
 /// Reads only the `.trans` tree — never the source tree — creates `dst`, and is
 /// a no-op when `src` and `dst` are the same directory.
@@ -519,7 +519,7 @@ fn copy_trans_contents(src: &Path, dst: &Path, top_level: bool) -> anyhow::Resul
         if entry.file_type()?.is_dir() {
             copy_trans_contents(&entry.path(), &to, false)?;
         } else {
-            crate::splice::clone_or_copy(&entry.path(), &to)?;
+            crate::artifacts::probe::clone_or_copy(&entry.path(), &to)?;
         }
     }
     Ok(())

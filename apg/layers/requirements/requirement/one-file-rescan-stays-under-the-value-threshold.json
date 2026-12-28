@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "one-file-rescan-stays-under-the-value-threshold",
-  "body": "A one-file rescan of a netbeans-scale checkout completes under the machine-tolerant 120-second wall limit: only the edited file's language frontend spawns, and the re-emitted scope selects the full load or the splice.",
+  "body": "A one-file rescan of a netbeans-scale checkout completes under the machine-tolerant 120-second wall limit: only the language frontend of the edited file spawns, and the scan assembles the full graph from the fact store and bulk-loads it.",
   "properties": {
     "feature": "one-file-rescan"
   },
@@ -14,13 +14,13 @@
       "properties": {}
     },
     {
-      "kind": "driven-by",
-      "source": "domain.service.incremental-delta-splice",
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
       "properties": {}
     },
     {
-      "kind": "requires",
-      "source": "requirements.user.navigator-agent",
+      "kind": "driven-by",
+      "source": "domain.service.scan-performance",
       "properties": {}
     }
   ]

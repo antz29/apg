@@ -14,6 +14,26 @@
       "kind": "driven-by",
       "target": "requirements.requirement.project-delete-closes-the-worktree-session",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.fast-project-start",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-start-seed-matches-the-tree-authored-sources",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-start-self-heal-keeps-the-seed-fresh",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-start-takes-the-spec-lock-first",
+      "properties": {}
     }
   ],
   "in": [
