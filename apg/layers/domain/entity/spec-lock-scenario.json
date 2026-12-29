@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "spec-lock-scenario",
+  "body": "The hermetic e2e scenario `spec_lock_holder_and_closing_session_complete_without_deadlock` holds the spec lock across a scan racing an idle-closing branch session, a contended transient write, and socket-absence waits.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.socket-absence-wait",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.spec-lock-scenario-session-close",
+      "properties": {}
+    }
+  ]
+}

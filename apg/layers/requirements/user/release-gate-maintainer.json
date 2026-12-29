@@ -39,6 +39,16 @@
       "kind": "requires",
       "target": "requirements.requirement.release-gate-e2e-after-worktree-merge",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.main-e2e-spec-lock-scenario-passes-under-pool-load",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.main-e2e-spec-lock-scenario-closes-test-process-branch-session",
+      "properties": {}
     }
   ],
   "in": []

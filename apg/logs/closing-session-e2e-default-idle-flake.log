@@ -1,0 +1,16 @@
+{"seq":1,"kind":"feedback-opened","sha":"fd337b91b318b33f2e9054f764b8164c397bf1e637503918baab41a7f8acc446","feedback":"closing-session-e2e-default-idle-flake/feedback-1"}
+{"seq":2,"kind":"feedback-actioned","sha":"8ab5b207358bb54225097a3011b22b48b1e4d7df8e8f58214c1b6bffc9c11700","feedback":"closing-session-e2e-default-idle-flake/feedback-1"}
+{"seq":3,"kind":"feedback-resolved","sha":"8ab5b207358bb54225097a3011b22b48b1e4d7df8e8f58214c1b6bffc9c11700","feedback":"closing-session-e2e-default-idle-flake/feedback-1"}
+{"seq":4,"kind":"stamp-issued","sha":"0fe0b51c9ca61ac4399297f627039b00371d7b9f0faf420c47e2acc4b789dac9","name":"lint:requirements","signer":"agent.requirements-reviewer"}
+{"seq":5,"kind":"stamp-issued","sha":"0fe0b51c9ca61ac4399297f627039b00371d7b9f0faf420c47e2acc4b789dac9","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":6,"kind":"stamp-issued","sha":"d7ddb75be53abcd54676eac7a66dadbff6aa2881c5d0d1e7d74c6a75c1b3d146","name":"lint:domain","signer":"agent.domain-reviewer"}
+{"seq":7,"kind":"stamp-issued","sha":"d7ddb75be53abcd54676eac7a66dadbff6aa2881c5d0d1e7d74c6a75c1b3d146","name":"review:domain","signer":"agent.domain-reviewer"}
+{"seq":8,"kind":"stamp-issued","sha":"ffbbdeb6d0a828e7e1deaddfa25368b4f5897372266c7f88cdb9289e8aebfe18","name":"review:solution","signer":"agent.solution-reviewer"}
+{"seq":9,"kind":"stamp-issued","sha":"ffbbdeb6d0a828e7e1deaddfa25368b4f5897372266c7f88cdb9289e8aebfe18","name":"lint:solution","signer":"agent.solution-reviewer"}
+{"seq":10,"kind":"stamp-issued","sha":"e1e7bf6ac749665664a44156a08b1918859f4bfab8dd94f02167e08907060fbd","name":"review:plan-skeleton","signer":"agent.plan-review"}
+{"seq":11,"kind":"stamp-issued","sha":"6ef3aa555577e37de3902d0b64b555909360269f06d8250051b3f3997bfa4707","name":"review:plan-phase-1","signer":"agent.plan-review"}
+{"seq":12,"kind":"stamp-issued","sha":"2e122317f04f814cb5d049ee9d3ba8dc7559818a9bfc6e01042eac54f88c9133","name":"review:plan-holistic","signer":"agent.plan-review"}
+{"seq":13,"kind":"feedback-opened","sha":"72bf0744a1c5266162320d68f360fe221c83e7ff5f3ed7212ad98991c556a88a","feedback":"closing-session-e2e-default-idle-flake/feedback-2"}
+{"seq":14,"kind":"feedback-actioned","sha":"35f7e4e622495c758052a3a93eb828899c75e697a65938efb6690c3d5af1a93f","feedback":"closing-session-e2e-default-idle-flake/feedback-2"}
+{"seq":15,"kind":"feedback-resolved","sha":"35f7e4e622495c758052a3a93eb828899c75e697a65938efb6690c3d5af1a93f","feedback":"closing-session-e2e-default-idle-flake/feedback-2"}
+{"seq":16,"kind":"stamp-issued","sha":"8f678d1a91ea00c0f739caf8cfa806d369f67d5896d874203dd8b7a01aa0f224","name":"review:implementation-phase-1","signer":"agent.implementation-phase-reviewer"}

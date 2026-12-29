@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "spec-lock-scenario-close-preserves-assertions",
+  "body": "The spec-lock scenario session-close changes only the test-process branch session's close timing, leaving the scenario's lock-order refusals, closing-session waits, asserted behaviour and selection membership unchanged.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

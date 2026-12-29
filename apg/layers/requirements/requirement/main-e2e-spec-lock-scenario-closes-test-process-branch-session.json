@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "main-e2e-spec-lock-scenario-closes-test-process-branch-session",
+  "body": "Every branch session a test-process session call (query, transient, or stamp-driven) lazily starts in the scenario closes before the next socket-absence wait completes, so each wait observes the socket unlinked within its 20 s bound.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.release-gate-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.main-e2e-spec-lock-scenario-passes-under-pool-load",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-lock-scenario-session-close",
+      "properties": {}
+    }
+  ]
+}

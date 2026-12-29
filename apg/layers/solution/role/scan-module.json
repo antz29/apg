@@ -447,6 +447,11 @@
       "kind": "is-role",
       "source": "solution.component.scan-equivalence-tests",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.spec-lock-scenario-session-close",
+      "properties": {}
     }
   ]
 }

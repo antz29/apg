@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "test-process-session-idle-timeout",
+  "body": "The idle timeout a test-process-started branch session carries: the session default of 300 seconds, which does not expire within the scenario's 20 s socket-absence wait.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.test-process-branch-session",
+      "properties": {}
+    }
+  ]
+}

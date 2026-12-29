@@ -9,6 +9,11 @@
       "kind": "requires",
       "target": "requirements.requirement.release-gate-e2e-full-green",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.main-e2e-spec-lock-scenario-passes-under-pool-load",
+      "properties": {}
     }
   ],
   "in": []

@@ -1,0 +1,31 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "spec-lock-scenario-session-close",
+  "body": "The spec-lock scenario session-close: it closes every branch session a test-process session call lazily starts in the scenario before the next socket-absence wait, so each wait observes the socket unlinked within its 20 s bound.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.spec_lock_holder_and_closing_session_complete_without_deadlock",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.spec-lock-scenario-session-close",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

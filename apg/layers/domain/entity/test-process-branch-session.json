@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "test-process-branch-session",
+  "body": "A branch session a test-process session call lazily starts during an end-to-end scenario, carrying the session's default idle timeout until the scenario closes it before its next socket-absence wait.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.test-process-session-idle-timeout",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.spec-lock-scenario-session-close",
+      "properties": {}
+    }
+  ]
+}

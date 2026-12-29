@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "socket-absence-wait",
+  "body": "The scenario's socket wait: it polls the layout root's session socket prefix until the socket is present or absent, panics after a 20 s deadline, and settles 300 ms on absence.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.spec-lock-scenario",
+      "properties": {}
+    }
+  ]
+}

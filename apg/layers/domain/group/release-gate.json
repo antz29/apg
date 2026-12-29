@@ -56,6 +56,21 @@
       "kind": "contains",
       "target": "domain.service.e2e-test-checkout-resolution",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.spec-lock-scenario",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.spec-lock-scenario-session-close",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.test-process-branch-session",
+      "properties": {}
     }
   ],
   "in": []

@@ -1,0 +1,33 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "main-e2e-spec-lock-scenario-passes-under-pool-load",
+  "body": "The hermetic end-to-end scenario `spec_lock_holder_and_closing_session_complete_without_deadlock` passes under the end-to-end runner's concurrent pool, so the hermetic gate runs green.",
+  "properties": {
+    "feature": "test-layout"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.main-e2e-spec-lock-scenario-closes-test-process-branch-session",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.release-gate-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.release-gate-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-lock-scenario-session-close",
+      "properties": {}
+    }
+  ]
+}

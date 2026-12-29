@@ -18843,6 +18843,12 @@ mod e2e {
         .unwrap();
         testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
 
+        // The test-process stamp queries and transient write can lazily start
+        // a branch session with the default 300 s idle timeout; close it before
+        // taking specs.lock so scenario 1's wait only sees the scan child's
+        // short-idle session (the guard refuses while specs.lock is held).
+        drop(apg::session::RebuildGuard::acquire(&apg_root).unwrap());
+
         // --- (1) specs.lock-holding command (`apg scan`) while the branch
         // session idle-closes under the held specs.lock; the transient mirror
         // write arrives after the session closed and parks in Active on
@@ -18925,6 +18931,9 @@ mod e2e {
             "the landed mirror must carry the authored PlanPhase 2: {landed:?}"
         );
         testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
+        // Close the branch session the stamp queries may have lazily started
+        // (default 300 s idle timeout) before scenario 2's socket-absence wait.
+        drop(apg::session::RebuildGuard::acquire(&apg_root).unwrap());
 
         // --- (2) lazily-started session as the first database call after the
         // session closed and its socket was unlinked.

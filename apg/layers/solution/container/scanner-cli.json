@@ -506,6 +506,11 @@
       "kind": "contains",
       "target": "solution.component.scan-equivalence-tests",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.spec-lock-scenario-session-close",
+      "properties": {}
     }
   ],
   "in": [

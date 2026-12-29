@@ -1,0 +1,41 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "spec-lock-scenario-session-close",
+  "body": "The capability that closes every branch session a test-process session call lazily starts in the hermetic spec-lock scenario before the next socket-absence wait, so each wait sees the socket unlinked within its 20 s bound.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.main-e2e-spec-lock-scenario-closes-test-process-branch-session",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.main-e2e-spec-lock-scenario-passes-under-pool-load",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.spec-lock-scenario",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.test-process-branch-session",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.spec-lock-scenario-session-close",
+      "properties": {}
+    }
+  ]
+}
