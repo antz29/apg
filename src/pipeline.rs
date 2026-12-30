@@ -1,5 +1,5 @@
 //! The ingest → cleanup → DB-build pipeline: `run_pipeline_impl` (one
-//! full-store assembly, fact recording, and the one full bulk load).
+//! full-store assembly from the fact store, and the one full bulk load).
 //!
 //! A rebuilding scan's full bulk load runs on the worktree's live session's
 //! single connection (`rebuild-scan`); the client assembles the graph and
@@ -20,14 +20,18 @@ use crate::cleanup::{CleanupOptions, cleanup};
 use crate::logging::Log;
 use crate::progress::Progress;
 use crate::scan::temp_dir;
-use crate::{cache, classify, incremental, ingest, load, schema, session, timing};
+use crate::{cache, classify, ingest, load, schema, session, timing};
 
-/// The pipeline's one full-store-assembly entry point: `ingest_with_reuse` over
-/// the emitted `records`, the stored reuse plan and the deferred spec/plan
-/// `tail`, followed by the one full bulk load. `stamps` — the valid
-/// implementation-phase stamp evidence — lands in every `IngestOptions` this
-/// body builds, so the `PlanPhase.completion` verdict is projected on every
-/// scan. Crate-visible so `cmd_scan` can pass a tail through this body.
+/// The pipeline's one full-store-assembly entry point: `ingest_with_tail` over
+/// the caller-resolved shared fact `store` (every stored stream's record and
+/// fact set) plus the passed `records` (the in-process test harness path) and
+/// the deferred spec/plan `tail`, followed by the one full bulk load. `stamps`
+/// — the valid implementation-phase stamp evidence — lands in every
+/// `IngestOptions` this body builds, so the `PlanPhase.completion` verdict is
+/// projected on every scan. Crate-visible so `cmd_scan` can pass a tail through
+/// this body. The store is the scan driver's one resolved handle (contention
+/// named there before any frontend runs); resolving a second one here could
+/// silently drop every stored stream and publish a code-less graph.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pipeline_impl(
     records: impl IntoIterator<Item = schema::Record>,
@@ -35,8 +39,8 @@ pub(crate) fn run_pipeline_impl(
     path_excludes: &[String],
     language: &str,
     config: Option<&classify::ApgConfig>,
-    input: Option<&incremental::PipelineInput>,
     base: Option<&Path>,
+    store: Option<&cache::FactStore>,
     log: &mut Log,
     progress: Option<&mut Progress<'_>>,
     db_config: Option<SystemConfig>,
@@ -55,16 +59,6 @@ pub(crate) fn run_pipeline_impl(
         .filter(|cfg| !cfg.ignore.is_empty())
         .map(|cfg| Gitignore::parse(&cfg.ignore));
     let (mut graph, report) = {
-        // The stored reuse plan's cached facts are spliced into the SAME
-        // in-memory graph, so the assembly is the full fact-merged graph.
-        let reuse_holder;
-        let reuse = match input.and_then(|i| i.reuse.as_ref()) {
-            Some(plan) => {
-                reuse_holder = cache::FactStore::at(plan.store_root.clone()).load();
-                Some(plan.reuse(&reuse_holder))
-            }
-            None => None,
-        };
         let opts = ingest::IngestOptions {
             blacklist,
             language,
@@ -73,7 +67,7 @@ pub(crate) fn run_pipeline_impl(
             ignore: ignore.as_ref(),
             stamps,
         };
-        ingest::ingest_with_reuse(records, &opts, reuse.as_ref(), progress, tail)?
+        ingest::ingest_with_tail(records, &opts, store, progress, tail)?
     };
     log.ln(&format!("Skipped {} blacklisted messages", report.skipped));
     if report.shadowed_modules > 0 {
@@ -110,33 +104,6 @@ pub(crate) fn run_pipeline_impl(
         cleanup_report.unresolved_uses_removed,
         cleanup_report.span_violations_removed,
     ));
-
-    // Record the just-assembled graph back into the shared
-    // content-addressed store (manifest, scan record, per-file fact units, the
-    // portable dep/signature/overload indexes). Recording is a best-effort
-    // cache write — a failure downgrades the next scan to a full scan, never
-    // the current graph.
-    if let Some(input) = input
-        && let Some(store_root) = &input.store_root
-    {
-        // `record` replaces each emitted language's fact set wholesale in its
-        // one transaction from the complete graph — the scan driver calls it
-        // alone and never a separate replacement transaction.
-        match incremental::record(
-            store_root,
-            &input.cache_key,
-            &input.scan_root,
-            &graph,
-            &input.manifest,
-            &input.sha,
-            &input.targets_rel,
-            false,
-        ) {
-            Ok(()) => log.ln("[scan] content-addressed facts recorded"),
-            Err(err) if crate::cache::store::is_contention(&err) => return Err(err),
-            Err(e) => log.ln(&format!("[scan] fact recording skipped: {e:#}")),
-        }
-    }
 
     // Ingest-assembly ends here; the full DB load below is the db-load phase.
     let ingest_assembly = assembly_start.elapsed();

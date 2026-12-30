@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "direct-child-claim-key-hyphenated-only",
+  "body": "declared_streams parses the direct-child claim flag only from the hyphenated JSON key `direct-child` (the spec's claim field name), so a stream emitting the snake_case `direct_child` key is silently read as false. Upgrade by accepting the snake_case spelling too, or by refusing an unknown claim key, if a claim source ever emits it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.frontends.declared_streams",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -5,6 +5,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::schema::Record;
+
 pub(crate) fn file_basename(file: &str) -> String {
     std::path::Path::new(file)
         .file_name()
@@ -121,6 +123,61 @@ pub fn repo_relative_identity(base: &Path, path: &str) -> String {
         return String::new();
     }
     out.join("/")
+}
+
+/// Rewrites one path-bearing fact field from the recorded identity base `from`
+/// to the current base `to`: an absolute path under `from` keeps its relative
+/// tail under `to`, a base-fused identity (`/from.Ns[.Sub…]`) keeps its `.Ns`
+/// tail under `to`, and a relative/dotted identity or a path outside `from` is
+/// left unchanged (never guessed).
+fn reanchor_path(from: &Path, to: &Path, value: &str) -> String {
+    let p = Path::new(value);
+    if !p.is_absolute() {
+        return value.to_string();
+    }
+    if let Ok(rel) = p.strip_prefix(from) {
+        if rel.as_os_str().is_empty() {
+            return to.to_string_lossy().into_owned();
+        }
+        return to.join(rel).to_string_lossy().into_owned();
+    }
+    match base_fused_tail(from, p) {
+        Some(tail) => format!("{}.{tail}", to.to_string_lossy()),
+        None => value.to_string(),
+    }
+}
+
+/// Re-anchors a stored fact stream recorded under identity base `from` to the
+/// current identity base `to`, so the facts render the same checkout-independent
+/// identities at ingest. A relative/dotted module identity, a path outside
+/// `from`, an empty base (the pass-through sentinel), or a same-base stream is
+/// left untouched.
+pub fn reanchor_facts(facts: &mut [Record], from: &Path, to: &Path) {
+    if from.as_os_str().is_empty() || to.as_os_str().is_empty() || from == to {
+        return;
+    }
+    for fact in facts {
+        match fact {
+            Record::Module { fqn } => *fqn = reanchor_path(from, to, fqn),
+            Record::Struct { parent, path, .. } => {
+                *parent = reanchor_path(from, to, parent);
+                *path = reanchor_path(from, to, path);
+            }
+            Record::Function {
+                parent, file, path, ..
+            } => {
+                *parent = reanchor_path(from, to, parent);
+                *file = reanchor_path(from, to, file);
+                *path = reanchor_path(from, to, path);
+            }
+            Record::File { path, parent, .. } => {
+                *path = reanchor_path(from, to, path);
+                *parent = reanchor_path(from, to, parent);
+            }
+            Record::Agent { path, .. } => *path = reanchor_path(from, to, path),
+            _ => {}
+        }
+    }
 }
 
 /// Renders a module's canonical FQN by rooting its frontend-emitted dotted

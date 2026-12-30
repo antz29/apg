@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "zero-target-roster-e2e-empty-commit-trigger",
-  "body": "The zero-target trigger is an empty commit (HEAD advances, manifest unchanged), the real incremental verdict with an empty delta. If the fast path ever starts treating HEAD-only movement as fresh, the `[scan] incremental: 0 target file(s)` pin fails loudly rather than silently passing — intentional, no upgrade.",
+  "body": "The `zero_target_incremental_scan_keeps_the_agent_roster_without_duplicates` scenario drives its changed-tree scan with an untracked `notes.txt` (a non-source content change) rather than an empty commit: under the content-key freshness model an empty commit leaves the content key unchanged, so the scan takes the fast path. The misc-only change targets the `misc` stream and skips the `agent` stream, whose stored fact set supplies the single roster row. Upgrade — if the content-key model starts treating an empty commit as stale, or the misc claim stops owning the untracked file, the scenario's spawn assertions fail loudly.",
   "properties": {},
   "out": [
     {

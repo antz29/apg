@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scanner-run-drops-superseded-fact-entries",
-  "body": "A scanner run for language L drops every entry of L's superseded fact set, so no superseded L unit, scaffolding or ref survives the run.",
+  "body": "A scanner run for language L drops every entry of L's superseded record and fact set, so no superseded L fact survives the run.",
   "properties": {
     "feature": "scan-store-per-language-facts"
   },

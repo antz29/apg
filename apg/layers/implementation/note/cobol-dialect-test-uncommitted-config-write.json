@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "cobol-dialect-test-uncommitted-config-write",
+  "body": "The cobol2002 cache-key e2e rewrites `frontends.cobol.dialect` in `apg/config.json` as an uncommitted working-tree edit, matching the file's existing `cobol_config` helper. Upgrade — commit the config change as a step of the fixture if the write-through model later requires a committed config for targeting or fast-path freshness (an uncommitted edit would then stale the graph or read as a working-tree difference).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.cobol_scan_e2e.e2e.std_cobol2002_changes_the_cache_key",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

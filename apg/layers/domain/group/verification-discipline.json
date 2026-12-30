@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "verification-discipline",
+  "body": "The staged verification discipline of a change-set: a task's targeted relevant tests, the phase-end hermetic gate, and the pre-merge full e2e gate that closes the change-set.",
+  "properties": {
+    "attribute": "core",
+    "root": "verification-gate"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.service.staged-gate-discipline",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.verification-gate",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 
 	"golang.org/x/tools/go/packages"
@@ -13,7 +14,20 @@ import (
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--list-globs" {
-		fmt.Fprintln(os.Stdout, `{"streams":[{"language":"go","globs":["*.go"],"residual":false}]}`)
+		version := ""
+		if info, ok := debug.ReadBuildInfo(); ok {
+			version = info.Main.Version
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"streams": []map[string]any{{
+				"language":     "go",
+				"globs":        []string{"*.go"},
+				"residual":     false,
+				"triggers":     []string{"go.mod", "go.work"},
+				"version":      version,
+				"direct-child": false,
+			}},
+		})
 		return
 	}
 	if len(os.Args) < 2 {

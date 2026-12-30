@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "agent-list-globs-runtime-output-unverified",
+  "body": "The agent frontend's `--list-globs` claim is emitted with `concat!` and `env!(\"CARGO_PKG_VERSION\")`, but the built `agentfrontend --list-globs` runtime output is not exercised — direct execution of the built binary and `cargo run` are denied by the shell grant, and no agentlib test asserts the claim (the flag exits the process) — so the emitted JSON is verified by compile/source inspection only. Upgrade by adding a granted e2e `--list-globs` assertion or a runtime execution check when the claim output must be guarded.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.agentfrontend.parse_args",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

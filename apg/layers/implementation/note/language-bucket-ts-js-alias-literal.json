@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "language-bucket-ts-js-alias-literal",
+  "body": "The `language_bucket` spawn selector maps the `js` claim stream onto the `ts` installed-artifact bucket through a literal match rather than deriving the alias from the frontend command; upgrade by deriving the bucket from the installed artifact's command when a second multi-id artifact gains an alias.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.frontends.language_bucket",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

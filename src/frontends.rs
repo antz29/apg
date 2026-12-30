@@ -9,7 +9,6 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::classify;
-use crate::incremental;
 use crate::logging::{Log, tail_of};
 
 /// Directory holding the built scanner frontends. Resolution order:
@@ -235,7 +234,9 @@ pub fn frontend_cmd(language: &str) -> Option<String> {
 
 /// One claim stream a frontend declares through `--list-globs`: its scan
 /// language id, whether it is the structural residual `*` stream, and its
-/// simple lower-case globs over the repo-relative path.
+/// simple lower-case globs over the repo-relative path, plus the trigger paths
+/// whose change re-targets the stream, the scanner's package version, and the
+/// optional direct-child glob flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredStream {
     /// The stream's scan language id (a code language, `agent`, or a structural
@@ -245,12 +246,18 @@ pub struct DeclaredStream {
     pub residual: bool,
     /// The declared globs, in the frontend's declared order.
     pub globs: Vec<String>,
+    /// Trigger paths (repo-relative) whose change re-targets this stream.
+    pub triggers: Vec<String>,
+    /// The scanner's own package version.
+    pub version: String,
+    /// True when `*` matches a single path segment and never `/`.
+    pub direct_child: bool,
 }
 
 /// The claim a base-set file's highest-precedence matching owner holds: a code
 /// frontend, then the agent frontend, then an explicit structural format, then
-/// the structural residual `*`. The core stays silent for the first three and
-/// warns for the last two.
+/// the structural residual `*`, resolved through [`claiming_stream`]. The core
+/// stays silent for the first three and warns for the last two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimOwner {
     /// A non-residual, non-`agent` stream (a code language) claims the path.
@@ -266,6 +273,21 @@ pub enum ClaimOwner {
 }
 
 impl ClaimOwner {
+    /// The claim class of `stream`'s declared claim: a residual stream claims
+    /// only unmatched paths, the agent frontend is its own class, an explicit
+    /// structural format its own, and every other stream is code.
+    pub fn of_stream(stream: &DeclaredStream) -> ClaimOwner {
+        if stream.residual {
+            ClaimOwner::Residual
+        } else if stream.language == "agent" {
+            ClaimOwner::Agent
+        } else if classify::is_structural_language(&stream.language) {
+            ClaimOwner::Structural
+        } else {
+            ClaimOwner::Code
+        }
+    }
+
     /// True when the owner claims the path explicitly (a code frontend, the
     /// agent frontend, or an explicit structural format), so no warning is due;
     /// false for the wildcard-only and unclaimed leftovers the core warns about.
@@ -275,6 +297,54 @@ impl ClaimOwner {
             ClaimOwner::Code | ClaimOwner::Agent | ClaimOwner::Structural
         )
     }
+}
+
+/// Parse one declared stream object from a frontend's `--list-globs` JSON:
+/// `language` (required), `globs`, `residual`, `triggers`, `version` and
+/// `direct-child`, with absent fields defaulting to empty/false. Pure — no I/O.
+pub fn parse_declared_stream(stream: &serde_json::Value) -> Option<DeclaredStream> {
+    let language = stream.get("language").and_then(|v| v.as_str())?;
+    let residual = stream
+        .get("residual")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let globs = stream
+        .get("globs")
+        .and_then(|v| v.as_array())
+        .map(|globs| {
+            globs
+                .iter()
+                .filter_map(|glob| glob.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let triggers = stream
+        .get("triggers")
+        .and_then(|v| v.as_array())
+        .map(|triggers| {
+            triggers
+                .iter()
+                .filter_map(|trigger| trigger.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let version = stream
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let direct_child = stream
+        .get("direct-child")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Some(DeclaredStream {
+        language: language.to_string(),
+        residual,
+        globs,
+        triggers,
+        version,
+        direct_child,
+    })
 }
 
 /// Enumerate every installed frontend's declared claim by spawning it once with
@@ -320,70 +390,218 @@ pub fn declared_streams() -> Vec<DeclaredStream> {
             continue;
         };
         for stream in declared {
-            let Some(language) = stream.get("language").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let residual = stream
-                .get("residual")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let globs = stream
-                .get("globs")
-                .and_then(|v| v.as_array())
-                .map(|globs| {
-                    globs
-                        .iter()
-                        .filter_map(|glob| glob.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            streams.push(DeclaredStream {
-                language: language.to_string(),
-                residual,
-                globs,
-            });
+            if let Some(parsed) = parse_declared_stream(stream) {
+                streams.push(parsed);
+            }
         }
     }
     streams
 }
 
-/// Classify the claim `streams` hold over a repo-relative base-set path at the
-/// code > agent > explicit-structural > residual precedence. Matching is the
-/// core [`classify::matches_glob`] dialect (`*` spans `/`, `?` one char)
-/// applied case-insensitively, because the frontends declare simple lower-case
-/// globs.
-pub fn claim_owner(path: &str, streams: &[DeclaredStream]) -> ClaimOwner {
-    let path = path.to_ascii_lowercase();
-    let (mut code, mut agent, mut structural, mut residual) = (false, false, false, false);
-    for stream in streams {
-        if !stream
-            .globs
-            .iter()
-            .any(|glob| classify::matches_glob(&glob.to_ascii_lowercase(), &path))
-        {
+/// Validate the claims enumerated from every installed frontend's `--list-globs`
+/// declarations. A duplicate `language` id declared by two streams is refused
+/// with `Err`, naming the duplicated id and both declarations. Overlapping
+/// explicit claims — two non-residual streams whose globs can match the same
+/// path (case-insensitively, honouring each stream's `direct-child` flag) — are
+/// never a silent double claim: each conflicting pair is returned as a visible
+/// report line in `Ok`. Residual claims are excluded from overlap reporting
+/// because the residual claims only unmatched paths. Pure — no I/O.
+pub fn validate_claims(streams: &[DeclaredStream]) -> Result<Vec<String>, String> {
+    let mut seen: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for (index, stream) in streams.iter().enumerate() {
+        if let Some(previous) = seen.insert(stream.language.as_str(), index) {
+            let first = &streams[previous];
+            return Err(format!(
+                "duplicate language id `{}` declared by two scanners (declaration #{} globs {:?} version {:?}, declaration #{} globs {:?} version {:?})",
+                stream.language,
+                previous + 1,
+                first.globs,
+                first.version,
+                index + 1,
+                stream.globs,
+                stream.version,
+            ));
+        }
+    }
+
+    // Whether two claim globs can both match some path, by a product-NFA
+    // reachability over positions in the two globs (literals, `?` any char,
+    // `*` any run; `direct-child` bars `/` from a `*` run).
+    fn globs_overlap(a: &str, direct_a: bool, b: &str, direct_b: bool) -> bool {
+        let a: Vec<char> = a.to_ascii_lowercase().chars().collect();
+        let b: Vec<char> = b.to_ascii_lowercase().chars().collect();
+        let mut alphabet: Vec<char> = Vec::new();
+        for c in a.iter().chain(b.iter()) {
+            if *c != '*' && *c != '?' && !alphabet.contains(c) {
+                alphabet.push(*c);
+            }
+        }
+        // One representative "any other character" so `?` and `*` can pair up
+        // on a character neither glob names.
+        let mut other = char::from_u32(1).expect("U+0001 is a char");
+        while alphabet.contains(&other) {
+            let next = other as u32 + 1;
+            other = char::from_u32(next).unwrap_or('\u{10fffe}');
+        }
+        alphabet.push(other);
+
+        let advance = |pattern: &[char], i: usize, c: char, direct: bool| -> Vec<usize> {
+            if i >= pattern.len() {
+                return Vec::new();
+            }
+            match pattern[i] {
+                '*' if !(direct && c == '/') => vec![i],
+                '?' => vec![i + 1],
+                pc if pc == c => vec![i + 1],
+                _ => Vec::new(),
+            }
+        };
+
+        let mut visited = std::collections::BTreeSet::new();
+        let mut stack = vec![(0usize, 0usize)];
+        while let Some((i, j)) = stack.pop() {
+            if !visited.insert((i, j)) {
+                continue;
+            }
+            if i == a.len() && j == b.len() {
+                return true;
+            }
+            if i < a.len() && a[i] == '*' {
+                stack.push((i + 1, j));
+            }
+            if j < b.len() && b[j] == '*' {
+                stack.push((i, j + 1));
+            }
+            for &c in &alphabet {
+                let next_a = advance(&a, i, c, direct_a);
+                if next_a.is_empty() {
+                    continue;
+                }
+                let next_b = advance(&b, j, c, direct_b);
+                for &ni in &next_a {
+                    for &nj in &next_b {
+                        stack.push((ni, nj));
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    let mut reports = Vec::new();
+    for (index, stream) in streams.iter().enumerate() {
+        if stream.residual {
             continue;
         }
-        if stream.residual {
-            residual = true;
-        } else if stream.language == "agent" {
-            agent = true;
-        } else if classify::is_structural_language(&stream.language) {
-            structural = true;
-        } else {
-            code = true;
+        for other in streams.iter().skip(index + 1).filter(|s| !s.residual) {
+            let conflict = stream.globs.iter().find_map(|glob| {
+                other
+                    .globs
+                    .iter()
+                    .find(|other_glob| {
+                        globs_overlap(glob, stream.direct_child, other_glob, other.direct_child)
+                    })
+                    .map(|other_glob| (glob, other_glob))
+            });
+            if let Some((glob, other_glob)) = conflict {
+                reports.push(format!(
+                    "overlapping explicit claims: `{}` (glob `{glob}`) and `{}` (glob `{other_glob}`) both match a path",
+                    stream.language, other.language
+                ));
+            }
         }
     }
-    if code {
-        ClaimOwner::Code
-    } else if agent {
-        ClaimOwner::Agent
-    } else if structural {
-        ClaimOwner::Structural
-    } else if residual {
-        ClaimOwner::Residual
-    } else {
-        ClaimOwner::Unclaimed
+    Ok(reports)
+}
+
+/// Classify the claim `streams` hold over a repo-relative base-set path at the
+/// code > agent > explicit-structural > residual precedence by resolving the
+/// winning stream through [`claiming_stream`], so the residual claims only
+/// unmatched paths and each stream's `direct_child` flag is honoured.
+pub fn claim_owner(path: &str, streams: &[DeclaredStream]) -> ClaimOwner {
+    match claiming_stream(path, streams) {
+        None => ClaimOwner::Unclaimed,
+        Some(stream) => ClaimOwner::of_stream(stream),
     }
+}
+
+/// A claim set with its globs lowercased once: resolving many paths against
+/// the same claims does not re-lowercase every glob per path.
+pub(crate) struct ClaimIndex<'a> {
+    streams: &'a [DeclaredStream],
+    globs: Vec<Vec<String>>,
+    classes: Vec<u8>,
+}
+
+impl<'a> ClaimIndex<'a> {
+    pub(crate) fn new(streams: &'a [DeclaredStream]) -> Self {
+        ClaimIndex {
+            streams,
+            globs: streams
+                .iter()
+                .map(|stream| {
+                    stream
+                        .globs
+                        .iter()
+                        .map(|glob| glob.to_ascii_lowercase())
+                        .collect()
+                })
+                .collect(),
+            classes: streams
+                .iter()
+                .map(|stream| {
+                    if stream.language == "agent" {
+                        1
+                    } else if classify::is_structural_language(&stream.language) {
+                        2
+                    } else {
+                        0
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    fn matches(&self, index: usize, path_lower: &str) -> bool {
+        let stream = &self.streams[index];
+        self.globs[index]
+            .iter()
+            .any(|glob| classify::matches_claim_glob(glob, path_lower, stream.direct_child))
+    }
+
+    pub(crate) fn claiming_stream(&self, path: &str) -> Option<&'a DeclaredStream> {
+        let path_lower = path.to_ascii_lowercase();
+        self.claiming_stream_lower(&path_lower)
+    }
+
+    pub(crate) fn claiming_stream_lower(&self, path_lower: &str) -> Option<&'a DeclaredStream> {
+        self.streams
+            .iter()
+            .enumerate()
+            .filter(|(index, stream)| !stream.residual && self.matches(*index, path_lower))
+            .min_by_key(|(index, _)| self.classes[*index])
+            .map(|(_, stream)| stream)
+            .or_else(|| {
+                self.streams
+                    .iter()
+                    .enumerate()
+                    .find(|(index, stream)| stream.residual && self.matches(*index, path_lower))
+                    .map(|(_, stream)| stream)
+            })
+    }
+}
+
+/// Resolve a repo-relative path to its owning declared stream at the
+/// code > agent > explicit-structural > residual precedence: the residual
+/// stream claims only paths no explicit stream matches, and each stream's
+/// claim globs match case-insensitively honouring its `direct_child` flag
+/// ([`classify::matches_claim_glob`]). Within one precedence class the
+/// earliest matching stream in `streams` order wins. Pure — no I/O.
+pub fn claiming_stream<'a>(
+    path: &str,
+    streams: &'a [DeclaredStream],
+) -> Option<&'a DeclaredStream> {
+    ClaimIndex::new(streams).claiming_stream(path)
 }
 
 /// Short, language-specific opaque-id prefix (`--id-prefix`) so ids stay
@@ -431,87 +649,38 @@ pub fn id_prefix_for(language: &str) -> &'static str {
     }
 }
 
-/// The target-language bucket a **scan language id** (or an
-/// `incremental::language_of` token) belongs to.
+/// The installed-scanner-artifact bucket a **claim stream id** belongs to.
 ///
-/// The unified JS/TS frontend runs under TWO scan ids (`ts` and `js`) for ONE
-/// artifact (`frontend_cmd` maps both to the same `tsfrontend`), while
-/// `incremental::language_of` renders a single `"ts"` token for every
-/// `.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs` file. A JS-only repo's `"js"` id
-/// must therefore compare against the `"ts"` bucket; every other id is its own
-/// bucket. `language_of` itself stays stable — it cannot know which of the two
-/// ids the repo is scanning under.
+/// A claim stream id is the `language` a scanner declares through `--list-globs`
+/// (the [`DeclaredStream`]'s language). The unified JS/TS scanner artifact
+/// serves two stream ids (`ts` and `js`, `frontend_cmd` maps both to the same
+/// `tsfrontend`), so a `js` claim buckets to `"ts"`, the artifact's canonical
+/// id. Every other claim stream id names its own stream and is its own bucket:
+/// the bundled structural scanner's per-format ids (`md`, `sh`, …, `misc`) are
+/// distinct claims selected per spawn by `--stream <id>`, so they do not
+/// collapse to their shared artifact.
 ///
-/// This is the shared bucket for every per-language comparison: the
-/// per-language spawn verdict ([`should_spawn_language`]), the changed and
-/// present language sets ([`changed_languages`] and `present_languages`), the
-/// skipped-language reuse plan (`incremental::prepare`'s configured-vs-observed
-/// language sets), and the full-store assembly's target-language scope
-/// (`scan::cmd_scan`'s changed-tree spawn selection). Compare buckets, never
-/// raw scan ids, so a `js` scan and a `ts` target name the same language.
-pub fn language_bucket(scan_language: &str) -> &str {
-    match scan_language {
+/// This is the bucket the per-language spawn verdict
+/// ([`should_spawn_language`]) compares: compare buckets, never raw stream ids,
+/// so a `js` stream and a `ts` target name the same installed scanner.
+pub fn language_bucket(claim_stream: &str) -> &str {
+    match claim_stream {
         "js" => "ts",
         other => other,
     }
 }
 
-/// The set of scan language ids a changed or removed path set selects: every
-/// path maps through [`incremental::language_of`] and, when it names a
-/// frontend build manifest, [`incremental::manifest_language`], each bucketed
-/// by [`language_bucket`] and deduplicated. Pure — no I/O; relative paths in,
-/// scan language ids out.
-pub fn changed_languages(
-    changed_rel: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeSet<String> {
-    let mut languages = std::collections::BTreeSet::new();
-    for rel in changed_rel {
-        languages.insert(language_bucket(incremental::language_of(rel)).to_string());
-        if let Some(manifest) = incremental::manifest_language(rel) {
-            languages.insert(language_bucket(manifest).to_string());
-        }
-    }
-    languages
-}
-
-/// The set of scan language ids the tree's present files select: every path
-/// maps through [`incremental::language_of`] and, when it names a frontend
-/// build manifest, [`incremental::manifest_language`], each bucketed by
-/// [`language_bucket`] and deduplicated. Pure — no I/O; relative paths in,
-/// scan language ids out. A first or forced scan has no changed set to diff,
-/// so it selects the installed frontends whose language has a present file.
-pub fn present_languages<'a>(
-    present_rel: impl IntoIterator<Item = &'a String>,
-) -> std::collections::BTreeSet<String> {
-    let mut languages = std::collections::BTreeSet::new();
-    for rel in present_rel {
-        languages.insert(language_bucket(incremental::language_of(rel)).to_string());
-        if let Some(manifest) = incremental::manifest_language(rel) {
-            languages.insert(language_bucket(manifest).to_string());
-        }
-    }
-    languages
-}
-
-/// The per-language frontend spawn verdict.
+/// The per-stream frontend spawn verdict.
 ///
-/// A **warm-complete** hit — the shared store already holds a complete recorded
-/// scan for exactly this HEAD — is a pure reuse, not a scan: no frontend runs
-/// and the recorded row is re-assembled instead. Otherwise the language spawns
-/// exactly when its bucket ([`language_bucket`]) is in `target_languages` — the
-/// changed-tree target languages ([`changed_languages`]) or, on a first or
-/// forced scan, the present-file languages ([`present_languages`]). A language
-/// outside the target set is unchanged and skipped. Pure — no filesystem, git
-/// or database access.
+/// A claim stream spawns exactly when its installed-artifact bucket
+/// ([`language_bucket`]) is in the per-stream target set the scan driver
+/// selected. A stream outside the target set is unchanged and skipped. Pure —
+/// no filesystem, git or database access.
 pub fn should_spawn_language(
-    language: &str,
+    claim_stream: &str,
     target_languages: &std::collections::BTreeSet<String>,
-    warm_complete: bool,
 ) -> bool {
-    if warm_complete {
-        return false;
-    }
-    let bucket = language_bucket(language);
+    let bucket = language_bucket(claim_stream);
     target_languages
         .iter()
         .any(|target| language_bucket(target) == bucket)
@@ -600,8 +769,8 @@ impl OrderedSpools {
             .filter_map(|(l, s)| s.as_deref().map(|p| (l.as_str(), p)))
     }
 
-    /// The present spools as an owned `Vec` in `languages` order — the shape
-    /// [`crate::scan::scanner_records`] consumes.
+    /// The present spools as an owned `Vec` in `languages` order — exactly one
+    /// stream per language that produced one.
     pub fn streams_owned(&self) -> Vec<(String, PathBuf)> {
         self.streams()
             .map(|(l, p)| (l.to_string(), p.to_path_buf()))
@@ -964,7 +1133,8 @@ type SpawnOutcome = (
 /// order** (never completion order), and the returned per-language outcomes
 /// (spool / failure plus each spawn's elapsed time) are likewise in canonical
 /// `languages` order. Every language handed in runs — there is no per-language
-/// or per-file selection here; the warm-complete zero-spawn gate is the caller's.
+/// or per-file selection here; the caller selects the target stream set through
+/// [`should_spawn_language`] over [`language_bucket`]'s per-stream claim buckets.
 #[allow(clippy::too_many_arguments)]
 pub fn run_frontend_batches(
     languages: &[String],

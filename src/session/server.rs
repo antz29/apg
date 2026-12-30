@@ -1061,9 +1061,11 @@ impl<I: SessionIo> SessionServer<I> {
     /// (result null, no rows/columns) only after the durable drain has
     /// committed every pending write, the session has reached `Closed`, and
     /// both its held lbug handle (`handle.take()`) and its `session.lock`
-    /// (when one was acquired) were released. A `close` that reaches the Closing
-    /// incoming-drain loop is answered by the `close` dispatch arm with one
-    /// `ok` line and no second transition.
+    /// (when one was acquired) were released. `run` then waits (bounded) until
+    /// the connection thread has written that reply, so the close `ok` is
+    /// delivered before `run` returns and the socket is unlinked. A `close`
+    /// that reaches the Closing incoming-drain loop is answered by the `close`
+    /// dispatch arm with one `ok` line and no second transition.
     ///
     /// The Active session holds no `session.lock`: a rebuild guard takes
     /// `session.lock` first and sends `close` while holding it, so the Closing
@@ -1095,7 +1097,7 @@ impl<I: SessionIo> SessionServer<I> {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixStream;
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::thread;
 
         let mut state = LifecycleState::Starting;
@@ -1103,7 +1105,14 @@ impl<I: SessionIo> SessionServer<I> {
 
         let wake_addr = listener.local_addr()?;
         let closing = Arc::new(AtomicBool::new(false));
-        let serve_stream = |stream: UnixStream, requests: mpsc::Sender<QueuedRequest>| {
+        // Counts close replies whose connection thread has not yet written
+        // them out; `run` waits (bounded) for it to reach zero before
+        // returning, so the close `ok` is on the wire before the socket is
+        // unlinked and the process exits.
+        let pending_close_replies = Arc::new(AtomicUsize::new(0));
+        let serve_stream = |stream: UnixStream,
+                            requests: mpsc::Sender<QueuedRequest>,
+                            pending_close_replies: Arc<AtomicUsize>| {
             let Ok(mut reader) = stream.try_clone().map(BufReader::new) else {
                 return;
             };
@@ -1115,8 +1124,10 @@ impl<I: SessionIo> SessionServer<I> {
                     Ok(0) | Err(_) => return,
                     Ok(_) => {}
                 }
+                let mut close_reply = false;
                 let reply = match protocol::decode_request(&line) {
                     Ok(request) => {
+                        let is_close = request.operation == "close";
                         let (responder, responses) = mpsc::channel();
                         if requests.send((request, responder)).is_err() {
                             return;
@@ -1125,8 +1136,16 @@ impl<I: SessionIo> SessionServer<I> {
                         // reply, e.g. while Closing) ends this connection so
                         // the caller sees a stream end and retries.
                         match responses.recv() {
-                            Ok(replies) => replies,
-                            Err(_) => return,
+                            Ok(replies) => {
+                                close_reply = is_close;
+                                replies
+                            }
+                            Err(_) => {
+                                if is_close {
+                                    pending_close_replies.fetch_sub(1, Ordering::SeqCst);
+                                }
+                                return;
+                            }
                         }
                     }
                     Err(err) => vec![protocol::Response {
@@ -1139,16 +1158,27 @@ impl<I: SessionIo> SessionServer<I> {
                 };
                 for response in reply {
                     let Ok(encoded) = protocol::encode_response(&response) else {
+                        if close_reply {
+                            pending_close_replies.fetch_sub(1, Ordering::SeqCst);
+                        }
                         return;
                     };
                     if writer.write_all(encoded.as_bytes()).is_err() {
+                        if close_reply {
+                            pending_close_replies.fetch_sub(1, Ordering::SeqCst);
+                        }
                         return;
                     }
+                }
+                if close_reply {
+                    let _ = writer.flush();
+                    pending_close_replies.fetch_sub(1, Ordering::SeqCst);
                 }
             }
         };
 
         let accept_closing = Arc::clone(&closing);
+        let accept_pending_close_replies = Arc::clone(&pending_close_replies);
         let requests = self.requests.clone();
         let accept_handle = thread::spawn(move || {
             for stream in listener.incoming() {
@@ -1157,7 +1187,8 @@ impl<I: SessionIo> SessionServer<I> {
                     break;
                 }
                 let requests = requests.clone();
-                thread::spawn(move || serve_stream(stream, requests));
+                let pending_close_replies = Arc::clone(&accept_pending_close_replies);
+                thread::spawn(move || serve_stream(stream, requests, pending_close_replies));
             }
         });
 
@@ -1201,6 +1232,7 @@ impl<I: SessionIo> SessionServer<I> {
                     // accept thread stops accepting and the Closing sequence
                     // drains; its responder is answered after `Closed`.
                     closing.store(true, Ordering::SeqCst);
+                    pending_close_replies.fetch_add(1, Ordering::SeqCst);
                     close_responder = Some(responder);
                     break;
                 }
@@ -1275,6 +1307,9 @@ impl<I: SessionIo> SessionServer<I> {
         }
         fire_closing_drain_hook()?;
         while let Ok((request, responder)) = self.incoming.try_recv() {
+            if request.operation == "close" {
+                pending_close_replies.fetch_add(1, Ordering::SeqCst);
+            }
             if !takes_spec_lock(&request) {
                 let responses = self.dispatch(&request);
                 let _ = responder.send(responses);
@@ -1323,6 +1358,16 @@ impl<I: SessionIo> SessionServer<I> {
                 rows: Vec::new(),
                 columns: Vec::new(),
             }]);
+        }
+        // Wait (bounded) until every connection thread answering a close
+        // request has written its terminal response, so `run` returns — and
+        // `serve_worktree_with_lock` unlinks the socket — only after the
+        // close `ok` is on the wire.
+        let close_wait_deadline = Instant::now() + Duration::from_secs(5);
+        while pending_close_replies.load(Ordering::SeqCst) > 0
+            && Instant::now() < close_wait_deadline
+        {
+            thread::sleep(Duration::from_millis(1));
         }
         Ok(())
     }

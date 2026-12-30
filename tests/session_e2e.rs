@@ -852,7 +852,33 @@ mod e2e {
             ),
             "1"
         );
-        close_live_session(&main_apg, Duration::from_secs(10));
+        // Close the live main session through the session wire and require
+        // its `ok` reply to reach the client: the closing session delivers
+        // the response before EOF, never exhausting the client retry with
+        // `session closed before the response completed`.
+        assert!(
+            live_session_attached(&main_apg),
+            "the post-rebuild validation span leaves a live main session to close"
+        );
+        let close = apg::session::protocol::Request {
+            operation: "close".to_string(),
+            args: serde_json::Value::Null,
+            caller: serde_json::Value::Null,
+            durable: false,
+        };
+        let responses = apg::session::request(&main_apg, &close).unwrap_or_else(|e| {
+            let message = format!("{e:#}");
+            assert!(
+                !message.contains("session closed before the response completed"),
+                "the closing main session must deliver its close `ok` before EOF, never exhaust the client retry: {message}"
+            );
+            panic!("close request to the closing main session failed: {message}");
+        });
+        assert!(
+            responses.iter().any(|r| r.status == "ok"),
+            "the closing main session must answer the close request with `ok`: {responses:?}"
+        );
+        wait_for_idle_close(&main_apg, Duration::from_secs(10));
         apg::testutil::remove(&repo);
     }
 

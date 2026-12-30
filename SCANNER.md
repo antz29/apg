@@ -38,8 +38,39 @@ Invoked alone with `--list-globs`, a scanner prints one JSON object and exits 0
 without scanning:
 
 ```json
-{"streams":[{"language":"go","globs":["**/*.go"],"residual":false}]}
+{"streams":[{"language":"go","globs":["*.go"],"residual":false,"triggers":["go.mod","go.work"],"version":"1.2.3","direct-child":false}]}
 ```
+
+Each `streams` entry declares one stream:
+
+- **`language`** — required. The stream's scan language id; a stream object
+  without it is ignored, and it is the id `--stream <id>` selects.
+- **`globs`** — array of repo-relative path globs the stream claims. Absent
+  means empty. Matching is case-insensitive: `*` matches any run of characters
+  including `/`, and `?` matches one character. With `direct-child: true`, `*`
+  matches a single path segment and never `/`.
+- **`residual`** — boolean, default `false`. A residual stream (`globs: ["*"]`)
+  claims only paths no explicit stream matches.
+- **`triggers`** — array of repo-relative paths whose change re-targets the
+  stream. Absent means empty; matched with the same dialect and `direct-child`
+  flag.
+- **`version`** — the scanner's own package version, default `""`. It is
+  recorded with the stream's facts and compared for re-targeting and staleness.
+- **`direct-child`** — optional boolean, default `false`. When true, `*` matches
+  a single path segment and never `/`; `?` still matches one character.
+
+The core spawns each installed frontend once per distinct artifact with
+`--list-globs` and parses the `{"streams":[...]}` output; a frontend whose
+artifact is absent or whose spawn or JSON parse fails is skipped, not failed.
+Claims are validated before scanning: a duplicate `language` id declared by two
+streams refuses the scan naming the clash, and two non-residual streams whose
+globs can match the same path (case-insensitively, `direct-child` honoured) are
+reported as `[scan] claim conflict:` lines rather than silently double-claimed.
+A repo-relative path resolves to its owner at precedence **code > agent >
+explicit structural > residual**; within one class the earliest declared stream
+in `--list-globs` order wins, and a residual stream claims only paths no
+explicit stream matches. A path owned only by the residual stream is warned as
+graphed `misc`; a path no stream claims is warned as unclaimed.
 
 ## Options channel
 
@@ -104,8 +135,16 @@ stream.
 - Finding no source of its language is a clean empty stream and exit **0** —
   not a failure.
 - Any failure that would leave the stream incomplete exits **non-zero**. The
-  core treats a non-zero exit as that scanner's failure and fails the scan after
-  the remaining scanners run.
+  core treats a non-zero exit (or a spawn failure, or an unparseable output
+  line) as that scanner stream's failure: it skips the failed stream, keeps its
+  facts and stored record from the last successful scan (a stream with
+  unparseable output writes nothing), rebuilds the graph from the remaining
+  streams, and exits non-zero after reporting each failed frontend. A failed
+  stream reports stale — a `[scan] WARNING: language '<id>' is stale` line with
+  the last successful scan's recorded versions, sha and timestamp, and its
+  differing-file count, or `no successful scan recorded` when it has no record
+  — because it keeps its previous record even where the snapshot still matches
+  it.
 
 ## Required versus optional
 

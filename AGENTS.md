@@ -45,14 +45,22 @@ files — the system of record at rest).
   schema** (see `SPEC.md` §2). It emits
   *facts only*: declarations, references, edges. It never computes FQNs and
   never does graph assembly.
-- The **ingestor** (`src/ingest.rs`) spawns the frontends its per-language
-  selection names — a changed-tree scan spawns only the installed frontends
-  whose language owns a changed, added or removed file (the manifest diff union
-  the git delta), a first or `--force` scan the present-file languages, and a
-  warm-complete hit none — resolves identity (canonical FQN), builds the graph,
-  and bulk-loads LadybugDB. A skipped language's facts and module scaffolding
-  survive from the fact store. The durable `apg/layers/**` node files are the
-  system of record at rest; `apg/.trans/db.lbug` is the one derived
+- The **ingestor** (`src/ingest/`, driven by `src/scan.rs`) is claim-driven and
+  write-through: each scan enumerates every installed scanner's `--list-globs`
+  claim, builds the filtered snapshot and the pure `TargetView`, and spawns only
+  the target streams (`should_spawn_language` over `language_bucket`). A stream
+  in play targets when any stored record has an `apg_version` mismatch, it has
+  no record, its `scanner_version` or `config_digest` differs, its filtered file
+  map differs from its stored `file_map`, or the trigger paths it observes
+  differ from its own stored `trigger_map` (`--force` makes every in-play stream
+  a target through an `apg_version` suffix). Each clean target stream's record
+  and fact set are written through the shared fact store in one transaction; a
+  failed stream keeps its last successful record and facts and is reported
+  stale. The store-driven pipeline assembles the graph from every stored
+  stream's fact set plus the durable `apg/layers/**` node files and transient
+  records, resolves identity (canonical FQN), and bulk-loads LadybugDB; a skipped
+  stream's stored facts are used as-is. The durable `apg/layers/**` node files
+  are the system of record at rest; `apg/.trans/db.lbug` is the one derived
   representation — the query index and the code-identity/freshness source —
   rebuilt from the node files and the scanned code.
 - Build: `build.rs` compiles the frontends (`gcc`/`g++` tree-sitter for C++,
@@ -282,12 +290,12 @@ drops every tracked `apg/backlog/**` path from the index while leaving the
 files on disk, warning once per stranded `apg/backlog/archive/**` path.
 
 **Scan exclusion (both modes).** Backlog item markdown is never a scan input:
-the tool-owned top-level `apg/` layout is pruned — the structural walk skips
-that directory at the scan root (`src/warm.rs`) and the ingestor drops every
-record whose path or module identity lies under it (`under_apg_layout` in
-`src/ingest/blacklist.rs`), config-independently — so a durable-mode tracked
-item produces no `File`/symbol nodes. No `ignore` rule is involved and
-`apg init` adds none.
+the tool-owned top-level `apg/` layout is a built-in prune of the scan's
+filtered snapshot (`is_builtin_prune` in `src/snapshot.rs`, applied before any
+claim glob matches), and the ingestor drops every record whose path or module
+identity lies under it (`under_apg_layout` in `src/ingest/blacklist.rs`),
+config-independently — so a durable-mode tracked item produces no `File`/symbol
+nodes. No `ignore` rule is involved and `apg init` adds none.
 
 **Freshness key (backlog-blind).** The scan freshness content key
 (`filtered_tree_identity` in `src/git/state.rs`) excludes every `apg/backlog/**`
@@ -468,20 +476,27 @@ The project builds a single `apg` binary (package `apg`):
 - `apg scan [dir] [--no-progress] [--force] [--durable]`
   — run the pipeline over the whole scan root; produces `apg/.trans/db.lbug`
   (derived from the durable `apg/layers/**` node files and the scanned code)
-  and `apg/.trans/apg-frontend.log`. Only the installed frontends its
-  per-language selection names run: a changed-tree scan spawns the changed
-  languages' frontends (the manifest diff union the git delta), a first or
-  `--force` scan the present-file languages, and a warm-complete hit none; a
-  skipped language's facts and module scaffolding survive from the fact store.
-  The spawned frontends' graphs merge into one database (a multi-language repo
-  like a Go backend + TS frontend gets a single `apg/.trans/db.lbug`). Each
-  frontend's opaque ids are
+  and `apg/.trans/apg-frontend.log`. The scan is claim-driven and write-through:
+  it enumerates every installed scanner's `--list-globs` claim, validates the
+  claims (a duplicate language id refuses; an overlapping explicit claim is
+  reported), builds the filtered snapshot, and targets only the streams the pure
+  `TargetView` selects — every stream in play (its claim owns a current snapshot
+  file or it has a stored record) targets when any stored record has an
+  `apg_version` mismatch, it has no record, its `scanner_version` or
+  `config_digest` differs, its filtered file map differs from its stored
+  `file_map`, or the trigger paths it observes differ from its own stored
+  `trigger_map`. Each clean target stream's record and fact set are written
+  through the shared fact store in one transaction, and a skipped stream's
+  stored facts are used as-is. The store-driven pipeline assembles every stored
+  stream's facts into one database (a multi-language repo like a Go backend + TS
+  frontend gets a single `apg/.trans/db.lbug`), with a `lang_switch` control
+  record per stream. Each frontend's opaque ids are
   namespaced per language (`--id-prefix`), and the ingestor classifies
-  `code_type` and renders FQNs per record (a `lang_switch` control record
-  precedes each frontend's stream). A scan excludes only the built-in prunes —
-  `.gitignore`, `.git`, `target`, `node_modules`, `.worktrees`, and the
-  top-level `apg/` layout — plus the project config's `ignore` list; nothing
-  else is filtered. The Rust frontend
+  `code_type` and renders FQNs per record. A scan excludes only the built-in
+  prunes — `.git`, `target`, `node_modules`, `.worktrees`, `.terraform` (any
+  case), and the top-level `apg/` layout — plus the checkout's `.gitignore`
+  ignores and the project config's `ignore` list; nothing else is filtered. The
+  Rust frontend
   requires a Cargo manifest (C++ tolerates bare dirs; Rust scans nothing
   without one; TS needs a `package.json`/`.ts`/`.tsx` sources, and `node_modules`
   is always skipped; C# claims `.cs`, `.csx`, `.cshtml` and `.razor` sources;
@@ -490,17 +505,15 @@ The project builds a single `apg` binary (package `apg`):
   `frontends.<id>` object in `apg/config.json`, whose canonical JSON text the
   core passes to that frontend's process in the `APG_CONFIG` environment
   variable (`{}` when absent); the core names no frontend property (see
-  [`SCANNER.md`](SCANNER.md)). `--force` is a true rebuild: it discards `db.lbug` (with
-  its `wal`/`shm` sidecars) before scanning, and bypasses
-  the two reuse paths — the unchanged-tree fast path and the shared fact
-  store's warm-cache and incremental fact reuse — so the present-file
-  languages' frontends re-run rather than assembling from recorded facts; the
-  store itself and
-  `apg/layers/**` (the system of record) are left untouched, and without the
-  flag both reuse paths behave exactly as before. `--durable` (boolean, default
-  false; `--durable=false` opts out) is a durable read-side barrier: it waits
-  behind earlier pending writes' durable steps before replying and performs no
-  write step of its own.
+  [`SCANNER.md`](SCANNER.md)). When the tree is fresh and no stream targets, the
+  unchanged-tree fast path reuses `db.lbug` and runs no frontend. `--force` is a
+  true rebuild: it discards `db.lbug` (with its `wal`/`shm` sidecars) before
+  scanning and targets every in-play stream through an `apg_version` suffix
+  (present files and stored-only streams alike); the fact store itself and
+  `apg/layers/**` (the system of record) are left untouched. `--durable`
+  (boolean, default false; `--durable=false` opts out) is a durable read-side
+  barrier: it waits behind earlier pending writes' durable steps before replying
+  and performs no write step of its own.
   When stderr is a terminal, scan streams live progress to
   stderr (never `apg-frontend.log`): a `Scan running...` start line, one kind
   symbol per node — 🌍 Language, 📦 Module, 📄 File, 🧱 Struct, ⚙️ Function — and
@@ -1412,8 +1425,7 @@ declared id verbatim: the code frontends' `go`/`java`/`cpp`/`rust`/`ts`/`js`/
 `agent`, and the bundled structural scanner's `md`/`sh`/`yaml`/`json`/`toml`/
 `xml`/`dockerfile`/`makefile`/`ini`/`sln`/`misc` — the twenty-five ids
 `layers::LANGUAGE_ROOTS` names (see
-`src/layers/code_refs.rs`, mirrored by `src/ingest/` and
-`src/incremental/language.rs`).
+`src/layers/code_refs.rs`, mirrored by `src/ingest/`).
 
 | kind | FQN |
 |---|---|
@@ -1782,15 +1794,18 @@ An `apg/config.json` (or a legacy `apg.json` at the project root) carries the sc
   frontend options live in `apg/config.json`'s
   `frontends.<id>` maps and are forwarded to each frontend through
   `APG_CONFIG` (see [`SCANNER.md`](SCANNER.md)).
-- **Multi-language repos** (a Go backend + TS frontend, say): a scan spawns only
-  the installed frontends its per-language selection names — a changed-tree
-  scan the changed languages' frontends (the manifest diff union the git
-  delta), a first or `--force` scan the present-file languages, and a
-  warm-complete hit none — and a skipped language's facts survive from the fact
-  store; the spawned frontends' graphs merge into one database (each frontend
-  scans over the whole scan root, claiming the files its declared globs match).
-  Opaque ids are namespaced per language (`--id-prefix`, `g1`/`t1`/…); a
-  `lang_switch` control record before each stream drives per-record `code_type`
+- **Multi-language repos** (a Go backend + TS frontend, say): a scan is
+  claim-driven — each installed frontend declares its claim through
+  `--list-globs`, and each frontend scans over the whole scan root, claiming the
+  files its declared globs match — and the `TargetView` targets only the streams
+  in play whose stored record is absent or diverges (`apg_version`,
+  `scanner_version`, `config_digest`, file map or trigger baseline; `--force`
+  targets every in-play stream). Target streams spawn through
+  `should_spawn_language` over `language_bucket`; each clean stream's record and
+  facts are written through the fact store, and the store-driven pipeline merges
+  every stored stream's facts into one database — a skipped stream's facts are
+  used as-is. Opaque ids are namespaced per language (`--id-prefix`, `g1`/`t1`/…);
+  a `lang_switch` control record before each stream drives per-record `code_type`
   classification and FQN rendering.
 - To see what the scanner couldn't resolve: `MATCH (f)-[:UnresolvedCall]->(u) RETURN u.fqn AS target, count(f) AS n ORDER BY n DESC LIMIT 20`
 

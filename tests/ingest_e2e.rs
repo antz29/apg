@@ -46,6 +46,30 @@ fn file_rec(path: &str, parent: &str, end_line: u32) -> Record {
     }
 }
 
+/// A fresh scratch directory for one test's fact store / database files.
+fn scratch_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("apg-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Writes one stream's record and standard fact set into the shared fact store
+/// through the same write-through `replace_language` entry the scan driver
+/// uses, so the store-backed assembly reads it back exactly as after a scan.
+fn write_stream(store: &apg::cache::FactStore, language: &str, facts: &[Record]) {
+    let record = apg::cache::LanguageRecord {
+        apg_version: env!("CARGO_PKG_VERSION").to_string(),
+        scanner_version: "test".to_string(),
+        git_sha: String::new(),
+        config_digest: String::new(),
+        scanned_at: "2026-01-01T00:00:00Z".to_string(),
+        file_map: BTreeMap::new(),
+        trigger_map: BTreeMap::new(),
+    };
+    store.replace_language(language, &record, facts).unwrap();
+}
+
 // -----------------------------------------------------------------------
 // Real-DB oracle readers (phase-03 task-9). Non-#[test] harness helpers, so
 // they live at the `mod tests` root and are shared by the whole module.
@@ -104,22 +128,6 @@ fn db_unresolved_rows(path: &Path) -> std::collections::BTreeSet<(String, String
             )
         })
         .collect()
-}
-
-/// The single `Scan` row of a DB file as `(sha, clean, key, at)`.
-fn db_scan_row(path: &Path) -> (String, String, String, String) {
-    let rows = db_rows(
-        path,
-        "MATCH (s:Scan) RETURN s.git_sha, s.git_clean, s.content_key, s.scanned_at",
-    );
-    assert_eq!(rows.len(), 1, "exactly one Scan row in {}", path.display());
-    let r = &rows[0];
-    (
-        r.first().cloned().unwrap_or_default(),
-        r.get(1).cloned().unwrap_or_default(),
-        r.get(2).cloned().unwrap_or_default(),
-        r.get(3).cloned().unwrap_or_default(),
-    )
 }
 
 /// The `RETURN` projection of one code node table's full row — identity,
@@ -215,25 +223,6 @@ fn build_db(path: &Path, graph: &apg::graph::Graph) {
     apg::load::copy_from(&conn, &ldir).unwrap();
     drop(conn);
     drop(db);
-}
-
-/// Force the next scan onto a cold path: discard the redb fact store (+ its
-/// -wal/-shm sidecars) and the transitional JSON records beside it, plus any
-/// pre-cutover `facts/` directory. `facts.lock` is left in place.
-fn clear_shared_fact_store(repo_root: &Path) {
-    let store = repo_root.join(".git").join("apg");
-    for name in [
-        "facts.db",
-        "facts.db-wal",
-        "facts.db-shm",
-        "manifest.json",
-        "scan.json",
-    ] {
-        let _ = std::fs::remove_file(store.join(name));
-    }
-    for name in ["index", "facts"] {
-        let _ = std::fs::remove_dir_all(store.join(name));
-    }
 }
 
 /// Writes a small spine fixture tree under `<root>/layers/…`: a service
@@ -366,11 +355,11 @@ impl IntoIterator for CountingRecords {
     }
 }
 
-/// e2e tier -- real I/O: these tests drive `ingest`/`ingest_with_reuse`,
-/// whose `ingest_records` spools to `std::env::temp_dir()` (two of them also
-/// stage real temp dirs of their own). Each is `#[ignore]`d, so a plain
-/// `cargo test` never runs one; the only entry point is the named guard
-/// `cargo test-e2e` (= `cargo test tests::e2e:: -- --ignored`).
+/// e2e tier -- real I/O: these tests drive `ingest` and the store-backed
+/// `ingest_with_tail`, whose `ingest_records` spools to `std::env::temp_dir()`
+/// (several also stage real temp dirs / fact stores of their own). Each is
+/// `#[ignore]`d, so a plain `cargo test` never runs one; the only entry point
+/// is the named guard `cargo test-e2e` (= `cargo test tests::e2e:: -- --ignored`).
 mod e2e {
     use super::*;
 
@@ -1207,228 +1196,100 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (temp spool dir); run via cargo test-e2e"]
     fn cached_cross_file_edges_survive_unit_order() {
-        // Regression: the win-B fact splice merges ALL cached nodes before ANY
-        // cached edges, so a cross-file `calls`/`uses` edge whose target unit is
-        // visited later is not dropped. The reuse list is deliberately ordered
-        // so the depending file comes FIRST (its callee lands in a later unit).
-        use apg::cache::{CacheKey, FactStore, FileFragment, ScanConfigKey};
-        use apg::graph::{Graph, Location, Node, NodeKind};
-        use std::path::PathBuf;
-
-        let dir = std::env::temp_dir().join(format!("apg-splice-order-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
-        let mut store = FactStore::at(dir.join("facts"));
-
-        // Build a two-file graph: b/b.go.Later calls a/a.go.Leaf.
-        let mut g = Graph::default();
-        g.nodes.insert(
-            "scratch".to_string(),
-            Node {
-                kind: NodeKind::Module,
-                ..Node::default()
-            },
-        );
-        for (fqn, path, kind) in [
-            ("scratch/a.Leaf", "/w/a/a.go", NodeKind::Function),
-            ("scratch/b.Later", "/w/b/b.go", NodeKind::Function),
-        ] {
-            g.nodes.insert(
-                fqn.to_string(),
-                Node {
-                    kind,
-                    location: Some(Location {
-                        path: PathBuf::from(path),
-                        start: 0,
-                        end: 1,
-                        start_line: 1,
-                        end_line: 1,
-                    }),
-                    code_type: "src".into(),
-                    ..Node::default()
-                },
-            );
-        }
-        for path in ["/w/a/a.go", "/w/b/b.go"] {
-            g.nodes.insert(
-                path.to_string(),
-                Node {
-                    kind: NodeKind::File,
-                    location: Some(Location {
-                        path: PathBuf::from(path),
-                        start: 0,
-                        end: 0,
-                        start_line: 1,
-                        end_line: 1,
-                    }),
-                    ..Node::default()
-                },
-            );
-            g.contains.insert(("scratch".to_string(), path.to_string()));
-        }
-        g.contains
-            .insert(("/w/a/a.go".to_string(), "scratch/a.Leaf".to_string()));
-        g.contains
-            .insert(("/w/b/b.go".to_string(), "scratch/b.Later".to_string()));
-        g.calls
-            .insert(("scratch/b.Later".to_string(), "scratch/a.Leaf".to_string()));
-
-        for (abs, rel) in [("/w/a/a.go", "a/a.go"), ("/w/b/b.go", "b/b.go")] {
-            let frag = FileFragment::from_graph(&g, abs, rel, &format!("oid-{rel}"), "go");
-            store.put(&frag, "/w", &cache_key).unwrap();
-        }
-        // Commit the write round: the facade's reads see committed state only.
-        store.save_index().unwrap();
-
-        // The reuse list puts b/b.go (the caller) BEFORE a/a.go (the callee).
-        let reuse = Reuse {
-            store: &store,
-            cache_key: &cache_key,
-            files: vec![
-                (
-                    "b/b.go".to_string(),
-                    "go".to_string(),
-                    "oid-b/b.go".to_string(),
-                ),
-                (
-                    "a/a.go".to_string(),
-                    "go".to_string(),
-                    "oid-a/a.go".to_string(),
-                ),
-            ],
-            reader_root: "/fresh".to_string(),
-            skipped_langs: BTreeSet::new(),
+        // A cross-file `calls` edge whose callee's records land later in the
+        // stored fact set still survives the store-backed assembly: every
+        // stored record is ingested into one assembly before edges resolve, so
+        // record order across files cannot drop it.
+        let dir = scratch_dir("store-order");
+        let opts = IngestOptions {
+            blacklist: &[],
+            language: "go",
+            config: None,
+            base: None,
+            ignore: None,
+            stamps: None,
         };
-
-        let (graph, _) = ingest_with_reuse(
-            Vec::<Record>::new(),
-            &IngestOptions {
-                blacklist: &[],
-                language: "go",
-                config: None,
-                base: None,
-                ignore: None,
-                stamps: None,
+        // b/b.go's caller comes BEFORE a/a.go's callee in emitted order.
+        let facts = vec![
+            Record::Module {
+                fqn: "scratch".to_string(),
             },
-            Some(&reuse),
-            None,
-            None,
-        )
-        .unwrap();
-        // All nodes landed and the cross-file call survived (it would be lost if
-        // edges were merged per-unit before every node existed).
+            frec("b1", "scratch", "Later", "b/b.go"),
+            frec("a1", "scratch", "Leaf", "a/a.go"),
+            file_rec("a/a.go", "scratch", 10),
+            file_rec("b/b.go", "scratch", 10),
+            Record::Calls {
+                from: "b1".to_string(),
+                to: "a1".to_string(),
+                properties: NodeProperties::default(),
+            },
+        ];
+        let store = apg::cache::FactStore::at(dir.join("facts"));
+        write_stream(&store, "go", &facts);
+        let (graph, _) =
+            ingest_with_tail(Vec::<Record>::new(), &opts, Some(&store), None, None).unwrap();
+        // All nodes landed and the cross-file call survived.
         assert!(graph.nodes.contains_key("b/b.go"), "{:?}", graph.nodes);
         assert!(graph.nodes.contains_key("a/a.go"));
-        assert!(graph.nodes.contains_key("scratch/b.Later"));
-        assert!(graph.nodes.contains_key("scratch/a.Leaf"));
+        assert!(graph.nodes.contains_key("go.scratch.Later"));
+        assert!(graph.nodes.contains_key("go.scratch.Leaf"));
         assert!(
-            graph
-                .calls
-                .contains(&("scratch/b.Later".to_string(), "scratch/a.Leaf".to_string())),
-            "the cached cross-file call must survive unit order: {:?}",
+            graph.calls.contains(&(
+                "go.scratch.Later".to_string(),
+                "go.scratch.Leaf".to_string()
+            )),
+            "the stored cross-file call must survive record order: {:?}",
             graph.calls
         );
         assert!(
             graph
                 .contains
-                .contains(&("scratch".to_string(), "b/b.go".to_string()))
+                .contains(&("go.scratch".to_string(), "b/b.go".to_string()))
         );
+        // The store-backed assembly equals a direct ingest of the same stream.
+        let mut records = vec![Record::LangSwitch {
+            language: "go".to_string(),
+        }];
+        records.extend(facts);
+        let (full, _) = ingest(records, &opts, None);
+        assert_eq!(
+            graph.nodes.keys().collect::<BTreeSet<_>>(),
+            full.nodes.keys().collect::<BTreeSet<_>>()
+        );
+        assert_eq!(graph.contains, full.contains);
+        assert_eq!(graph.calls, full.calls);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The reuse splice re-resolves unresolved edges whose target FQN a cached
-    /// unit declares as a real node. Pass 1 replaces the UnresolvedTarget
-    /// placeholder, but the spool-authored unresolved edges still name the FQN;
-    /// pass 4 converts them to `calls`/`uses` and GCs the now-unreferenced row,
-    /// so the assembled graph equals a full-scan assembly of the same tree — the
-    /// falsifiable re-resolution claim.
+    /// The store-backed assembly re-resolves unresolved edges whose target FQN
+    /// the stored facts declare as a real node: the unresolved edges still name
+    /// the FQN, the assembly converts them to `calls`/`uses` and GCs the
+    /// now-unreferenced row, so the assembled graph equals a direct ingest of the
+    /// same resolved stream.
     #[test]
     #[ignore = "e2e tier: real I/O (temp spool dir); run via cargo test-e2e"]
     fn reuse_splice_reresolves_unresolved_edges_to_cached_real_nodes() {
-        use apg::cache::{CacheKey, FactStore, FileFragment, ScanConfigKey};
-        use apg::graph::{Graph, Location, Node, NodeKind};
-        use std::path::PathBuf;
-
-        let dir = std::env::temp_dir().join(format!("apg-reresolve-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
-        let mut store = FactStore::at(dir.join("facts"));
-
-        // The cached unit b/b.go declares the two real targets.
-        let mut cached = Graph::default();
-        cached.nodes.insert(
-            "go.scratch".to_string(),
-            Node {
-                kind: NodeKind::Module,
-                ..Node::default()
-            },
-        );
-        cached.nodes.insert(
-            "b.go".to_string(),
-            Node {
-                kind: NodeKind::File,
-                location: Some(Location {
-                    path: PathBuf::from("b.go"),
-                    start: 0,
-                    end: 0,
-                    start_line: 1,
-                    end_line: 9,
-                }),
-                ..Node::default()
-            },
-        );
-        for (fqn, kind, start_line) in [
-            ("go.scratch.Callee", NodeKind::Function, 2u32),
-            ("go.scratch.Model", NodeKind::Struct, 6u32),
-        ] {
-            cached.nodes.insert(
-                fqn.to_string(),
-                Node {
-                    kind,
-                    location: Some(Location {
-                        path: PathBuf::from("b.go"),
-                        start: 0,
-                        end: 1,
-                        start_line,
-                        end_line: start_line,
-                    }),
-                    code_type: "src".into(),
-                    ..Node::default()
-                },
-            );
-        }
-        cached
-            .contains
-            .insert(("go.scratch".to_string(), "b.go".to_string()));
-        cached
-            .contains
-            .insert(("b.go".to_string(), "go.scratch.Callee".to_string()));
-        cached
-            .contains
-            .insert(("b.go".to_string(), "go.scratch.Model".to_string()));
-        let frag = FileFragment::from_graph(&cached, "b.go", "b.go", "oid-b", "go");
-        store.put(&frag, "/fresh", &cache_key).unwrap();
-        store.save_index().unwrap();
-
-        // The freshly re-emitted spool: a.go's Caller authors unresolved edges
-        // at BOTH cached real FQNs plus one genuinely-unresolved target.
-        let spool = vec![
+        let dir = scratch_dir("store-reresolve");
+        let opts = IngestOptions {
+            blacklist: &[],
+            language: "go",
+            config: None,
+            base: None,
+            ignore: None,
+            stamps: None,
+        };
+        // a.go's Caller authors unresolved edges at BOTH real FQNs (declared
+        // beside them in the same stored stream) plus one genuinely-unresolved
+        // target.
+        let facts = vec![
             Record::Module {
                 fqn: "scratch".to_string(),
             },
-            Record::Function {
-                id: "s1".to_string(),
-                parent: "scratch".to_string(),
-                name: "Caller".to_string(),
-                params: vec![],
-                file: "a.go".to_string(),
-                path: "a.go".to_string(),
-                start: 0,
-                end: 1,
-                start_line: 1,
-                end_line: 1,
-            },
+            frec("f1", "scratch", "Caller", "a.go"),
+            frec("f2", "scratch", "Callee", "b.go"),
+            srec("f3", "scratch", "Model", "b.go"),
             file_rec("a.go", "scratch", 10),
+            file_rec("b.go", "scratch", 9),
             Record::Unresolved {
                 fqn: "go.scratch.Callee".to_string(),
                 category: Some("unknown".to_string()),
@@ -1442,42 +1303,24 @@ mod e2e {
                 category: Some("external".to_string()),
             },
             Record::UnresolvedCall {
-                from: "s1".to_string(),
+                from: "f1".to_string(),
                 to: "go.scratch.Callee".to_string(),
                 target_type: "func()".to_string(),
             },
             Record::UnresolvedUse {
-                from: "s1".to_string(),
+                from: "f1".to_string(),
                 to: "go.scratch.Model".to_string(),
             },
             Record::UnresolvedCall {
-                from: "s1".to_string(),
+                from: "f1".to_string(),
                 to: "ghost.External".to_string(),
                 target_type: String::new(),
             },
         ];
-        let reuse = Reuse {
-            store: &store,
-            cache_key: &cache_key,
-            files: vec![("b.go".to_string(), "go".to_string(), "oid-b".to_string())],
-            reader_root: "/fresh".to_string(),
-            skipped_langs: BTreeSet::new(),
-        };
-        let (assembled, _) = ingest_with_reuse(
-            spool,
-            &IngestOptions {
-                blacklist: &[],
-                language: "go",
-                config: None,
-                base: None,
-                ignore: None,
-                stamps: None,
-            },
-            Some(&reuse),
-            None,
-            None,
-        )
-        .unwrap();
+        let store = apg::cache::FactStore::at(dir.join("facts"));
+        write_stream(&store, "go", &facts);
+        let (assembled, _) =
+            ingest_with_tail(Vec::<Record>::new(), &opts, Some(&store), None, None).unwrap();
 
         // The same tree resolved from scratch: the cached targets are declared
         // here and the call/use are RESOLVED edges.
@@ -1612,251 +1455,14 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// requirements.requirement.reused-stream-reproduces-every-node: `prepare`
-    /// judges a language's stored fact set complete as a whole — its file units
-    /// and refs match its observed file set and its module scaffolding is
-    /// present, rooted at the language and keyed on that observed inputs digest.
-    /// A language whose fact set is absent or incomplete (no scaffolding record
-    /// for its exact observed inputs) is promoted into the target set, so its
-    /// frontend runs and records the scaffolding it emits — the scan never skips
-    /// it and pass 2b never replays a `Language` root and modules nothing
-    /// attests. A complete fact set (units, refs and a rooted scaffolding record)
-    /// keeps the same language skipped, so the promotion is keyed on whole-
-    /// language completeness, never a blanket re-run.
-    #[test]
-    #[ignore = "e2e tier: real I/O (scratch git repo/shared fact store/db.lbug); run via cargo test-e2e"]
-    fn reused_stream_without_its_record_runs_that_frontend() {
-        use apg::cache::{
-            CacheKey, FactStore, FileFragment, Manifest, ModuleScaffolding, ScanConfigKey,
-            language_fact_set_complete,
-        };
-        use apg::delta::ScanRecord;
-        use apg::testutil::{Repo, touch_db};
-
-        let config = ScanConfigKey {
-            languages: vec!["md".into(), "yaml".into()],
-            ..Default::default()
-        };
-        let cache_key = CacheKey::compute(&config);
-
-        // A recorded scan of a scratch checkout carrying a complete fact set for
-        // each configured language — a per-file unit for every observed file, the
-        // language refs for that observed file set, and rooted module scaffolding
-        // under the exact observed inputs digest. `seed_yaml_record` controls only
-        // the yaml scaffolding record: case (1) omits it, leaving yaml's fact set
-        // incomplete with its units and refs intact. `docs/a.md` is then edited,
-        // so `md` is the only changed language and `yaml` is the stream `prepare`
-        // judges for reuse.
-        let prepare_after_md_edit = |tag: &str, seed_yaml_record: bool| {
-            let repo = Repo::new(tag);
-            repo.write("docs/a.md", "# A\n\nfirst\n");
-            repo.write("conf/app.yaml", "app: one\n");
-            let sha = repo.commit_all("source");
-
-            let apg_root = repo.apg_root();
-            let store_root = FactStore::resolve(&apg_root).unwrap().root;
-            std::fs::create_dir_all(&store_root).unwrap();
-            let manifest = Manifest::build(&repo.root);
-            manifest.save(&store_root).unwrap();
-            let mut store = FactStore::at(store_root.clone()).load();
-            // The observed file set per configured language, pruning the
-            // tool-owned `apg/` layout and `.terraform` trees exactly as
-            // `prepare` does.
-            let mut observed_by_lang: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-            for (rel, oid) in &manifest.entries {
-                if rel == "apg"
-                    || rel.starts_with("apg/")
-                    || rel
-                        .split('/')
-                        .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
-                {
-                    continue;
-                }
-                let lang = apg::incremental::language_of(rel);
-                if config.languages.iter().any(|l| l.as_str() == lang) {
-                    observed_by_lang
-                        .entry(lang.to_string())
-                        .or_default()
-                        .insert(rel.clone(), oid.clone());
-                }
-            }
-            for (lang, observed) in &observed_by_lang {
-                for (rel, oid) in observed {
-                    let frag = FileFragment {
-                        rel_path: rel.clone(),
-                        blob_oid: oid.clone(),
-                        lang: lang.clone(),
-                        ..Default::default()
-                    };
-                    store
-                        .put(&frag, &repo.root.to_string_lossy(), &cache_key)
-                        .unwrap();
-                }
-                store.put_language_refs(lang, &cache_key, observed).unwrap();
-                if lang.as_str() != "yaml" || seed_yaml_record {
-                    let module = observed
-                        .keys()
-                        .next()
-                        .map(|rel| match rel.rsplit_once('/') {
-                            Some((dir, _)) => format!("{lang}.{dir}"),
-                            None => lang.clone(),
-                        })
-                        .unwrap_or_else(|| lang.clone());
-                    let digest = ModuleScaffolding::inputs_digest(lang, &manifest.entries);
-                    store
-                        .put_scaffolding(
-                            lang,
-                            &ModuleScaffolding {
-                                modules: vec![module.clone()],
-                                languages: vec![lang.clone()],
-                                language_edges: vec![(lang.clone(), module)],
-                                ..Default::default()
-                            },
-                            &cache_key,
-                            &digest,
-                        )
-                        .unwrap();
-                }
-            }
-            let yaml_digest = ModuleScaffolding::inputs_digest("yaml", &manifest.entries);
-            store.save_index().unwrap();
-            ScanRecord {
-                sha,
-                cache_key: cache_key.clone(),
-                manifest,
-                content_key: None,
-            }
-            .save(&store_root)
-            .unwrap();
-            touch_db(&apg_root);
-
-            repo.write("docs/a.md", "# A\n\nsecond\n");
-            repo.commit_all("md edit");
-            let prepared = apg::incremental::prepare(&repo.root, &apg_root, &config, false);
-            let store = FactStore::at(store_root).load();
-            let reused: BTreeSet<String> = prepared
-                .reuse_candidates
-                .iter()
-                .map(|f| f.rel.clone())
-                .collect();
-            (repo.root, store, yaml_digest, prepared, reused)
-        };
-
-        // (1) No scaffolding record for yaml's observed inputs leaves yaml's
-        // fact set incomplete (its units and refs are present), so prepare
-        // promotes the yaml files into the target set and the yaml frontend runs
-        // instead.
-        let (root, store, yaml_digest, prepared, reused) =
-            prepare_after_md_edit("p3-run-frontend-absent", false);
-        assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
-        assert!(
-            prepared.targets_rel.contains("docs/a.md"),
-            "the edited md file is the stage-1 target: {:?}",
-            prepared.targets_rel
-        );
-        let yaml_observed: BTreeMap<String, String> = prepared
-            .manifest
-            .entries
-            .iter()
-            .filter(|(rel, _)| apg::incremental::language_of(rel) == "yaml")
-            .map(|(rel, oid)| (rel.clone(), oid.clone()))
-            .collect();
-        let yaml_set = store.language_fact_set("yaml", &cache_key);
-        assert!(
-            yaml_set
-                .as_ref()
-                .is_some_and(|set| set.scaffolding.is_none()),
-            "the fixture must seed yaml's units and refs without its scaffolding record: {yaml_set:?}"
-        );
-        assert!(
-            !language_fact_set_complete("yaml", yaml_set.as_ref(), &yaml_observed),
-            "a yaml fact set without its scaffolding record is incomplete as a whole"
-        );
-        assert!(
-            store
-                .scaffolding("yaml", &cache_key, &yaml_digest)
-                .is_none(),
-            "the fixture must hold no yaml scaffolding record for the observed file set"
-        );
-        assert!(
-            prepared.targets_rel.contains("conf/app.yaml"),
-            "a language whose fact set is incomplete must run its frontend: {:?}",
-            prepared.targets_rel
-        );
-        assert!(
-            !reused.contains("conf/app.yaml"),
-            "a promoted file is re-emitted, never reused: {reused:?}"
-        );
-        let _ = std::fs::remove_dir_all(root);
-
-        // (2) A complete yaml fact set — units, refs and a rooted scaffolding
-        // record keyed on the observed inputs digest — keeps yaml skipped, so it
-        // is reused rather than re-emitted: the promotion is not a blanket re-run
-        // of every language.
-        let (root, store, yaml_digest, prepared, reused) =
-            prepare_after_md_edit("p3-run-frontend-record", true);
-        assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
-        let yaml_observed: BTreeMap<String, String> = prepared
-            .manifest
-            .entries
-            .iter()
-            .filter(|(rel, _)| apg::incremental::language_of(rel) == "yaml")
-            .map(|(rel, oid)| (rel.clone(), oid.clone()))
-            .collect();
-        let yaml_set = store
-            .language_fact_set("yaml", &cache_key)
-            .expect("the fixture must seed a yaml fact set");
-        assert!(
-            language_fact_set_complete("yaml", Some(&yaml_set), &yaml_observed),
-            "the fixture must seed a complete yaml fact set: {yaml_set:?}"
-        );
-        assert!(
-            store
-                .scaffolding("yaml", &cache_key, &yaml_digest)
-                .is_some(),
-            "the fixture must hold a yaml scaffolding record for the observed file set"
-        );
-        let md_observed: BTreeMap<String, String> = prepared
-            .manifest
-            .entries
-            .iter()
-            .filter(|(rel, _)| apg::incremental::language_of(rel) == "md")
-            .map(|(rel, oid)| (rel.clone(), oid.clone()))
-            .collect();
-        let md_set = store
-            .language_fact_set("md", &cache_key)
-            .expect("the fixture must seed an md fact set");
-        assert!(
-            !language_fact_set_complete("md", Some(&md_set), &md_observed),
-            "the edited md file leaves md's stored fact set incomplete against its observed files"
-        );
-        assert!(
-            !prepared.targets_rel.contains("conf/app.yaml"),
-            "a complete fact set keeps the stream skipped: {:?}",
-            prepared.targets_rel
-        );
-        assert!(
-            reused.contains("conf/app.yaml"),
-            "a complete fact set stays a reuse candidate: {reused:?}"
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    /// A skipped csharp language whose every cached
-    /// file is namespace-less has no Module to replay, so `splice_cached` must
-    /// rebuild the `Language` root itself — the assembly and its database rows
-    /// equal a full ingest of the same tree.
+    /// Every stored stream is assembled from its record and standard fact set
+    /// whether or not its scanner ran: the two namespace-less C# files have no
+    /// Module to contain them, so the assembly rebuilds the `Language` root
+    /// itself and its database rows equal a direct ingest of the same stream.
     #[test]
     #[ignore = "e2e tier: real I/O (temp spool/FactStore dir, db.lbug); run via cargo test-e2e"]
     fn skipped_namespace_less_csharp_reuse_rebuilds_its_language_root() {
-        use apg::cache::{
-            CacheKey, FactStore, FileFragment, FileIndex, ModuleScaffolding, ScanConfigKey,
-        };
-
-        let dir = std::env::temp_dir().join(format!("apg-nsless-cs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
-        let mut store = FactStore::at(dir.join("facts"));
+        let dir = scratch_dir("nsless-cs");
         let opts = IngestOptions {
             blacklist: &[],
             language: "csharp",
@@ -1865,72 +1471,40 @@ mod e2e {
             ignore: None,
             stamps: None,
         };
-        let files = [("cs/A.cs", "Alpha", "oid-a"), ("cs/B.cs", "Beta", "oid-b")];
+        let files = [("cs/A.cs", "Alpha"), ("cs/B.cs", "Beta")];
+        let facts = || {
+            let mut facts = Vec::new();
+            for (i, (path, name)) in files.iter().enumerate() {
+                facts.push(file_rec(path, "", 10));
+                facts.push(srec(&format!("s{i}"), "", name, path));
+            }
+            facts
+        };
 
-        // The full ingest of the namespace-less tree is the reference graph.
+        // The direct ingest of the namespace-less stream is the reference graph.
         let mut records = vec![Record::LangSwitch {
             language: "csharp".to_string(),
         }];
-        for (i, (path, name, _)) in files.iter().enumerate() {
-            records.push(file_rec(path, "", 10));
-            records.push(srec(&format!("s{i}"), "", name, path));
-        }
+        records.extend(facts());
         let (full, _) = ingest(records, &opts, None);
 
-        // Record each unit and the scaffolding through the production paths.
-        let index = FileIndex::build(&full);
-        for (path, _, oid) in files {
-            let frag = FileFragment::from_index(&index, path, path, oid, "csharp");
-            store.put(&frag, "/x", &cache_key).unwrap();
-        }
-        let scaffolding = ModuleScaffolding::extract(&full, Path::new("/x"));
-        // The record is addressed by the digest of the observed file set: both
-        // namespace-less files are the skipped language's exact inputs.
-        let observed: BTreeMap<String, String> = files
-            .iter()
-            .map(|(path, _, oid)| ((*path).to_string(), (*oid).to_string()))
-            .collect();
-        let digests: BTreeMap<String, String> = scaffolding
-            .keys()
-            .map(|lang| {
-                (
-                    lang.clone(),
-                    ModuleScaffolding::inputs_digest(lang, &observed),
-                )
-            })
-            .collect();
-        for (lang, scaffolding) in &scaffolding {
-            store
-                .put_scaffolding(lang, scaffolding, &cache_key, &digests[lang])
-                .unwrap();
-        }
-        store.save_index().unwrap();
-
-        let reuse = Reuse {
-            store: &store,
-            cache_key: &cache_key,
-            files: files
-                .iter()
-                .map(|(p, _, oid)| (p.to_string(), "csharp".to_string(), oid.to_string()))
-                .collect(),
-            reader_root: "/x".into(),
-            skipped_langs: ["csharp".into()].into_iter().collect(),
-        };
+        let store = apg::cache::FactStore::at(dir.join("facts"));
+        write_stream(&store, "csharp", &facts());
         let (assembled, _) =
-            ingest_with_reuse(Vec::<Record>::new(), &opts, Some(&reuse), None, None).unwrap();
+            ingest_with_tail(Vec::<Record>::new(), &opts, Some(&store), None, None).unwrap();
 
         assert_eq!(
             assembled.nodes.get("csharp").map(|n| n.kind),
             Some(NodeKind::Language),
-            "the skipped namespace-less language's root must be rebuilt: {:?}",
+            "the namespace-less language's root must be rebuilt: {:?}",
             assembled.nodes.keys().collect::<Vec<_>>()
         );
-        for (path, _, _) in files {
+        for (path, _) in files {
             assert!(
                 assembled
                     .contains
                     .contains(&("csharp".to_string(), path.to_string())),
-                "csharp -> {path} must be spliced: {:?}",
+                "csharp -> {path} must be contained: {:?}",
                 assembled.contains
             );
         }
@@ -1957,7 +1531,7 @@ mod e2e {
         assert_eq!(
             struct_fqns(&assembled),
             pinned,
-            "reused assembly Struct set"
+            "store-backed assembly Struct set"
         );
         let node_set =
             |g: &apg::graph::Graph| -> BTreeSet<String> { g.nodes.keys().cloned().collect() };
@@ -1966,8 +1540,8 @@ mod e2e {
 
         // Both graphs land the same, non-empty Language rows and Language⊃File pairs.
         let full_db = dir.join("full").join("db.lbug");
-        let spliced_db = dir.join("spliced").join("db.lbug");
-        for (db, g) in [(&full_db, &full), (&spliced_db, &assembled)] {
+        let assembled_db = dir.join("assembled").join("db.lbug");
+        for (db, g) in [(&full_db, &full), (&assembled_db, &assembled)] {
             std::fs::create_dir_all(db.parent().unwrap()).unwrap();
             build_db(db, g);
         }
@@ -1977,35 +1551,22 @@ mod e2e {
                 .collect()
         };
         assert!(!languages(&full_db).is_empty());
-        assert_eq!(languages(&spliced_db), languages(&full_db));
+        assert_eq!(languages(&assembled_db), languages(&full_db));
         let pairs = db_contains_pairs(&full_db, "Language", "File");
         assert_eq!(pairs.len(), files.len(), "{pairs:?}");
-        assert_eq!(db_contains_pairs(&spliced_db, "Language", "File"), pairs);
+        assert_eq!(db_contains_pairs(&assembled_db, "Language", "File"), pairs);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// requirements.requirement.reused-stream-reproduces-every-node: a stream a
-    /// scan reuses reproduces every node it produced. The skipped language's
-    /// `Language` root, its `Module` rows and each module's `Language -> Module`
-    /// edge are replayed from the scaffolding record the store holds for exactly
-    /// that stream's observed file set — a complete one, or a legacy one (a
-    /// record whose `languages`/`language_edges` are empty) — while the per-file
-    /// fact units carry the declarations and their containment chain. A language
-    /// with no record for its exact inputs is never replayed here: `prepare`
-    /// promotes it into the target set so its frontend runs (see
-    /// `reused_stream_without_its_record_runs_that_frontend`).
+    /// Every stored stream's record and standard fact set reproduce every node
+    /// it produced: the stored `Language` root, its `Module` rows and each
+    /// module's `Language -> Module` edge, plus every containment edge — the
+    /// store-backed assembly equals a direct ingest of the same stream.
     #[test]
     #[ignore = "e2e tier: real I/O (temp FactStore + db.lbug); run via cargo test-e2e"]
     fn reused_stream_replays_its_language_root_and_module_rows() {
-        use apg::cache::{
-            CacheKey, FactStore, FileFragment, FileIndex, ModuleScaffolding, ScanConfigKey,
-        };
-
-        let dir = std::env::temp_dir().join(format!("apg-reused-stream-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
-        let mut store = FactStore::at(dir.join("facts"));
+        let dir = scratch_dir("reused-stream");
         let opts = IngestOptions {
             blacklist: &[],
             language: "go",
@@ -2014,358 +1575,149 @@ mod e2e {
             ignore: None,
             stamps: None,
         };
-        let files = [("pkg/a.go", "oid-a"), ("pkg/b.go", "oid-b")];
-
-        // The go stream a scan reuses: `demo` is a pure-intermediate module above
-        // two file-bearing modules, so only the scaffolding record can attest it.
+        // `demo` is a pure-intermediate module above two file-bearing modules.
+        let facts = || {
+            let mut records = Vec::new();
+            for fqn in ["demo", "demo/core", "demo/util"] {
+                records.push(Record::Module {
+                    fqn: fqn.to_string(),
+                });
+            }
+            for (from, to) in [("demo", "demo/core"), ("demo", "demo/util")] {
+                records.push(Record::Contains {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                    properties: NodeProperties::default(),
+                });
+            }
+            records.push(file_rec("pkg/a.go", "demo/core", 10));
+            records.push(file_rec("pkg/b.go", "demo/util", 10));
+            records.push(srec("s1", "demo/core", "Core", "pkg/a.go"));
+            records.push(frec("f1", "demo/util", "Run", "pkg/b.go"));
+            records
+        };
         let mut records = vec![Record::LangSwitch {
             language: "go".to_string(),
         }];
-        for fqn in ["demo", "demo/core", "demo/util"] {
-            records.push(Record::Module {
-                fqn: fqn.to_string(),
-            });
-        }
-        for (from, to) in [("demo", "demo/core"), ("demo", "demo/util")] {
-            records.push(Record::Contains {
-                from: from.to_string(),
-                to: to.to_string(),
-                properties: NodeProperties::default(),
-            });
-        }
-        records.push(file_rec("pkg/a.go", "demo/core", 10));
-        records.push(file_rec("pkg/b.go", "demo/util", 10));
-        records.push(srec("s1", "demo/core", "Core", "pkg/a.go"));
-        records.push(frec("f1", "demo/util", "Run", "pkg/b.go"));
+        records.extend(facts());
         let (full, _) = ingest(records, &opts, None);
 
-        // Record the two units and the language's scaffolding through the
-        // production paths.
-        let index = FileIndex::build(&full);
-        for (path, oid) in files {
-            let frag = FileFragment::from_index(&index, path, path, oid, "go");
-            store.put(&frag, "/x", &cache_key).unwrap();
-        }
-        let scaffolding = ModuleScaffolding::extract(&full, Path::new("/x"));
-        // The record is addressed by the digest of the observed file set: both
-        // files are the skipped language's exact inputs.
-        let observed: BTreeMap<String, String> = files
-            .iter()
-            .map(|(path, oid)| ((*path).to_string(), (*oid).to_string()))
-            .collect();
-        let go_digest = ModuleScaffolding::inputs_digest("go", &observed);
-        store
-            .put_scaffolding("go", &scaffolding["go"], &cache_key, &go_digest)
-            .unwrap();
-        store.save_index().unwrap();
+        let store = apg::cache::FactStore::at(dir.join("facts"));
+        write_stream(&store, "go", &facts());
+        let (assembled, _) =
+            ingest_with_tail(Vec::<Record>::new(), &opts, Some(&store), None, None).unwrap();
 
-        let assemble = |store: &FactStore, skipped: &[&str]| {
-            let reuse = Reuse {
-                store,
-                cache_key: &cache_key,
-                files: files
-                    .iter()
-                    .map(|(p, oid)| (p.to_string(), "go".to_string(), oid.to_string()))
-                    .collect(),
-                reader_root: "/x".to_string(),
-                skipped_langs: skipped.iter().map(|l| (*l).to_string()).collect(),
-            };
-            ingest_with_reuse(Vec::<Record>::new(), &opts, Some(&reuse), None, None)
-                .unwrap()
-                .0
-        };
-
-        // A complete record: the root, every module and every hierarchy edge.
-        let complete = assemble(&store, &["go"]);
-        // A legacy record: one whose `languages`/`language_edges` are empty.
-        // No serialization is involved — the record is replaced by a struct
-        // with those two fields empty, so `splice_cached` must derive them
-        // from the skipped language instead.
-        let mut legacy_record = scaffolding["go"].clone();
-        legacy_record.languages.clear();
-        legacy_record.language_edges.clear();
-        store
-            .put_scaffolding("go", &legacy_record, &cache_key, &go_digest)
-            .unwrap();
-        store.save_index().unwrap();
-        let legacy = assemble(&store, &["go"]);
-
-        // Every record shape reproduces the `Language` root.
-        for (shape, graph) in [("complete", &complete), ("legacy", &legacy)] {
-            assert_eq!(
-                graph.nodes.get("go").map(|n| n.kind),
-                Some(NodeKind::Language),
-                "{shape}: the reused stream's `Language` root must be replayed"
-            );
-        }
-        // A complete or legacy record reproduces a full rebuild: every module
-        // row, every `Language -> Module` edge and every containment edge.
-        for (shape, graph) in [("complete", &complete), ("legacy", &legacy)] {
-            for m in ["go.demo", "go.demo/core", "go.demo/util"] {
-                assert!(
-                    graph
-                        .nodes
-                        .get(m)
-                        .is_some_and(|n| n.kind == NodeKind::Module),
-                    "{shape}: module `{m}` must be replayed: {:?}",
-                    graph.nodes.keys().collect::<Vec<_>>()
-                );
-                assert!(
-                    graph.contains.contains(&("go".to_string(), m.to_string())),
-                    "{shape}: the `Language -> Module` edge go -> {m} must be replayed"
-                );
-            }
-            assert_eq!(
-                graph.nodes.keys().collect::<BTreeSet<_>>(),
-                full.nodes.keys().collect::<BTreeSet<_>>(),
-                "{shape}: every scanned node"
-            );
-            assert_eq!(
-                graph.contains, full.contains,
-                "{shape}: every containment edge"
-            );
-        }
-        // The replay is gated on the skipped-language verdict: with an empty
-        // `skipped_langs` the same store contributes no scaffolding, so no
-        // `Language` root is ever fabricated for a stream the scan did not skip.
-        let not_skipped = assemble(&store, &[]);
-        assert!(
-            !not_skipped.nodes.contains_key("go"),
-            "a language that was not skipped must not replay cached scaffolding"
+        assert_eq!(
+            assembled.nodes.get("go").map(|n| n.kind),
+            Some(NodeKind::Language),
+            "the stored stream's `Language` root must be assembled"
         );
+        for m in ["go.demo", "go.demo/core", "go.demo/util"] {
+            assert!(
+                assembled
+                    .nodes
+                    .get(m)
+                    .is_some_and(|n| n.kind == NodeKind::Module),
+                "module `{m}` must be assembled: {:?}",
+                assembled.nodes.keys().collect::<Vec<_>>()
+            );
+            assert!(
+                assembled
+                    .contains
+                    .contains(&("go".to_string(), m.to_string())),
+                "the `Language -> Module` edge go -> {m} must be assembled"
+            );
+        }
+        assert_eq!(
+            assembled.nodes.keys().collect::<BTreeSet<_>>(),
+            full.nodes.keys().collect::<BTreeSet<_>>(),
+            "every scanned node"
+        );
+        assert_eq!(assembled.contains, full.contains, "every containment edge");
 
-        // And in the database it lands in, for every shape: the `Language` root
-        // row, every module row and every `Language -> Module` row, plus both
-        // declarations closing over their module and language root.
+        // And in the database it lands in: the `Language` root row, every module
+        // row and every `Language -> Module` row, plus both declarations closing
+        // over their module and language root.
         let full_db = dir.join("full").join("db.lbug");
         std::fs::create_dir_all(full_db.parent().unwrap()).unwrap();
         build_db(&full_db, &full);
-        let full_rows = db_code_rows(&full_db);
-        let full_roots = db_contains_pairs(&full_db, "Language", "Module");
-        for (shape, graph) in [("complete", &complete), ("legacy", &legacy)] {
-            let db = dir.join(shape).join("db.lbug");
-            std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-            build_db(&db, graph);
-            let expected_rows = full_rows.clone();
-            let expected_roots = full_roots.clone();
-            assert_eq!(
-                db_rows(&db, "MATCH (n:Language) RETURN n.fqn")
-                    .into_iter()
-                    .collect::<BTreeSet<_>>(),
-                BTreeSet::from([vec!["go".to_string()]]),
-                "{shape}: exactly the language root row"
-            );
-            assert_eq!(
-                db_code_rows(&db),
-                expected_rows,
-                "{shape}: every Module/File/Struct/Function row"
-            );
-            assert_eq!(
-                db_contains_pairs(&db, "Language", "Module"),
-                expected_roots,
-                "{shape}: every `Language -> Module` row"
-            );
-            // Both declarations hang under a File under a Module under the root.
-            let chain = db_rows(
-                &db,
-                "MATCH (l:Language)-[:Contains]->(m:Module)-[:Contains]->(f:File)-[:Contains]->(d) RETURN count(*)",
-            );
-            assert_eq!(
-                chain
-                    .first()
-                    .and_then(|r| r.first())
-                    .and_then(|n| n.parse::<i64>().ok()),
-                Some(2),
-                "{shape}: every declaration closes over its module and language root"
-            );
-        }
+        let assembled_db = dir.join("assembled").join("db.lbug");
+        std::fs::create_dir_all(assembled_db.parent().unwrap()).unwrap();
+        build_db(&assembled_db, &assembled);
+        assert_eq!(
+            db_rows(&assembled_db, "MATCH (n:Language) RETURN n.fqn")
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([vec!["go".to_string()]]),
+            "exactly the language root row"
+        );
+        assert_eq!(
+            db_code_rows(&assembled_db),
+            db_code_rows(&full_db),
+            "every Module/File/Struct/Function row"
+        );
+        assert_eq!(
+            db_contains_pairs(&assembled_db, "Language", "Module"),
+            db_contains_pairs(&full_db, "Language", "Module"),
+            "every `Language -> Module` row"
+        );
+        let chain = db_rows(
+            &assembled_db,
+            "MATCH (l:Language)-[:Contains]->(m:Module)-[:Contains]->(f:File)-[:Contains]->(d) RETURN count(*)",
+        );
+        assert_eq!(
+            chain
+                .first()
+                .and_then(|r| r.first())
+                .and_then(|n| n.parse::<i64>().ok()),
+            Some(2),
+            "every declaration closes over its module and language root"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The assembly reports the spool AND every
-    /// `splice_cached` admission through the same `Progress` emitter — exactly
-    /// one symbol (and one summary tally) per node that enters the graph, never
-    /// a second one. The cached go unit's `Callee`/`Model` replace the spool's
-    /// `UnresolvedTarget` placeholders (one symbol each, for the real node), its
-    /// `Shared` is already re-emitted by the spool (the kept incumbent emits
-    /// nothing), its File lands in pass 1, the skipped language's own module in
-    /// pass 2, and its remaining scaffolding modules plus the `Language` root in
-    /// pass 2b.
+    /// The store-backed assembly reports each stored stream's admissions
+    /// through the same `Progress` emitter — exactly one symbol (and one
+    /// summary tally) per node that enters the graph, never a second one: the
+    /// deferred Functions, Modules and Language roots re-select their own
+    /// language bucket.
     #[test]
     #[ignore = "e2e tier: real I/O (temp spool dir); run via cargo test-e2e"]
     fn reuse_splice_reports_one_progress_symbol_per_admission() {
-        use apg::cache::{CacheKey, FactStore, FileFragment, ModuleScaffolding, ScanConfigKey};
-        use apg::graph::{Graph, Location, Node, NodeKind};
         use apg::progress::Progress;
-        use std::path::PathBuf;
 
-        let dir = std::env::temp_dir().join(format!("apg-splice-progress-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
-        let mut store = FactStore::at(dir.join("facts"));
-
-        let module = || Node {
-            kind: NodeKind::Module,
-            ..Node::default()
-        };
-        let located = |kind: NodeKind, path: &str| Node {
-            kind,
-            location: Some(Location {
-                path: PathBuf::from(path),
-                start: 0,
-                end: 1,
-                start_line: 1,
-                end_line: 1,
-            }),
-            code_type: "src".into(),
-            ..Node::default()
-        };
-
-        // The reusable go unit: its File, three declarations, and its module.
-        let mut cached_go = Graph::default();
-        cached_go.nodes.insert("go.scratch".into(), module());
-        cached_go
-            .nodes
-            .insert("b.go".into(), located(NodeKind::File, "b.go"));
-        for (fqn, kind) in [
-            ("go.scratch.Callee", NodeKind::Function),
-            ("go.scratch.Model", NodeKind::Struct),
-            ("go.scratch.Shared", NodeKind::Struct),
-        ] {
-            cached_go.nodes.insert(fqn.into(), located(kind, "b.go"));
-        }
-        cached_go
-            .contains
-            .insert(("go.scratch".into(), "b.go".into()));
-        for child in ["go.scratch.Callee", "go.scratch.Model", "go.scratch.Shared"] {
-            cached_go.contains.insert(("b.go".into(), child.into()));
-        }
-        store
-            .put(
-                &FileFragment::from_graph(&cached_go, "b.go", "b.go", "oid-b", "go"),
-                "/fresh",
-                &cache_key,
-            )
-            .unwrap();
-
-        // The skipped language's cached unit + global scaffolding.
-        let skipped = "csharp/T.cs";
-        let mut cached_csharp = Graph::default();
-        cached_csharp.nodes.insert(
-            "csharp".into(),
-            Node {
-                kind: NodeKind::Language,
-                ..Node::default()
-            },
-        );
-        for m in [
-            "Apg",
-            "Apg.CsharpFrontend",
-            "Apg.CsharpFrontend.Tests",
-            "Apg.CsharpFrontend.Tests.Inline",
-        ] {
-            cached_csharp.nodes.insert(m.into(), module());
-        }
-        cached_csharp
-            .nodes
-            .insert(skipped.into(), located(NodeKind::File, skipped));
-        cached_csharp.nodes.insert(
-            "Apg.CsharpFrontend.Tests.Program".into(),
-            located(NodeKind::Struct, skipped),
-        );
-        for (from, to) in [
-            ("Apg", "Apg.CsharpFrontend"),
-            ("Apg.CsharpFrontend", "Apg.CsharpFrontend.Tests"),
-            (
-                "Apg.CsharpFrontend.Tests",
-                "Apg.CsharpFrontend.Tests.Inline",
-            ),
-            ("Apg.CsharpFrontend.Tests", skipped),
-            (skipped, "Apg.CsharpFrontend.Tests.Program"),
-            ("csharp", "Apg"),
-        ] {
-            cached_csharp.contains.insert((from.into(), to.into()));
-        }
-        store
-            .put(
-                &FileFragment::from_graph(&cached_csharp, skipped, skipped, "oid-t", "csharp"),
-                "/x",
-                &cache_key,
-            )
-            .unwrap();
-        let cached_scaffolding =
-            ModuleScaffolding::extract(&cached_csharp, std::path::Path::new("/x"));
-        // The skipped language's observed file set is its reused file.
-        let observed: BTreeMap<String, String> = [(skipped.to_string(), "oid-t".to_string())]
-            .into_iter()
-            .collect();
-        let digests: BTreeMap<String, String> = cached_scaffolding
-            .keys()
-            .map(|lang| {
-                (
-                    lang.clone(),
-                    ModuleScaffolding::inputs_digest(lang, &observed),
-                )
-            })
-            .collect();
-        for (lang, scaffolding) in &cached_scaffolding {
-            store
-                .put_scaffolding(lang, scaffolding, &cache_key, &digests[lang])
-                .unwrap();
-        }
-        store.save_index().unwrap();
-
-        // The freshly re-emitted spool: `Shared` is declared again (the kept
-        // incumbent) and the two cached real FQNs appear as unresolved
-        // placeholders (replaced in pass 1).
-        let spool = vec![
-            Record::Module {
-                fqn: "scratch".to_string(),
-            },
-            Record::Function {
-                id: "s1".to_string(),
-                parent: "scratch".to_string(),
-                name: "Caller".to_string(),
-                params: vec![],
-                file: "a.go".to_string(),
-                path: "a.go".to_string(),
-                start: 0,
-                end: 1,
-                start_line: 1,
-                end_line: 1,
-            },
-            file_rec("a.go", "scratch", 10),
-            srec("s2", "scratch", "Shared", "a.go"),
-            Record::Unresolved {
-                fqn: "go.scratch.Callee".to_string(),
-                category: Some("unknown".to_string()),
-            },
-            Record::Unresolved {
-                fqn: "go.scratch.Model".to_string(),
-                category: Some("external".to_string()),
-            },
-        ];
-        let reuse = Reuse {
-            store: &store,
-            cache_key: &cache_key,
-            files: vec![
-                ("b.go".to_string(), "go".to_string(), "oid-b".to_string()),
-                (
-                    "csharp/T.cs".to_string(),
-                    "csharp".to_string(),
-                    "oid-t".to_string(),
-                ),
+        let dir = scratch_dir("store-progress");
+        let store = apg::cache::FactStore::at(dir.join("facts"));
+        write_stream(
+            &store,
+            "csharp",
+            &[
+                Record::Module {
+                    fqn: "Apg".to_string(),
+                },
+                file_rec("cs/Program.cs", "Apg", 10),
+                srec("c1", "Apg", "Program", "cs/Program.cs"),
             ],
-            reader_root: "/fresh".to_string(),
-            skipped_langs: ["csharp".to_string()].into_iter().collect(),
-        };
+        );
+        write_stream(
+            &store,
+            "go",
+            &[
+                Record::Module {
+                    fqn: "scratch".to_string(),
+                },
+                file_rec("a.go", "scratch", 10),
+                srec("g1", "scratch", "Model", "a.go"),
+                frec("g2", "scratch", "Caller", "a.go"),
+            ],
+        );
 
         let mut out: Vec<u8> = Vec::new();
         {
             let mut progress = Progress::new(true, &mut out);
-            let (_graph, _) = ingest_with_reuse(
-                spool,
+            let (graph, _) = ingest_with_tail(
+                Vec::<Record>::new(),
                 &IngestOptions {
                     blacklist: &[],
                     language: "go",
@@ -2374,33 +1726,31 @@ mod e2e {
                     ignore: None,
                     stamps: None,
                 },
-                Some(&reuse),
+                Some(&store),
                 Some(&mut progress),
                 None,
             )
             .unwrap();
             progress.summary();
+            assert!(graph.nodes.contains_key("csharp.Apg.Program"));
+            assert!(graph.nodes.contains_key("go.scratch.Model"));
+            assert!(graph.nodes.contains_key("go.scratch.Caller"));
         }
 
         assert_eq!(
             String::from_utf8(out).unwrap(),
             concat!(
-                // spool: File a.go, Struct Shared, Function Caller, Module, Language
-                "📄🧱⚙️📦🌍",
-                // pass 1 (go unit): File b.go, Callee, Model — Shared kept silent
-                "📄⚙️🧱",
-                // pass 1 (skipped unit): Struct Program, File csharp/T.cs
-                "🧱📄",
-                // pass 2: the skipped file's own module
-                "📦",
-                // pass 2b: the other scaffolding modules, then the Language root
-                "📦📦📦",
-                "🌍",
-                // The per-language buckets are populated by the WIRING: the
-                // spool and pass-1 go admissions count under `go`, the skipped
-                // csharp unit's pass-1/pass-2/pass-2b admissions under `csharp`.
-                "\n🌍 Language: 2, 📦 Module: 5, 📄 File: 3, 🧱 Struct: 3, ⚙️ Function: 2",
-                " | go: 8, csharp: 7\n",
+                // csharp stream (File cs/Program.cs, Struct Program) and go
+                // stream (File a.go, Struct Model)
+                "📄🧱📄🧱",
+                // pass B (deferred Functions): Caller (go)
+                "⚙️",
+                // pass B2 (deferred Modules): the two stream modules
+                "📦📦",
+                // pass B4 (deferred Language roots): the two streams' roots
+                "🌍🌍",
+                "\n🌍 Language: 2, 📦 Module: 2, 📄 File: 2, 🧱 Struct: 2, ⚙️ Function: 1",
+                " | go: 5, csharp: 4\n",
             ),
             "one symbol per admitted node, then one summary tally per kind and language"
         );
@@ -2482,315 +1832,23 @@ mod e2e {
         );
     }
 
-    /// The full-store assembly path END-TO-END: a scratch /tmp git repo driven
-    /// by the CANDIDATE binary only (global.constraint.no-real-project-test).
-    /// (1) The DETERMINISTIC per-language spawn and full-load observables: the
-    /// one-file Go body edit spawns ONLY the go frontend (`go.mod` toml and the
-    /// misc `.gitignore`/`.gitattributes` are skipped and their facts reused)
-    /// and assembles the full store, publishing through the one full bulk load
-    /// (`[load] writing parquet load files`). (2) The ENUMERATED equivalence
-    /// oracle over the two `db.lbug` files: the localized rescan's database vs
-    /// a `--force` rebuild on per-label and per-rel-type counts, the four code
-    /// tables' full row sets, the UnresolvedTarget set by FQN WITH categories
-    /// (per-category counts), the `Scan` row, and a spine query.
-    #[test]
-    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
-    fn splice_path_is_taken_and_equals_a_full_rebuild() {
-        use apg::testutil::{ApgCommand, Repo};
-
-        let repo = Repo::new("p3-splice-e2e");
-        // The isolated HOME lives OUTSIDE the scanned repo. Every scan runs
-        // the Go frontend, and the `go` toolchain writes its telemetry (and
-        // may write other caches) under HOME; with HOME inside `repo.root`
-        // those files are new, untracked members of the scanned tree, so a
-        // later scan treats them as changed `misc` targets — spawning a
-        // FILTERED misc stream and skipping its scaffolding replay, which
-        // makes the splice assembly diverge from a full rebuild. Keeping
-        // HOME outside keeps every scan looking at the same tree.
-        let home = repo
-            .root
-            .parent()
-            .expect("the repo has a parent scratch dir")
-            .join(format!(
-                "{}-home-{}",
-                repo.root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                std::process::id()
-            ));
-        std::fs::create_dir_all(&home).unwrap();
-        // A real Go module: `b` depends on `a`, `c` depends on `b`.
-        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
-        repo.write(
-            "a/a.go",
-            "package a\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf is the leaf function.\nfunc Leaf() int { return 1 }\n",
-        );
-        repo.write(
-            "b/b.go",
-            "package b\n\nimport \"scratch/a\"\n\n// B is a struct.\ntype B struct {\n\tA a.A\n}\n\n// Foo calls the leaf.\nfunc Foo() int { return a.Leaf() }\n",
-        );
-        repo.write(
-            "c/c.go",
-            "package c\n\nimport \"scratch/b\"\n\n// Bar calls Foo.\nfunc Bar() int { return b.Foo() }\n",
-        );
-        repo.commit_all("source");
-        // `Repo::new` seeds `apg/config.json`; the fresh-only `apg init` refuses
-        // a config-bearing layout, so strip it to a config-less partial `apg/`
-        // and let the fresh init heal it.
-        repo.strip_fixture_config();
-        let run = |args: &[&str]| {
-            ApgCommand::new(args)
-                .cwd(&repo.root)
-                .env("HOME", home.to_str().unwrap())
-                .output()
-        };
-        let init = run(&["init", "."]);
-        assert!(
-            init.status.success(),
-            "init: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        repo.commit_all("apg init");
-
-        let trans = repo.root.join(apg::specs::LAYOUT).join(apg::specs::TRANS);
-        let db_path = trans.join("db.lbug");
-
-        // The cold scan has no previous DB: a FULL load.
-        let cold = run(&["scan", "."]);
-        let cold_err = String::from_utf8_lossy(&cold.stderr).into_owned();
-        assert!(cold.status.success(), "cold scan: {cold_err}");
-        assert!(
-            cold_err.contains("[load] writing parquet load files"),
-            "the cold scan must full-load: {cold_err}"
-        );
-        // The cold scan's own Scan row — the seed the rescan must REFRESH.
-        let cold_scan = db_scan_row(&db_path);
-
-        // A localized BODY-ONLY edit to the leaf file: `a.go` changes, b/c do not.
-        repo.write(
-            "a/a.go",
-            "package a\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf is the leaf function.\nfunc Leaf() int { return 42 }\n",
-        );
-
-        let inc = run(&["scan", "."]);
-        let inc_err = String::from_utf8_lossy(&inc.stderr).into_owned();
-        assert!(inc.status.success(), "incremental scan: {inc_err}");
-        // (1) The per-language spawn rule: the one-file Go body edit spawns
-        // ONLY the go frontend (`go.mod` toml and the misc
-        // `.gitignore`/`.gitattributes` are skipped and their facts reused).
-        let spawns: Vec<&str> = inc_err
-            .lines()
-            .filter_map(|l| {
-                l.strip_prefix("[scan] running ")
-                    .and_then(|r| r.strip_suffix(" frontend..."))
-            })
-            .collect();
-        assert_eq!(
-            spawns,
-            vec!["go"],
-            "a one-file Go edit must spawn only the go frontend: {inc_err}"
-        );
-        // The localized rescan assembles the full store and publishes through
-        // the one full bulk load: the re-emitted scope is the Go stream alone,
-        // but the published graph is the whole assembled store.
-        assert!(
-            inc_err.contains("[load] writing parquet load files"),
-            "the localized re-scan must full-load: {inc_err}"
-        );
-
-        // Snapshot the rescanned database, then FORCE a full rebuild of the SAME
-        // tree: clear the DB AND the shared fact cache and pass `--force` so
-        // neither the fast-path nor win-B reuse can engage.
-        //
-        // The snapshot lives OUTSIDE the scanned tree: the bundled structural
-        // scanner graphs every untracked, non-gitignored file it walks, so a
-        // `spliced.lbug` written inside `repo.root` would be graphed by the
-        // full rebuild but not by the spliced snapshot that predates it — the
-        // oracle would then compare two different trees. The parent scratch dir
-        // is outside the scan root, so both scans see exactly the same tree.
-        let snapshot_dir = repo
-            .root
-            .parent()
-            .expect("the repo has a parent scratch dir")
-            .join(format!(
-                "{}-splice-snapshot-{}",
-                repo.root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                std::process::id()
-            ));
-        std::fs::create_dir_all(&snapshot_dir).unwrap();
-        let spliced_db = snapshot_dir.join("spliced.lbug");
-        std::fs::copy(&db_path, &spliced_db).unwrap();
-        std::fs::remove_file(&db_path).unwrap();
-        clear_shared_fact_store(&repo.root);
-        let full = run(&["scan", "--force"]);
-        let full_err = String::from_utf8_lossy(&full.stderr).into_owned();
-        assert!(full.status.success(), "full rebuild: {full_err}");
-        assert!(
-            full_err.contains("[load] writing parquet load files"),
-            "the rebuild must full-load: {full_err}"
-        );
-
-        // (2) The enumerated equivalence oracle over the two databases.
-        let spliced_counts = db_table_counts(&spliced_db);
-        let full_counts = db_table_counts(&db_path);
-        assert_eq!(
-            spliced_counts, full_counts,
-            "every table's count must equal a full rebuild"
-        );
-        for label in ["Module", "File", "Struct", "Function", "UnresolvedTarget"] {
-            assert!(
-                spliced_counts.contains_key(label),
-                "the oracle must enumerate the {label} node table: {spliced_counts:?}"
-            );
-            assert_eq!(
-                spliced_counts.get(label),
-                full_counts.get(label),
-                "{label} count must equal a full rebuild"
-            );
-        }
-        // The code tables' ROWS too, not just their counts: every Module, File,
-        // Struct and Function row (identity, location, code_type, status) must
-        // equal the full rebuild's.
-        let spliced_code = db_code_rows(&spliced_db);
-        assert!(
-            spliced_code.values().all(|rows| !rows.is_empty()),
-            "the code-table oracle must actually see rows: {spliced_code:?}"
-        );
-        assert_eq!(
-            spliced_code,
-            db_code_rows(&db_path),
-            "every code-table row must equal a full rebuild's"
-        );
-        for table in [
-            "Contains",
-            "Calls",
-            "Uses",
-            "UnresolvedCall",
-            "UnresolvedUse",
-        ] {
-            assert!(
-                spliced_counts.contains_key(table),
-                "the oracle must enumerate the {table} rel table: {spliced_counts:?}"
-            );
-            assert_eq!(
-                spliced_counts.get(table),
-                full_counts.get(table),
-                "{table} count must equal a full rebuild"
-            );
-        }
-
-        let spliced_unres = db_unresolved_rows(&spliced_db);
-        let full_unres = db_unresolved_rows(&db_path);
-        assert_eq!(
-            spliced_unres, full_unres,
-            "the UnresolvedTarget set by (fqn, category) must equal a full rebuild's"
-        );
-        let per_category = |rows: &std::collections::BTreeSet<(String, String)>| {
-            let mut m: std::collections::BTreeMap<String, usize> =
-                std::collections::BTreeMap::new();
-            for (_, c) in rows {
-                *m.entry(c.clone()).or_default() += 1;
-            }
-            m
-        };
-        assert_eq!(
-            per_category(&spliced_unres),
-            per_category(&full_unres),
-            "the per-category unresolved counts must equal a full rebuild's"
-        );
-
-        // The Scan row: REFRESHED by the delta (never the seeded cold-scan
-        // row) and identical to the full rebuild's on its identity fields. The
-        // refresh proof is the row DIFFERENCE: `scanned_at` has one-second
-        // resolution, so under a serial e2e run the cold scan and the forced
-        // rebuild can land in the same wall-clock second and a `scanned_at`-only
-        // difference is NOT a reliable discriminator.
-        let spliced_scan = db_scan_row(&spliced_db);
-        assert_ne!(
-            spliced_scan, cold_scan,
-            "the seeded Scan row must be deleted+reinserted, not preserved"
-        );
-        let full_scan = db_scan_row(&db_path);
-        assert_eq!(
-            (spliced_scan.0.clone(), spliced_scan.1.clone()),
-            (full_scan.0.clone(), full_scan.1.clone()),
-            "the spliced Scan row's sha/clean must match a full rebuild's"
-        );
-
-        // A sample spine query (a bare scratch repo has no authored nodes, so
-        // both sides are empty — the equality is still a real assertion).
-        let spine = "MATCH (r:Requirement)<-[:DrivenBy]-(:Service)<-[:Realises]-\
-                     (:Component)-[:SpecImplementedBy]->(c) RETURN r.fqn, c.fqn";
-        assert_eq!(
-            db_rows(&spliced_db, spine),
-            db_rows(&db_path, spine),
-            "the spine query must agree with a full rebuild"
-        );
-
-        let _ = std::fs::remove_dir_all(&home);
-        let _ = std::fs::remove_dir_all(&snapshot_dir);
-        let _ = std::fs::remove_dir_all(&repo.root);
-    }
-
-    /// The cached-fact assembly realization CONTRACT.
+    /// The store-backed assembly realization contract: a stored declaration
+    /// supersedes a `planned` placeholder for all four kinds — status cleared,
+    /// the FQN kept, the stored location restored (a Module is location-less by
+    /// model) — and the assembled database is table- and row-equal to a direct
+    /// ingest of the same stored stream plus placeholders.
     ///
-    /// The live defect (`implementation.note.splice-delta-location-selection`):
-    /// `ingest_with_reuse` admits the spool — and with it the transient
-    /// `planned_node` placeholders — BEFORE `splice_cached` merges the cached
-    /// fact units. The merge then discards the cached real declaration at a
-    /// placeholder's FQN: pass 1's `Some(_) => continue` for File/Struct/Function
-    /// and pass 2/2b's `contains_key` guard for Module. The assembled graph —
-    /// and the export it produces — therefore carries `status: planned` at a
-    /// location-less placeholder over real code.
-    ///
-    /// The contract is that a cached declaration supersedes a `planned`
-    /// placeholder for all four kinds — status cleared, the FQN kept, the cached
-    /// location restored (a Module is location-less by model) — and the
-    /// assembled database is table- and row-equal to a no-reuse full rebuild of
-    /// the same facts.
-    ///
-    /// The oracle is the two `db.lbug` files, not the JSONL export: both graphs
-    /// are bulk-loaded through [`build_db`] (the `schema_db_at` template plus a
-    /// `copy_from` load), then compared on the four code tables' counts and
-    /// full row sets, each realized planned row's own status/location, and the
-    /// incident code-side `Contains` edges (both halves). The LANGUAGE ROOT is
-    /// scaffolding-only and scoped out: this spool carries no module record, so
-    /// the assembly has no `Language` node nor its `rust -> rust.diagcrate`
-    /// edge, while the no-reuse reference materialises both from its
-    /// `Record::Module` (the scaffolding replay is pinned separately by
-    /// `reused_stream_replays_its_language_root_and_module_rows`). The Module
-    /// ROW is still compared — pass 2/2b realizes it from the warm unit.
-    ///
-    /// Fixture shape: a warm `FactStore` holds ONE file's
-    /// resolved fact unit; the spool re-emits an UNRELATED target file plus the
-    /// four `planned_node` records (and their parent `contains` edges). The file
-    /// whose facts are warm is NOT a re-emission target, so only the cache
-    /// carries its declaration — exactly the masking the seam must undo.
-    ///
-    /// The still-planned half is pinned beside that matrix: a `planned` Module
-    /// with its planned child File, and a `planned` Function under the REALIZED
-    /// File, are in the spool but in NO warm fact unit. A cached declaration
-    /// supersedes only a placeholder it can fill, so all three keep
-    /// `status: planned`, their location-less placeholder rows, and their
-    /// incident `Contains` edges (Module -> child File, realized File -> planned
-    /// Function) in both the assembled graph and its `db.lbug` — exactly as the
-    /// no-reuse reference, which is given the same placeholders, keeps them.
+    /// Fixture shape: the `FactStore` holds the rust stream's real declarations
+    /// (one record + standard fact set); the passed records re-emit the plan
+    /// store's `planned_node` placeholders (and their parent `contains` edges)
+    /// and a `scan_meta` record. A stored declaration supersedes only a
+    /// placeholder it can fill, so the three placeholders no stored declaration
+    /// covers keep `status: planned`, their location-less rows, and their
+    /// incident `Contains` edges in both the assembled graph and its `db.lbug`.
     #[test]
     #[ignore = "e2e tier: real I/O (temp FactStore dir/db.lbug); run via cargo test-e2e"]
     fn cached_declaration_supersedes_a_planned_placeholder() {
-        use apg::cache::{CacheKey, FactStore, FileFragment, ScanConfigKey};
-
-        let dir = std::env::temp_dir().join(format!(
-            "apg-cached-declaration-planned-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
+        let dir = scratch_dir("stored-declaration-planned");
 
         let opts = IngestOptions {
             blacklist: &[],
@@ -2806,21 +1864,21 @@ mod e2e {
             content_key: Some("deadbeef".to_string()),
             scanned_at: "2026-10-27T00:00:00Z".to_string(),
         };
-        // The four realized identities the warm fact unit holds. A File FQN is
-        // its repo-relative path; the rest are language-rooted.
+        // The four realized identities the stored fact set declares. A File FQN
+        // is its repo-relative path; the rest are language-rooted.
         const MODULE: &str = "rust.diagcrate";
         const FILE: &str = "crate/src/lib.rs";
         const STRUCT: &str = "rust.diagcrate.Widget";
         const FUNCTION: &str = "rust.diagcrate.compute";
         // The still-planned half: a location-less Module, its planned child
-        // File, and a planned Function under the REALIZED File. No warm fact
-        // unit holds any of them, so no cached declaration can supersede them.
+        // File, and a planned Function under the REALIZED File. No stored fact
+        // covers them, so no stored declaration can supersede them.
         const FUTURE_MODULE: &str = "rust.futurecrate";
         const FUTURE_FILE: &str = "crate/src/future.rs";
         const FUTURE_FN: &str = "rust.diagcrate.future";
 
         // The plan store's `planned_node` records exactly as it emits them: the
-        // four a cached declaration supersedes and the three that stay planned.
+        // four a stored declaration supersedes and the three that stay planned.
         // `insert_node` re-derives each non-empty `parent` `contains` edge.
         let planned_records = || {
             vec![
@@ -2869,15 +1927,9 @@ mod e2e {
             ]
         };
 
-        // The real declarations a full scan spools for the same tree (the warm
-        // file included) — the real-declarations-only base the warm fact unit
-        // and the equality reference are both built from.
-        let reference_records = || {
+        // The rust stream's standard fact set the store holds.
+        let stream_facts = || {
             vec![
-                scan.clone(),
-                Record::LangSwitch {
-                    language: "rust".to_string(),
-                },
                 Record::Module {
                     fqn: "diagcrate".to_string(),
                 },
@@ -2888,82 +1940,43 @@ mod e2e {
             ]
         };
 
-        // The no-reuse reference: the real declarations a full scan spools for
-        // the same tree (the warm file included).
+        // The equality reference: the same stored stream ingested directly WITH
+        // the plan store's seven placeholders — the graph the assembled graph
+        // must reproduce row for row.
         let reference = {
-            let (graph, _) = ingest(reference_records(), &opts, None);
+            let mut records = vec![
+                scan.clone(),
+                Record::LangSwitch {
+                    language: "rust".to_string(),
+                },
+            ];
+            records.extend(stream_facts());
+            records.extend(planned_records());
+            let (graph, _) = ingest(records, &opts, None);
             for fqn in [MODULE, FILE, STRUCT, FUNCTION] {
                 assert!(
                     graph.nodes.contains_key(fqn),
-                    "the no-reuse reference must declare `{fqn}`: {:?}",
+                    "the reference must declare `{fqn}`: {:?}",
                     graph.nodes.keys()
                 );
             }
             graph
         };
         let reference_db = dir.join("reference").join("db.lbug");
-
-        // Warm the store with that file's real fact unit, extracted FROM the
-        // real-declarations-only reference graph so the cached nodes are exactly
-        // what a scan stores — no planned placeholder can leak into the cache.
-        let mut store = FactStore::at(dir.join("facts"));
-        let frag = FileFragment::from_graph(&reference, FILE, FILE, "oid-diag", "rust");
-        // The routing this matrix pins: the File and its two located units are
-        // per-unit nodes (assembled by pass 1); the Module travels as the unit's
-        // module identity (assembled by pass 2/2b).
-        let cached_nodes: BTreeSet<(&str, String)> = frag
-            .nodes
-            .iter()
-            .map(|n| (n.kind.as_str(), n.fqn.clone()))
-            .collect();
-        assert_eq!(
-            cached_nodes,
-            BTreeSet::from([
-                ("file", FILE.to_string()),
-                ("function", FUNCTION.to_string()),
-                ("struct", STRUCT.to_string()),
-            ]),
-            "the unit must carry the File/Struct/Function declarations only"
-        );
-        assert_eq!(
-            frag.modules,
-            vec![MODULE.to_string()],
-            "the Module is the unit's module identity, not a per-unit node"
-        );
-        store.put(&frag, "/fresh", &cache_key).unwrap();
-        store.save_index().unwrap();
-
-        // The equality reference: the same real declarations WITH the plan
-        // store's seven placeholders — the fact set the assembled graph must
-        // reproduce row for row. The warm unit above is derived from the
-        // real-declarations-only graph, so the cache cannot supply a planned
-        // placeholder's declaration.
-        let reference = {
-            let (graph, _) = ingest(
-                reference_records().into_iter().chain(planned_records()),
-                &opts,
-                None,
-            );
-            graph
-        };
         build_db(&reference_db, &reference);
 
-        // The spool: the plan store's `planned_node` records (as it emits them,
-        // plus their parent `contains` edges) and ONE unrelated re-emitted target
-        // file. No Module record — the module scaffolding is not part of this
-        // spool, so its declaration can only arrive from the warm unit.
+        // The store holds the rust stream's real record and fact set; the
+        // passed records re-emit the plan store's `planned_node` placeholders
+        // (as it emits them, plus their parent `contains` edges) and a
+        // `scan_meta` record. No Module record rides the passed records — the
+        // module declaration can only arrive from the store.
+        let store = apg::cache::FactStore::at(dir.join("facts"));
+        write_stream(&store, "rust", &stream_facts());
         let planned = {
-            let mut records = vec![
-                scan.clone(),
-                Record::LangSwitch {
-                    language: "rust".to_string(),
-                },
-                file_rec("other.rs", "diagcrate", 12),
-            ];
+            let mut records = vec![scan.clone()];
             records.extend(planned_records());
-            // The four realized pairs travel explicitly in the spool; the
-            // still-planned pairs are re-derived from each placeholder's
-            // `parent` by `insert_node`.
+            // The realized pairs travel explicitly; the still-planned pairs
+            // are re-derived from each placeholder's `parent`.
             records.extend([
                 Record::Contains {
                     from: MODULE.to_string(),
@@ -2983,18 +1996,10 @@ mod e2e {
             ]);
             records
         };
-        let reuse = Reuse {
-            store: &store,
-            cache_key: &cache_key,
-            files: vec![(FILE.to_string(), "rust".to_string(), "oid-diag".to_string())],
-            reader_root: "/fresh".to_string(),
-            skipped_langs: BTreeSet::new(),
-        };
-        let (assembled, _) = ingest_with_reuse(planned, &opts, Some(&reuse), None, None).unwrap();
+        let (assembled, _) = ingest_with_tail(planned, &opts, Some(&store), None, None).unwrap();
 
         // The per-kind realization matrix. Every kind is reported, so a RED run
-        // names exactly which kinds the assembly masks (the pinned mechanism:
-        // pass 1 for File/Struct/Function, pass 2/2b for Module).
+        // names exactly which kinds the store-backed assembly fails to realize.
         let loc_key = |n: &apg::graph::Node| {
             n.location.as_ref().map(|l| {
                 (
@@ -3053,12 +2058,11 @@ mod e2e {
         }
         assert!(
             !failed,
-            "a cached declaration must supersede the planned placeholder for all four kinds \
-             (phase-07 task-2 fixes this seam in `splice_cached`):\n{}",
+            "a stored declaration must supersede the planned placeholder for all four kinds:\n{}",
             matrix.join("\n")
         );
 
-        // The still-planned half: a placeholder no cached declaration fills keeps
+        // The still-planned half: a placeholder no stored declaration fills keeps
         // `status: planned`, its location-less row, and its `Contains` edges in
         // the assembled graph.
         for (label, fqn, kind) in [
@@ -3092,17 +2096,16 @@ mod e2e {
             );
         }
 
-        // The database is the artifact both consumers read (the query index and
-        // the splice delta source): the assembled `db.lbug` must be table- and
-        // row-equal to a no-reuse full rebuild's. The LANGUAGE ROOT is
-        // scaffolding-only and scoped out here: this spool carries no module
-        // records, so the assembly has no `Language` node (nor its
-        // `rust -> rust.diagcrate` edge) while the no-reuse reference
-        // materialises one from its `Record::Module` (the scaffolding replay is
-        // pinned separately by
-        // `reused_stream_replays_its_language_root_and_module_rows`). The
-        // Module ROW itself is still compared: pass 2/2b realizes it from the
-        // warm unit.
+        // The database is the artifact both consumers read: the assembled
+        // `db.lbug` must be table- and row-equal to the direct-ingest
+        // reference's. `ingest_with_tail` feeds the stored stream's facts
+        // (including its `Record::Module`) through a `lang_switch`, so the
+        // assembly carries the `rust` `Language` root and its
+        // `rust -> rust.diagcrate` edge exactly as the reference does — the
+        // stored-stream replay is pinned by
+        // `reused_stream_replays_its_language_root_and_module_rows`. The Module
+        // ROW itself is realized from the stored declaration, superseding its
+        // planned placeholder.
         let assembled_db = dir.join("assembled").join("db.lbug");
         build_db(&assembled_db, &assembled);
 
@@ -3122,9 +2125,9 @@ mod e2e {
              equal a no-reuse full rebuild's"
         );
 
-        // Each realized planned node's own row: status CLEARED and the cached
-        // location FILLED, identical to the no-reuse reference row (a Module is
-        // location-less by model).
+        // Each realized planned node's own row: status CLEARED and the stored
+        // location FILLED, identical to the direct-ingest reference row (a
+        // Module is location-less by model).
         for (label, fqn) in [
             ("Module", MODULE),
             ("File", FILE),
@@ -3145,8 +2148,8 @@ mod e2e {
         }
 
         // Each still-planned node's own row: identity kept, `status: planned`
-        // intact, identical to the no-reuse reference row (which was given the
-        // same placeholders).
+        // intact, identical to the direct-ingest reference row (which was given
+        // the same placeholders).
         for (label, fqn) in [
             ("Module", FUTURE_MODULE),
             ("File", FUTURE_FILE),
@@ -3166,10 +2169,10 @@ mod e2e {
         }
 
         // Its incident edges, both halves: every code-side `Contains` pair must
-        // equal a no-reuse full rebuild's, and the three edges the placeholder
-        // spool declared survive the cached declaration superseding it — as do
-        // the still-planned pairs (Module -> planned File, realized File ->
-        // planned Function).
+        // equal the direct-ingest reference's, and the three edges the
+        // placeholder records declared survive the stored declaration
+        // superseding it — as do the still-planned pairs (Module -> planned
+        // File, realized File -> planned Function).
         for (from, to) in [
             ("Module", "File"),
             ("File", "Struct"),
@@ -3200,16 +2203,12 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A cached Struct `csharp.Acme.Foo`
-    /// shadows the fresh Module `Acme.Foo` a re-streamed sibling file emits,
-    /// exactly as Pass B2's "type beats module" does on a full ingest.
+    /// A stored Struct `csharp.Acme.Foo` shadows the Module `Acme.Foo` its
+    /// sibling file emits, exactly as Pass B2's "type beats module" does on a
+    /// full ingest; the store-backed assembly equals the direct ingest.
     #[test]
-    #[ignore = "e2e tier: real I/O (temp spool/FactStore dir); run via cargo test-e2e"]
+    #[ignore = "e2e tier: real I/O (temp spool/fact store dir); run via cargo test-e2e"]
     fn cached_type_beats_fresh_same_fqn_module() {
-        use apg::cache::{
-            CacheKey, FactStore, FileFragment, FileIndex, ModuleScaffolding, ScanConfigKey,
-        };
-
         let opts = IngestOptions {
             blacklist: &[],
             language: "csharp",
@@ -3310,71 +2309,32 @@ mod e2e {
         };
 
         // (a) Full stream, Bar→Foo Uses by Foo's opaque id.
+        let mut facts = p1();
+        facts.extend(p2("f0"));
         let mut records = vec![cs()];
-        records.extend(p1());
-        records.extend(p2("f0"));
+        records.extend(facts.clone());
         let (full, _) = ingest(records, &opts, None);
         check(&full, "full");
 
-        // (b) Target-filtered: only cs/Bar.cs re-streamed, its Uses carrying
-        // the unrooted canonical FQN; cs/Foo.cs comes from the fact store.
-        let dir = std::env::temp_dir().join(format!("apg-type-beats-mod-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
-        let mut store = FactStore::at(dir.join("facts"));
-        let index = FileIndex::build(&full);
-        let frag = FileFragment::from_index(&index, "cs/Foo.cs", "cs/Foo.cs", "oid-foo", "csharp");
-        store.put(&frag, "/x", &cache_key).unwrap();
-        let scaffolding = ModuleScaffolding::extract(&full, Path::new("/x"));
-        // The record is addressed by the digest of the observed file set.
-        let observed: BTreeMap<String, String> = [("cs/Foo.cs".to_string(), "oid-foo".to_string())]
-            .into_iter()
-            .collect();
-        let digests: BTreeMap<String, String> = scaffolding
-            .keys()
-            .map(|lang| {
-                (
-                    lang.clone(),
-                    ModuleScaffolding::inputs_digest(lang, &observed),
-                )
-            })
-            .collect();
-        for (lang, scaffolding) in &scaffolding {
-            store
-                .put_scaffolding(lang, scaffolding, &cache_key, &digests[lang])
-                .unwrap();
-        }
-        store.save_index().unwrap();
-        let reuse = Reuse {
-            store: &store,
-            cache_key: &cache_key,
-            files: vec![(
-                "cs/Foo.cs".to_string(),
-                "csharp".to_string(),
-                "oid-foo".to_string(),
-            )],
-            reader_root: "/x".into(),
-            skipped_langs: BTreeSet::new(),
-        };
-        let mut targeted = vec![cs()];
-        targeted.extend(p2("Acme.Foo"));
-        let (filtered, _) = ingest_with_reuse(targeted, &opts, Some(&reuse), None, None).unwrap();
-        check(&filtered, "reused");
-        assert_eq!(nodes(&filtered), nodes(&full));
-        assert_eq!(edges(&filtered), edges(&full));
+        // (b) The same stream facts read back from the fact store assemble to
+        // the same graph and edges.
+        let dir = scratch_dir("type-beats-mod");
+        let store = apg::cache::FactStore::at(dir.join("facts"));
+        write_stream(&store, "csharp", &facts);
+        let (assembled, _) =
+            ingest_with_tail(Vec::<Record>::new(), &opts, Some(&store), None, None).unwrap();
+        check(&assembled, "store-assembled");
+        assert_eq!(nodes(&assembled), nodes(&full));
+        assert_eq!(edges(&assembled), edges(&full));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A Struct beats a Function at the same
-    /// FQN whichever side is cached — global type `Acme`'s method `Foo` and
-    /// namespace `Acme`'s type `Foo` both render `csharp.Acme.Foo`.
+    /// A Struct beats a Function at the same FQN — global type `Acme`'s method
+    /// `Foo` and namespace `Acme`'s type `Foo` both render `csharp.Acme.Foo` —
+    /// in both a direct ingest and the store-backed assembly.
     #[test]
-    #[ignore = "e2e tier: real I/O (temp spool/FactStore dir); run via cargo test-e2e"]
+    #[ignore = "e2e tier: real I/O (temp spool/fact store dir); run via cargo test-e2e"]
     fn cached_struct_beats_fresh_same_fqn_function() {
-        use apg::cache::{
-            CacheKey, FactStore, FileFragment, FileIndex, ModuleScaffolding, ScanConfigKey,
-        };
-
         let opts = IngestOptions {
             blacklist: &[],
             language: "csharp",
@@ -3468,10 +2428,11 @@ mod e2e {
         let foo = "csharp.Acme.Foo".to_string();
 
         // (a) Full stream, opaque-id edges.
+        let mut facts = a(Some("b2"));
+        facts.extend(b());
+        facts.extend(c("b1"));
         let mut records = vec![cs()];
-        records.extend(a(Some("b2")));
-        records.extend(b());
-        records.extend(c("b1"));
+        records.extend(facts.clone());
         let (full, _) = ingest(records, &opts, None);
         assert_eq!(
             full.nodes.get(&foo).map(|n| n.kind),
@@ -3506,81 +2467,18 @@ mod e2e {
                 "a call into the shadowed method {a} -> {b}"
             );
         }
-        let index = FileIndex::build(&full);
-        let scaffolding = ModuleScaffolding::extract(&full, Path::new("/x"));
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
 
-        // Re-streams `fresh` with `cached` (path, fragment) from the FactStore.
-        let reused = |tag: &str, cached: (&str, FileFragment), fresh: Vec<Record>| {
-            let dir = std::env::temp_dir()
-                .join(format!("apg-struct-beats-fn-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            let mut store = FactStore::at(dir.join("facts"));
-            store.put(&cached.1, "/x", &cache_key).unwrap();
-            let observed: BTreeMap<String, String> = [(cached.0.to_string(), format!("oid-{tag}"))]
-                .into_iter()
-                .collect();
-            let digests: BTreeMap<String, String> = scaffolding
-                .keys()
-                .map(|lang| {
-                    (
-                        lang.clone(),
-                        ModuleScaffolding::inputs_digest(lang, &observed),
-                    )
-                })
-                .collect();
-            for (lang, scaffolding) in &scaffolding {
-                store
-                    .put_scaffolding(lang, scaffolding, &cache_key, &digests[lang])
-                    .unwrap();
-            }
-            store.save_index().unwrap();
-            let reuse = Reuse {
-                store: &store,
-                cache_key: &cache_key,
-                files: vec![(
-                    cached.0.to_string(),
-                    "csharp".to_string(),
-                    format!("oid-{tag}"),
-                )],
-                reader_root: "/x".into(),
-                skipped_langs: BTreeSet::new(),
-            };
-            let mut stream = vec![cs()];
-            stream.extend(fresh);
-            let (g, _) = ingest_with_reuse(stream, &opts, Some(&reuse), None, None).unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
-            g
-        };
-
-        // (b) cs/A.cs + cs/C.cs re-streamed (canonical cross-file targets),
-        // cs/B.cs's Struct Foo cached: the cached Struct replaces the fresh Function.
-        let frag_b = FileFragment::from_index(&index, "cs/B.cs", "cs/B.cs", "oid-b", "csharp");
-        let mut fresh = a(Some("Acme.Bar"));
-        fresh.extend(c("Acme.Foo"));
-        let got = reused("b", ("cs/B.cs", frag_b), fresh);
-        assert_eq!(nodes(&got), nodes(&full), "B cached");
-        assert_eq!(edges(&got), full_edges, "B cached");
-
-        // (c) cs/B.cs + cs/C.cs re-streamed, cs/A.cs cached from a scan that
-        // predates cs/B.cs — its Function Foo (and the edges it sources) loses.
-        let (a_only, _) = ingest([vec![cs()], a(None)].concat(), &opts, None);
-        assert_eq!(
-            a_only.nodes.get(&foo).map(|n| n.kind),
-            Some(NodeKind::Function)
-        );
-        let frag_a = FileFragment::from_index(
-            &FileIndex::build(&a_only),
-            "cs/A.cs",
-            "cs/A.cs",
-            "oid-a",
-            "csharp",
-        );
-        let mut fresh = b();
-        fresh.extend(c("b1"));
-        let got = reused("a", ("cs/A.cs", frag_a), fresh);
-        assert_eq!(nodes(&got), nodes(&full), "A cached");
-        assert_eq!(edges(&got), full_edges, "A cached");
+        // (b) The same stream facts read back from the fact store assemble to
+        // the same graph and edges: the stored Struct Foo still beats the
+        // Function Foo.
+        let dir = scratch_dir("struct-beats-fn");
+        let store = apg::cache::FactStore::at(dir.join("facts"));
+        write_stream(&store, "csharp", &facts);
+        let (assembled, _) =
+            ingest_with_tail(Vec::<Record>::new(), &opts, Some(&store), None, None).unwrap();
+        assert_eq!(nodes(&assembled), nodes(&full), "store-assembled");
+        assert_eq!(edges(&assembled), full_edges, "store-assembled");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A COBOL `kind=copy` uses target is an absolute copybook path. Pass A must
@@ -3911,122 +2809,67 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Cached ps `dot-source`/`import-module` Struct→File uses (and the COBOL
-    /// `copy` neighbour) keep their kind through `splice_cached` and survive
-    /// `finalize_graph`; a property-less Struct→File uses is still dropped.
+    /// Stored ps `dot-source`/`import-module` Struct→File uses (and the COBOL
+    /// `copy` neighbour) keep their kind through the store-backed assembly and
+    /// survive `finalize_graph`; a property-less Struct→File uses is still
+    /// dropped.
     #[test]
     #[ignore = "e2e tier: real I/O (temp fact store); run via cargo test-e2e"]
     fn cached_ps_file_dependency_edges_keep_their_kind_through_splice_cached() {
-        use apg::cache::{CacheKey, FactStore, FileFragment, ScanConfigKey};
-        use apg::graph::{Graph, Location, Node};
-        use std::path::PathBuf;
-
-        let dir = std::env::temp_dir().join(format!("apg-splice-ps-kind-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
-        let mut store = FactStore::at(dir.join("facts"));
         let kind = |k: &str| -> NodeProperties {
             [("kind".to_string(), k.to_string())].into_iter().collect()
         };
-        let loc = |path: &str| Location {
-            path: PathBuf::from(path),
-            start: 0,
-            end: 1,
-            start_line: 1,
-            end_line: 1,
-        };
+        let dir = scratch_dir("store-ps-kind");
+        let store = apg::cache::FactStore::at(dir.join("facts"));
 
-        // (module, file abs path, lang, declared struct)
-        let files = [
-            (
-                "ps.scripts",
-                "/w/main.ps1",
-                "ps",
-                Some("ps.scripts.main.ps1"),
-            ),
-            (
-                "ps.scripts",
-                "/w/other.ps1",
-                "ps",
-                Some("ps.scripts.other.ps1"),
-            ),
-            ("ps.scripts", "/w/lib/util.ps1", "ps", None),
-            ("ps.scripts", "/w/mods/Foo/Foo.psm1", "ps", None),
-            (
-                "cobol.prog",
-                "/w/PROG.cbl",
-                "cobol",
-                Some("cobol.prog.PROG"),
-            ),
-            ("cobol.prog", "/w/copy/CPY.cpy", "cobol", None),
-        ];
-        let mut g = Graph::default();
-        for (module, path, _, decl) in files {
-            g.nodes.insert(
-                module.to_string(),
-                Node {
-                    kind: NodeKind::Module,
-                    ..Node::default()
+        write_stream(
+            &store,
+            "ps",
+            &[
+                Record::Module {
+                    fqn: "scripts".to_string(),
                 },
-            );
-            g.nodes.insert(
-                path.to_string(),
-                Node {
-                    kind: NodeKind::File,
-                    location: Some(loc(path)),
-                    ..Node::default()
+                file_rec("main.ps1", "scripts", 10),
+                srec("m1", "scripts", "main.ps1", "main.ps1"),
+                file_rec("other.ps1", "scripts", 10),
+                srec("o1", "scripts", "other.ps1", "other.ps1"),
+                file_rec("lib/util.ps1", "scripts", 5),
+                file_rec("mods/Foo/Foo.psm1", "scripts", 7),
+                Record::Uses {
+                    from: "m1".to_string(),
+                    to: "lib/util.ps1".to_string(),
+                    properties: kind("dot-source"),
                 },
-            );
-            g.contains.insert((module.to_string(), path.to_string()));
-            if let Some(s) = decl {
-                g.nodes.insert(
-                    s.to_string(),
-                    Node {
-                        kind: NodeKind::Struct,
-                        location: Some(loc(path)),
-                        code_type: "src".into(),
-                        ..Node::default()
-                    },
-                );
-                g.contains.insert((path.to_string(), s.to_string()));
-            }
-        }
-        let kinded = [
-            ("ps.scripts.main.ps1", "/w/lib/util.ps1", "dot-source"),
-            (
-                "ps.scripts.main.ps1",
-                "/w/mods/Foo/Foo.psm1",
-                "import-module",
-            ),
-            ("cobol.prog.PROG", "/w/copy/CPY.cpy", "copy"),
-        ];
-        for (from, to, k) in kinded {
-            g.uses.insert((from.to_string(), to.to_string()));
-            g.edge_properties
-                .insert(("uses", from.to_string(), to.to_string()), kind(k));
-        }
-        g.uses.insert((
-            "ps.scripts.other.ps1".to_string(),
-            "/w/lib/util.ps1".to_string(),
-        ));
-
-        let mut reuse_files = Vec::new();
-        for (_, abs, lang, _) in files {
-            let rel = abs.strip_prefix("/w/").unwrap();
-            let oid = format!("oid-{rel}");
-            let frag = FileFragment::from_graph(&g, abs, rel, &oid, lang);
-            store.put(&frag, "/w", &cache_key).unwrap();
-            reuse_files.push((rel.to_string(), lang.to_string(), oid));
-        }
-        store.save_index().unwrap();
-        let reuse = Reuse {
-            store: &store,
-            cache_key: &cache_key,
-            files: reuse_files,
-            reader_root: "/fresh".to_string(),
-            skipped_langs: BTreeSet::new(),
-        };
-        let (graph, _) = ingest_with_reuse(
+                Record::Uses {
+                    from: "m1".to_string(),
+                    to: "mods/Foo/Foo.psm1".to_string(),
+                    properties: kind("import-module"),
+                },
+                Record::Uses {
+                    from: "o1".to_string(),
+                    to: "lib/util.ps1".to_string(),
+                    properties: NodeProperties::default(),
+                },
+            ],
+        );
+        write_stream(
+            &store,
+            "cobol",
+            &[
+                Record::Module {
+                    fqn: "prog".to_string(),
+                },
+                file_rec("PROG.cbl", "prog", 10),
+                srec("p1", "prog", "PROG", "PROG.cbl"),
+                file_rec("copy/CPY.cpy", "prog", 5),
+                Record::Uses {
+                    from: "p1".to_string(),
+                    to: "copy/CPY.cpy".to_string(),
+                    properties: kind("copy"),
+                },
+            ],
+        );
+        let (graph, _) = ingest_with_tail(
             Vec::<Record>::new(),
             &IngestOptions {
                 blacklist: &[],
@@ -4036,20 +2879,22 @@ mod e2e {
                 ignore: None,
                 stamps: None,
             },
-            Some(&reuse),
+            Some(&store),
             None,
             None,
         )
         .unwrap();
 
+        let kinded = [
+            ("ps.scripts.main.ps1", "lib/util.ps1", "dot-source"),
+            ("ps.scripts.main.ps1", "mods/Foo/Foo.psm1", "import-module"),
+            ("cobol.prog.PROG", "copy/CPY.cpy", "copy"),
+        ];
         for (from, to, k) in kinded {
-            let edge = (
-                from.to_string(),
-                to.strip_prefix("/w/").unwrap().to_string(),
-            );
+            let edge = (from.to_string(), to.to_string());
             assert!(
                 graph.uses.contains(&edge),
-                "the cached kind={k} Struct->File uses must survive: {:?}",
+                "the stored kind={k} Struct->File uses must survive: {:?}",
                 graph.uses
             );
             assert_eq!(
@@ -4057,12 +2902,12 @@ mod e2e {
                     .edge_properties
                     .get(&("uses", edge.0.clone(), edge.1.clone())),
                 Some(&kind(k)),
-                "the cached {k} edge keeps exactly its properties"
+                "the stored {k} edge keeps exactly its properties"
             );
         }
         assert!(
             !graph.uses.iter().any(|(a, _)| a == "ps.scripts.other.ps1"),
-            "a property-less cached Struct->File uses is still dropped: {:?}",
+            "a property-less stored Struct->File uses is still dropped: {:?}",
             graph.uses
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -4162,14 +3007,12 @@ mod e2e {
     }
 
     /// Global-namespace C# types (empty parent) root
-    /// at the bare `csharp` Language id — in a full stream, through a
-    /// target-filtered stream's canonical-FQN edges, and beside
-    /// collision-qualified project modules.
+    /// at the bare `csharp` Language id — in a direct stream, through a stored
+    /// stream's canonical-FQN edges, and beside collision-qualified project
+    /// modules.
     #[test]
-    #[ignore = "e2e tier: real I/O (temp spool/FactStore dir); run via cargo test-e2e"]
+    #[ignore = "e2e tier: real I/O (temp spool/fact store dir); run via cargo test-e2e"]
     fn global_namespace_csharp_types_root_under_csharp() {
-        use apg::cache::{CacheKey, FactStore, FileFragment, FileIndex, ScanConfigKey};
-
         let opts = IngestOptions {
             blacklist: &[],
             language: "csharp",
@@ -4247,34 +3090,22 @@ mod e2e {
         assert!(full.calls.contains(&call), "{:?}", full.calls);
         assert!(full.uses.contains(&used), "{:?}", full.uses);
 
-        // (b) Target-filtered: only cs/B.cs re-emitted, its cross-stream edges
-        // carry the UNROOTED canonical FQNs; cs/A.cs comes from the fact store.
-        let dir = std::env::temp_dir().join(format!("apg-global-cs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
-        let mut store = FactStore::at(dir.join("facts"));
-        let index = FileIndex::build(&full);
-        let frag = FileFragment::from_index(&index, "cs/A.cs", "cs/A.cs", "oid-a", "csharp");
-        store.put(&frag, "/x", &cache_key).unwrap();
-        store.save_index().unwrap();
-        let reuse = Reuse {
-            store: &store,
-            cache_key: &cache_key,
-            files: vec![(
-                "cs/A.cs".to_string(),
-                "csharp".to_string(),
-                "oid-a".to_string(),
-            )],
-            reader_root: "/x".into(),
-            skipped_langs: BTreeSet::new(),
-        };
-        let mut targeted = vec![cs()];
-        targeted.extend(b_records("Alpha.M", "Alpha"));
-        let (filtered, _) = ingest_with_reuse(targeted, &opts, Some(&reuse), None, None).unwrap();
-        assert!(filtered.calls.contains(&call), "{:?}", filtered.calls);
-        assert!(filtered.uses.contains(&used), "{:?}", filtered.uses);
-        assert_eq!(filtered.calls, full.calls);
-        assert_eq!(filtered.uses, full.uses);
+        // (b) Store-backed: the same stream facts read back from the fact store
+        // — with cs/B.cs's cross-stream edges carrying the UNROOTED canonical
+        // FQNs — assemble to the same calls/uses/containment as the direct
+        // ingest.
+        let dir = scratch_dir("global-cs");
+        let store = apg::cache::FactStore::at(dir.join("facts"));
+        let mut stored = a_records();
+        stored.extend(b_records("Alpha.M", "Alpha"));
+        write_stream(&store, "csharp", &stored);
+        let (assembled, _) =
+            ingest_with_tail(Vec::<Record>::new(), &opts, Some(&store), None, None).unwrap();
+        assert!(assembled.calls.contains(&call), "{:?}", assembled.calls);
+        assert!(assembled.uses.contains(&used), "{:?}", assembled.uses);
+        assert_eq!(assembled.calls, full.calls);
+        assert_eq!(assembled.uses, full.uses);
+        assert_eq!(assembled.contains, full.contains);
         let _ = std::fs::remove_dir_all(&dir);
 
         // (c) Collision-qualified global pair: one Alpha under each project.
@@ -4320,20 +3151,21 @@ mod e2e {
         );
     }
 
-    /// The shared fact store holds one current fact set per language (its file
-    /// units, refs and module scaffolding), replaced wholesale by the scanner
-    /// run that last emitted that language. An incremental scan of one tree must
-    /// therefore assemble exactly the nodes and containment a FORCED full scan
-    /// of that same tree assembles — even when another worktree's cold scan has
-    /// replaced a shared language's fact set with its own observed files. After
-    /// the other worktree's yaml replacement, main's yaml fact set is incomplete
-    /// for main, so the md-only edit targets md (changed) plus yaml (incomplete
-    /// for main), spawns both the md and yaml frontends, re-emits md+yaml
-    /// replacing the yaml fact set back with main's, and assembles the full
-    /// store, publishing through the one full bulk load; the other worktree's
-    /// yaml record is never replayed. Once main's yaml fact set is restored, the
-    /// later committed md-only edit spawns only md; the forced rebuild spawns
-    /// the present-file languages and full-loads.
+    /// The shared fact store holds one record and standard fact set per
+    /// language, replaced wholesale by the scanner run that last emitted that
+    /// language. A changed-tree scan assembles every language from that store —
+    /// whether or not its scanner ran — targeting only the streams whose stored
+    /// file map or record differs from the current filtered snapshot. Its
+    /// database must equal a FORCED full scan of the same tree on every table.
+    /// A second worktree of the same checkout shares the store: its cold scan
+    /// observes a different yaml file set, so it targets only yaml (a file-map
+    /// difference) and stores its replacement wholesale. Main's md-only edit
+    /// then targets md (changed) plus yaml (its stored file map holds the other
+    /// worktree's extra path), re-emits both, and restores main's yaml record
+    /// and fact set wholesale; sh and misc stay skipped with their stored facts
+    /// assembled as-is. Once main's yaml is restored, the later committed
+    /// md-only edit targets only md; the forced rebuild targets the present-file
+    /// streams and full-loads.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/two worktrees/spawned apg/db.lbug); run via cargo test-e2e"]
     fn incremental_scan_equals_a_forced_full_scan_across_a_shared_store() {
@@ -4392,68 +3224,111 @@ mod e2e {
                 })
                 .collect()
         };
+        let stored_records = |dir: &Path| -> BTreeMap<String, apg::cache::LanguageRecord> {
+            let store = apg::cache::FactStore::resolve(&dir.join(apg::specs::LAYOUT)).unwrap();
+            store
+                .language_records()
+                .unwrap()
+                .into_iter()
+                .map(|(language, record, _facts)| (language, record))
+                .collect()
+        };
 
-        // (1) The main checkout's cold scan spawns the present-file languages
-        // and records one current fact set per language (file units, refs and
-        // module scaffolding) in the shared store.
+        // (1) The main checkout's cold scan spawns the present-file streams and
+        // records one record plus standard fact set per language in the shared
+        // store.
         let cold = scan(&repo.root, &["scan", "."]);
         assert!(
             cold.contains("[load] writing parquet load files"),
             "the cold scan must full-load: {cold}"
         );
+        let after_cold = stored_records(&repo.root);
 
-        // (2) A second worktree of the SAME checkout observes a DIFFERENT yaml
-        // file set, so its cold scan (present-file languages only) replaces the
-        // shared yaml fact set with its own observed files in the one shared
-        // store (`<git-common-dir>/apg`) — the store holds one current fact set
-        // per language — leaving main's yaml fact set incomplete for main's
-        // observed files.
+        // (2) A second worktree of the SAME checkout shares the store
+        // (`<git-common-dir>/apg`) and observes a DIFFERENT yaml file set
+        // (`other/extra.yaml` added). Its scan targets only the stream whose
+        // stored file map differs — yaml — and writes its record and fact set
+        // wholesale, replacing main's yaml; md, sh and misc have identical file
+        // maps and stay skipped with their stored facts assembled as-is.
         let wt = repo.start_project("other");
         std::fs::create_dir_all(wt.join("other")).unwrap();
         std::fs::write(wt.join("other/extra.yaml"), "app: two\n").unwrap();
         let other = scan(&wt, &["scan", "."]);
         assert!(
             other.contains("[load] writing parquet load files"),
-            "the second worktree's cold scan must full-load: {other}"
+            "the second worktree's scan must full-load: {other}"
         );
         assert!(
             db_of(&wt).exists(),
             "the second worktree must land its own database"
         );
         let other_spawns = spawns_of(&other);
-        for lang in ["md", "sh", "yaml", "misc"] {
-            assert!(
-                other_spawns.iter().any(|l| l == lang),
-                "the second worktree's cold scan must spawn the present-file language {lang}: {other}"
+        assert_eq!(
+            other_spawns,
+            vec!["yaml"],
+            "the second worktree must target only yaml (its added file is a file-map difference): {other}"
+        );
+        let after_other = stored_records(&repo.root);
+        assert_eq!(
+            after_other["yaml"]
+                .file_map
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec!["conf/app.yaml".to_string(), "other/extra.yaml".to_string()],
+            "the second worktree's yaml record must be stored wholesale with both observed files"
+        );
+        for lang in ["md", "sh", "misc"] {
+            assert_eq!(
+                after_other[lang], after_cold[lang],
+                "the second worktree must not rewrite {lang}'s stored record: its file map matches"
             );
         }
 
-        // (3) A localized md body edit in main: the other worktree's cold scan
-        // replaced the shared yaml fact set with its own observed files, so
-        // main's yaml fact set is incomplete for main's observed files. The
-        // changed-tree scan therefore targets md (changed) plus yaml
-        // (incomplete for main) and spawns both the md and yaml frontends,
-        // re-emitting md+yaml — replacing the yaml fact set back with main's —
-        // while sh and misc stay skipped with their facts and scaffolding
-        // reused. The re-emitted scope is a small part of the base, so the scan
-        // assembles the full store, publishing through the one full bulk load,
-        // and replays nothing from the other worktree's yaml set.
+        // (3) A localized md body edit in main. Main's filtered snapshot no
+        // longer holds the other worktree's extra yaml path, so the stored yaml
+        // file map differs from main's current one (a removed path) and yaml is
+        // targeted beside md (modified). Both streams re-emit their record and
+        // fact set wholesale — restoring main's yaml record and fact set and
+        // dropping the other worktree's — while sh and misc stay skipped with
+        // their stored facts used as-is. Every language is still assembled from
+        // the store, publishing through the one full bulk load; nothing from
+        // the other worktree's yaml replacement can reach the database.
         repo.write("docs/a.md", "# A\n\nsecond\n");
         let incremental = scan(&repo.root, &["scan", "."]);
-        assert!(
-            incremental.contains("[scan] incremental: 2 target file(s), 2 reusable file(s)"),
-            "the md edit must target md plus the incomplete yaml fact set: {incremental}"
-        );
         let incremental_spawns = spawns_of(&incremental);
         assert_eq!(
             incremental_spawns,
             vec!["md", "yaml"],
-            "an md-only edit must spawn md plus the incomplete yaml fact set: {incremental}"
+            "the md edit must target md (changed) plus yaml (its file map differs by the other worktree's added file): {incremental}"
+        );
+        assert!(
+            !incremental.contains("[scan] WARNING: language"),
+            "after md and yaml are rewritten no stream may be left stale: {incremental}"
         );
         assert!(
             incremental.contains("[load] writing parquet load files"),
             "the localized md rescan must full-load: {incremental}"
         );
+        let after_md = stored_records(&repo.root);
+        assert_eq!(
+            after_md["yaml"].file_map, after_cold["yaml"].file_map,
+            "the yaml stream must be replaced wholesale, restoring main's file map"
+        );
+        assert_ne!(
+            after_md["yaml"].file_map, after_other["yaml"].file_map,
+            "the other worktree's yaml file map must not survive the restore"
+        );
+        assert_ne!(
+            after_md["md"].file_map, after_cold["md"].file_map,
+            "the md record must pick up the edited file's OID"
+        );
+        for lang in ["sh", "misc"] {
+            assert_eq!(
+                after_md[lang], after_cold[lang],
+                "the md edit must not rewrite {lang}'s stored record"
+            );
+        }
 
         let snapshot = scratch.join(format!("{tag}-snapshot"));
         std::fs::create_dir_all(&snapshot).unwrap();
@@ -4461,19 +3336,25 @@ mod e2e {
         std::fs::copy(db_of(&repo.root), &incremental_db).unwrap();
 
         // (4) FORCE a full rebuild of the SAME tree without clearing the store,
-        // so the shared per-language fact sets stay in place. The forced rebuild
-        // spawns the present-file languages and full-loads.
+        // so the per-stream records and fact sets stay in place. The forced
+        // rebuild targets every stream in play and full-loads.
         let forced = scan(&repo.root, &["scan", ".", "--force"]);
         assert!(
             forced.contains("[load] writing parquet load files"),
             "the forced rebuild must full-load: {forced}"
         );
+        assert_eq!(
+            spawns_of(&forced),
+            vec!["md", "sh", "yaml", "misc"],
+            "the forced rebuild must target every stream in play: {forced}"
+        );
+        let after_forced = stored_records(&repo.root);
 
         // (5) The oracle: identical code-node rows (identity, location,
         // code_type, status), identical table counts and unresolved rows,
-        // identical Language roots and identical containment — with the yaml
-        // fact set replaced back with main's and nothing leaked from the other
-        // worktree's yaml set.
+        // identical Language roots and identical containment — every language
+        // assembled from the store, with main's yaml record and fact set
+        // restored wholesale and nothing from the other worktree in the db.
         let code = db_code_rows(&incremental_db);
         for label in ["Module", "File", "Struct"] {
             assert!(
@@ -4525,23 +3406,21 @@ mod e2e {
         );
         assert!(
             !code["Module"].iter().any(|r| r[0] == "yaml.other"),
-            "the other worktree's yaml scaffolding must not be replayed: {:?}",
+            "the other worktree's yaml module must not appear: {:?}",
             code["Module"]
         );
         assert!(
             !code["File"].iter().any(|r| r[0] == "other/extra.yaml"),
-            "the other worktree's yaml file must not be spliced: {:?}",
+            "the other worktree's yaml file must not appear: {:?}",
             code["File"]
         );
 
-        // (6) POST-COMMIT DELTA ARM: commit a second localized md edit so the
-        // tree is CLEAN at a new committed HEAD — a committed change (not the
-        // dirty working-tree edit above), so the incremental scan derives its
-        // delta from the recorded commit and spawns only the md frontend: arm
-        // (3) replaced the shared yaml fact set back with main's, so yaml is now
-        // complete for main and no longer targeted. The scan assembles the full
-        // store and publishes through the one full bulk load rather than taking
-        // the unchanged-tree fast path or a from-scratch load.
+        // (6) POST-COMMIT ARM: commit a second localized md edit so the tree is
+        // CLEAN at a new committed HEAD. The committed file's OID differs in
+        // main's snapshot, so only md's file map differs from the store — sh,
+        // yaml and misc match — and only the md stream is targeted. The scan
+        // still assembles every language from the store and publishes through
+        // the one full bulk load.
         repo.write("docs/a.md", "# A\n\nthird\n");
         repo.commit_all("third");
         assert!(
@@ -4549,25 +3428,36 @@ mod e2e {
             "the post-commit arm must start from a clean committed tree"
         );
         let committed = scan(&repo.root, &["scan", "."]);
-        assert!(
-            committed.contains("[scan] incremental: 1 target file(s),"),
-            "the committed localized edit must be a one-file delta: {committed}"
-        );
         let committed_spawns = spawns_of(&committed);
         assert_eq!(
             committed_spawns,
             vec!["md"],
-            "the committed md-only edit must spawn only the md frontend: {committed}"
+            "the committed md-only edit must target only md: {committed}"
+        );
+        assert!(
+            !committed.contains("[scan] WARNING: language"),
+            "after the md rewrite no stream may be left stale: {committed}"
         );
         assert!(
             committed.contains("[load] writing parquet load files"),
-            "the committed md delta must full-load: {committed}"
+            "the committed md scan must full-load: {committed}"
         );
+        let after_committed = stored_records(&repo.root);
+        assert_ne!(
+            after_committed["md"].file_map, after_forced["md"].file_map,
+            "the committed md edit must update md's stored file map"
+        );
+        for lang in ["sh", "yaml", "misc"] {
+            assert_eq!(
+                after_committed[lang], after_forced[lang],
+                "the committed md-only edit must not rewrite {lang}'s stored record"
+            );
+        }
         let committed_db = snapshot.join("committed-incremental.lbug");
         std::fs::copy(db_of(&repo.root), &committed_db).unwrap();
 
         // The correctness reference: a --force full rebuild of the SAME
-        // committed tree, with the shared per-language fact sets in place.
+        // committed tree, with the per-stream records and fact sets in place.
         let committed_forced = scan(&repo.root, &["scan", ".", "--force"]);
         assert!(
             committed_forced.contains("[load] writing parquet load files"),
@@ -4626,14 +3516,14 @@ mod e2e {
             !committed_code["Module"]
                 .iter()
                 .any(|r| r[0] == "yaml.other"),
-            "the other worktree's yaml scaffolding must not be replayed post-commit: {:?}",
+            "the other worktree's yaml module must not appear post-commit: {:?}",
             committed_code["Module"]
         );
         assert!(
             !committed_code["File"]
                 .iter()
                 .any(|r| r[0] == "other/extra.yaml"),
-            "the other worktree's yaml file must not be spliced post-commit: {:?}",
+            "the other worktree's yaml file must not appear post-commit: {:?}",
             committed_code["File"]
         );
 
@@ -4729,7 +3619,7 @@ mod e2e {
             yields: yields.clone(),
             claimed: claimed.clone(),
         };
-        let (tail_graph, _) = ingest_with_tail(counting, &opts, None, Some(tail))
+        let (tail_graph, _) = ingest_with_tail(counting, &opts, None, None, Some(tail))
             .expect("the tail ingest must succeed");
 
         // (3) Consumed exactly once: every record yielded exactly once and the

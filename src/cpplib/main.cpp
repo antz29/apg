@@ -24,7 +24,17 @@ int main(int argc, char **argv) {
         return run_self_test();
     }
     if (argc == 2 && strcmp(argv[1], "--list-globs") == 0) {
-        fputs("{\"streams\":[{\"language\":\"cpp\",\"globs\":[\"*.cpp\",\"*.cc\",\"*.cxx\",\"*.c++\",\"*.h\",\"*.hpp\",\"*.hh\",\"*.hxx\",\"*.tpp\",\"*.ipp\"],\"residual\":false}]}\n", stdout);
+#ifdef APG_FRONTEND_VERSION
+        const char *version = APG_FRONTEND_VERSION;
+#else
+        const char *version = "";
+#endif
+        std::string out =
+            "{\"streams\":[{\"language\":\"cpp\",\"globs\":[\"*.cpp\",\"*.cc\","
+            "\"*.cxx\",\"*.c++\",\"*.h\",\"*.hpp\",\"*.hh\",\"*.hxx\",\"*.tpp\","
+            "\"*.ipp\"],\"residual\":false,\"triggers\":[],\"version\":\"" +
+            json_esc(version) + "\",\"direct-child\":false}]}\n";
+        fputs(out.c_str(), stdout);
         return 0;
     }
     if (argc < 2) {

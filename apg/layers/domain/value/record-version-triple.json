@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "record-version-triple",
+  "body": "A stream record's provenance triple of `apg_version`, `scanner_version` and `git_sha` beside its `config_digest` and `scanned_at`.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.language-record",
+      "properties": {}
+    }
+  ]
+}

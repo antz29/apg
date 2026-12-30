@@ -1,0 +1,48 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "language-record",
+  "body": "One stream's stored metadata in the shared fact store: `apg_version`, `scanner_version`, `git_sha`, `config_digest`, `scanned_at` and its `file_map`.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.file-map",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.record-version-triple",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.scan-snapshot-diff",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.stale-language-reporting",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.fact-store-persistence",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.language-fact-set-reuse",
+      "properties": {}
+    }
+  ]
+}

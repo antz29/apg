@@ -17,15 +17,13 @@
 //! transaction's lifetime and releases it at `commit`/drop — the gate is never
 //! held while a frontend runs.
 //!
-//! The row shapes are fixed here because the phases 4 and 5 consumers may not
-//! change them: every `refs` and `scans` row is scoped by [`WorktreeId`]; the
-//! units key is the [`UnitKey`] (facts format, JSONL schema and projection
-//! versions, config digest, language, repo-relative path, blob OID) with
-//! `inputs` carried as a diagnostic column, never as part of the reuse
-//! predicate; and the body tables move raw encoded bytes addressed by
-//! [`BodyId`], leaving the body codec to [`crate::cache::body`].
+//! The write-through per-stream schema: a [`LanguageRecordRow`] per stream id
+//! (`language_records`), that stream's standard facts (`language_facts`, keyed
+//! by stream id and ordinal), the stream's recorded identity base
+//! (`language_identity_bases`, keyed by stream id) and the scan-level
+//! [`ScanHistoryRow`] table (`scan_history`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -37,18 +35,19 @@ use redb::{
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::cache::body::BodyId;
+use crate::schema::Record;
 
-/// The fact store's explicit format version: the rebuild predicate. This
-/// generation carries the per-language fact set: the digest-addressed unit,
-/// scaffolding and language-refs keys — the JSONL schema and projection
-/// versions folded into each key beside the config digest, and the scaffolding
-/// key further addressed by its observed file-set digest — and drops the retired
-/// `deps`, `signatures` and `overloads` tables, so a store written at format 4 or
-/// earlier is dropped and rebuilt on open without those tables.
-/// [`crate::cache::CacheKey`] folds this constant in its `format` field, so no
-/// pre-change scan row or refs set is ever mixed with the new encoding.
-pub const FACTS_FORMAT_VERSION: u32 = 5;
+/// The fact store's explicit format version: the rebuild predicate. The store
+/// carries one [`LanguageRecordRow`] per stream id (`language_records`), that
+/// stream's standard facts (`language_facts`, keyed by stream id and ordinal),
+/// the stream's recorded identity base (`language_identity_bases`, keyed by
+/// stream id) and the scan-level [`ScanHistoryRow`] table (`scan_history`),
+/// beside the `meta` format marker. A format other than this one — or an absent
+/// marker — is dropped and rebuilt on open ([`format_needs_rebuild`]). Format 6
+/// adds the per-stream trigger baseline `trigger_map` to the language record
+/// row, and format 7 adds the per-stream recorded identity base table, so an
+/// older store is dropped and rebuilt on open.
+pub const FACTS_FORMAT_VERSION: u32 = 7;
 
 /// How long [`Store::begin_write`] waits for a competing writer before failing
 /// with [`contention_error`].
@@ -72,76 +71,43 @@ pub fn lock_path(db: &Path) -> PathBuf {
 /// The `meta` table key holding [`FACTS_FORMAT_VERSION`].
 const META_FORMAT_KEY: &str = "format";
 
-/// One worktree's identity: a stable hash of its canonical checkout root,
-/// derived by [`crate::cache::manifest`] and accepted here at every
-/// worktree-scoped accessor. The store never derives it.
-pub type WorktreeId = [u8; 16];
-
-/// The content-and-config identity of one cached fact unit: facts format,
-/// JSONL schema and projection versions, config digest, language,
-/// repo-relative path, and blob OID. `inputs` is deliberately absent: a unit is
-/// reused on this key alone, and `inputs` is recorded with the row only as a
-/// diagnostic.
+/// One stream's persisted record metadata: the provenance and diff baseline for
+/// `language` (the row's key): the core and scanner versions, the git sha of
+/// the scan, the scanner's config digest, the scan time, the repo-relative
+/// path -> content OID map the run covered, and the stream's own trigger
+/// baseline (the trigger paths it observed and their OIDs at that run). The
+/// stream's standard fact set lives beside it under the same stream id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct UnitKey {
-    pub format: u32,
-    pub jsonl_schema: String,
-    pub projection: String,
+pub struct LanguageRecordRow {
+    pub apg_version: String,
+    pub scanner_version: String,
+    pub git_sha: String,
     pub config_digest: String,
-    pub lang: String,
-    pub rel: String,
-    pub oid: String,
+    pub scanned_at: String,
+    pub file_map: BTreeMap<String, String>,
+    pub trigger_map: BTreeMap<String, String>,
 }
 
-/// One stored unit: the encoded body, the diagnostic inputs digest, and the
-/// absolute scan root the body was written from (the reading worktree re-bases
-/// the body's absolute paths off it).
+/// One scan-level history/state row: the scan id (the row's key), its ISO-8601
+/// time, and its outcome, recorded for the divergence check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct UnitRow {
-    pub body: BodyId,
-    pub inputs: String,
-    pub writer_root: String,
+pub struct ScanHistoryRow {
+    pub scan_id: String,
+    pub scanned_at: String,
+    pub outcome: String,
 }
 
-/// One language's module-scaffolding identity: facts format, JSONL schema and
-/// projection versions, config digest, language, and the digest of its
-/// blob-identified observed file set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct ScaffoldingKey {
-    pub format: u32,
-    pub jsonl_schema: String,
-    pub projection: String,
-    pub config_digest: String,
-    pub lang: String,
-    pub inputs_digest: String,
-}
-
-/// One language's reference-set identity: facts format, JSONL schema and
-/// projection versions, config digest, and language. The language-refs table
-/// keys each row on these canonical postcard bytes followed by the
-/// repo-relative path, so one language's rows are a contiguous byte prefix.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct LanguageRefKey {
-    pub format: u32,
-    pub jsonl_schema: String,
-    pub projection: String,
-    pub config_digest: String,
-    pub lang: String,
-}
-
-/// The declared tables. Keys are canonical bytes: worktree-scoped rows key on
-/// the 16-byte [`WorktreeId`] (refs prepend the `/`-joined repo-relative path),
-/// typed keys are postcard-encoded (language refs append the repo-relative
-/// path), and every body or encoded value is bytes.
+/// The declared tables. Keys are canonical bytes: the write-through tables key
+/// on the stream id (`language_records`, `language_identity_bases`), on the
+/// stream id plus the fact ordinal (`language_facts`), and on the scan id
+/// (`scan_history`); encoded values are postcard bytes, JSON or the identity
+/// base string.
 const META: TableDefinition<&str, u32> = TableDefinition::new("meta");
-const BODIES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("bodies");
-const UNITS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("units");
-const REFS: TableDefinition<&[u8], &str> = TableDefinition::new("refs");
-const SCANS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("scans");
-const SCAFFOLDING: TableDefinition<&[u8], &[u8]> = TableDefinition::new("scaffolding");
-const LANGUAGE_REFS: TableDefinition<&[u8], &str> = TableDefinition::new("language_refs");
-const WORKTREES: TableDefinition<&[u8], &str> = TableDefinition::new("worktrees");
-const INTENTS: TableDefinition<&[u8], u64> = TableDefinition::new("intents");
+const LANGUAGE_RECORDS: TableDefinition<&str, &[u8]> = TableDefinition::new("language_records");
+const LANGUAGE_FACTS: TableDefinition<&[u8], &str> = TableDefinition::new("language_facts");
+const LANGUAGE_IDENTITY_BASES: TableDefinition<&str, &str> =
+    TableDefinition::new("language_identity_bases");
+const SCAN_HISTORY: TableDefinition<&str, &[u8]> = TableDefinition::new("scan_history");
 
 /// Every declared table's name — the named schema a fresh store materializes
 /// as its rows land. Pure, so the schema can be asserted without opening a
@@ -149,14 +115,10 @@ const INTENTS: TableDefinition<&[u8], u64> = TableDefinition::new("intents");
 pub fn table_names() -> Vec<&'static str> {
     vec![
         META.name(),
-        BODIES.name(),
-        UNITS.name(),
-        REFS.name(),
-        SCANS.name(),
-        SCAFFOLDING.name(),
-        LANGUAGE_REFS.name(),
-        WORKTREES.name(),
-        INTENTS.name(),
+        LANGUAGE_RECORDS.name(),
+        LANGUAGE_FACTS.name(),
+        LANGUAGE_IDENTITY_BASES.name(),
+        SCAN_HISTORY.name(),
     ]
 }
 
@@ -435,37 +397,22 @@ fn from_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     postcard::from_bytes(bytes).context("postcard-decoding a fact-store row")
 }
 
-/// The canonical units-table key.
-fn unit_key(key: &UnitKey) -> Result<Vec<u8>> {
-    to_bytes(key)
+/// The byte prefix shared by one stream's standard-fact rows: the stream id
+/// followed by a NUL separator, so one stream's rows are a contiguous byte
+/// prefix and no other stream's id can match it.
+fn language_fact_prefix(language: &str) -> Vec<u8> {
+    let mut prefix = Vec::with_capacity(language.len() + 1);
+    prefix.extend_from_slice(language.as_bytes());
+    prefix.push(0);
+    prefix
 }
 
-/// The canonical scaffolding-table key.
-fn scaffolding_key(key: &ScaffoldingKey) -> Result<Vec<u8>> {
-    to_bytes(key)
-}
-
-/// The canonical refs-table key: the 16-byte worktree id followed by the
-/// repo-relative path, so one worktree's rows are a contiguous byte prefix.
-fn ref_key(worktree: WorktreeId, rel: &str) -> Vec<u8> {
-    let mut key = Vec::with_capacity(worktree.len() + rel.len());
-    key.extend_from_slice(&worktree);
-    key.extend_from_slice(rel.as_bytes());
+/// The canonical standard-fact-row key: the stream's prefix followed by the
+/// fact's 8-byte big-endian ordinal.
+fn language_fact_key(language: &str, ordinal: u64) -> Vec<u8> {
+    let mut key = language_fact_prefix(language);
+    key.extend_from_slice(&ordinal.to_be_bytes());
     key
-}
-
-/// Decodes a 16-byte worktree id key.
-fn decode_worktree(bytes: &[u8]) -> Result<WorktreeId> {
-    bytes
-        .try_into()
-        .with_context(|| format!("a worktree key must be 16 bytes, found {}", bytes.len()))
-}
-
-/// Decodes a 32-byte body id key.
-fn decode_body(bytes: &[u8]) -> Result<BodyId> {
-    bytes
-        .try_into()
-        .with_context(|| format!("a body key must be 32 bytes, found {}", bytes.len()))
 }
 
 /// Opens a read table, treating a table a fresh store has not materialized yet
@@ -491,279 +438,92 @@ pub struct WriteTxn {
 }
 
 impl WriteTxn {
-    /// Persists one distinct encoded body under its content address.
-    pub fn put_body(&self, id: BodyId, bytes: &[u8]) -> Result<()> {
-        self.txn.open_table(BODIES)?.insert(id.as_slice(), bytes)?;
-        Ok(())
-    }
-
-    /// Removes one body row.
-    pub fn delete_body(&self, id: BodyId) -> Result<()> {
-        self.txn.open_table(BODIES)?.remove(id.as_slice())?;
-        Ok(())
-    }
-
-    /// Persists one fact unit under its key, recording the diagnostic inputs
-    /// digest and the writing checkout root beside the body.
-    pub fn put_unit(
+    /// Replaces one stream's record metadata row and its whole standard-fact
+    /// set wholesale: every existing fact row under `language` is dropped, then
+    /// each fact is stored in order and the record row is written. The stream's
+    /// recorded identity base row is cleared. Every other stream's record,
+    /// facts and base are untouched.
+    pub fn replace_language(
         &self,
-        key: &UnitKey,
-        body: BodyId,
-        inputs: &str,
-        writer_root: &str,
+        language: &str,
+        record: &LanguageRecordRow,
+        facts: &[Record],
     ) -> Result<()> {
-        let row = UnitRow {
-            body,
-            inputs: inputs.to_string(),
-            writer_root: writer_root.to_string(),
-        };
+        self.replace_language_rows(language, record, facts)?;
         self.txn
-            .open_table(UNITS)?
-            .insert(unit_key(key)?.as_slice(), to_bytes(&row)?.as_slice())?;
+            .open_table(LANGUAGE_IDENTITY_BASES)?
+            .remove(language)?;
         Ok(())
     }
 
-    /// Removes one unit row.
-    pub fn delete_unit(&self, key: &UnitKey) -> Result<()> {
-        self.txn
-            .open_table(UNITS)?
-            .remove(unit_key(key)?.as_slice())?;
-        Ok(())
-    }
-
-    /// Replaces one worktree's whole `path -> blob OID` manifest.
-    pub fn replace_refs(
+    /// Like [`WriteTxn::replace_language`], and also records `identity_base` as
+    /// the stream's recording identity base in the same transaction.
+    pub fn replace_language_with_identity_base(
         &self,
-        worktree: WorktreeId,
-        entries: &BTreeMap<String, String>,
+        language: &str,
+        record: &LanguageRecordRow,
+        identity_base: &str,
+        facts: &[Record],
     ) -> Result<()> {
-        let mut table = self.txn.open_table(REFS)?;
+        self.replace_language_rows(language, record, facts)?;
+        self.txn
+            .open_table(LANGUAGE_IDENTITY_BASES)?
+            .insert(language, identity_base)?;
+        Ok(())
+    }
+
+    /// Replaces one stream's record row and whole standard-fact set, leaving
+    /// the stream's identity base untouched.
+    fn replace_language_rows(
+        &self,
+        language: &str,
+        record: &LanguageRecordRow,
+        facts: &[Record],
+    ) -> Result<()> {
+        let prefix = language_fact_prefix(language);
+        let mut facts_table = self.txn.open_table(LANGUAGE_FACTS)?;
         let mut stale: Vec<Vec<u8>> = Vec::new();
-        for row in table.range(worktree.as_slice()..)? {
+        for row in facts_table.range(prefix.as_slice()..)? {
             let (key, _) = row?;
             let key = key.value();
-            if !key.starts_with(&worktree) {
+            if !key.starts_with(&prefix) {
                 break;
             }
             stale.push(key.to_vec());
         }
         for key in stale {
-            table.remove(key.as_slice())?;
+            facts_table.remove(key.as_slice())?;
         }
-        for (rel, oid) in entries {
-            table.insert(ref_key(worktree, rel).as_slice(), oid.as_str())?;
+        for (ordinal, fact) in facts.iter().enumerate() {
+            let json = serde_json::to_string(fact).context("serializing a standard fact record")?;
+            facts_table.insert(
+                language_fact_key(language, ordinal as u64).as_slice(),
+                json.as_str(),
+            )?;
         }
-        Ok(())
-    }
-
-    /// Replaces one language's whole stored language-refs set: every existing
-    /// row under `key` is dropped, then each `path -> blob OID` entry is
-    /// inserted. Other languages and other keys are untouched.
-    pub fn replace_language_refs(
-        &self,
-        key: &LanguageRefKey,
-        entries: &BTreeMap<String, String>,
-    ) -> Result<()> {
-        let prefix = to_bytes(key)?;
-        let mut table = self.txn.open_table(LANGUAGE_REFS)?;
-        let mut stale: Vec<Vec<u8>> = Vec::new();
-        for row in table.range(prefix.as_slice()..)? {
-            let (row_key, _) = row?;
-            let row_key = row_key.value();
-            if !row_key.starts_with(&prefix) {
-                break;
-            }
-            stale.push(row_key.to_vec());
-        }
-        for row_key in stale {
-            table.remove(row_key.as_slice())?;
-        }
-        for (rel, oid) in entries {
-            let mut row_key = Vec::with_capacity(prefix.len() + rel.len());
-            row_key.extend_from_slice(&prefix);
-            row_key.extend_from_slice(rel.as_bytes());
-            table.insert(row_key.as_slice(), oid.as_str())?;
-        }
-        Ok(())
-    }
-
-    /// Drops one language's whole stored fact set under `key`: every fact unit,
-    /// module scaffolding and language-refs row for that language identity,
-    /// leaving every other language's rows untouched.
-    pub fn drop_language_fact_set(&self, key: &LanguageRefKey) -> Result<()> {
-        let prefix = to_bytes(key)?;
-        let mut language_refs = self.txn.open_table(LANGUAGE_REFS)?;
-        let mut stale: Vec<Vec<u8>> = Vec::new();
-        for row in language_refs.range(prefix.as_slice()..)? {
-            let (row_key, _) = row?;
-            let row_key = row_key.value();
-            if !row_key.starts_with(&prefix) {
-                break;
-            }
-            stale.push(row_key.to_vec());
-        }
-        for row_key in stale {
-            language_refs.remove(row_key.as_slice())?;
-        }
-        drop(language_refs);
-
-        let matches =
-            |format: u32, jsonl_schema: &str, projection: &str, config_digest: &str, lang: &str| {
-                format == key.format
-                    && jsonl_schema == key.jsonl_schema
-                    && projection == key.projection
-                    && config_digest == key.config_digest
-                    && lang == key.lang
-            };
-
-        let mut units = self.txn.open_table(UNITS)?;
-        let mut stale_units: Vec<Vec<u8>> = Vec::new();
-        for row in units.iter()? {
-            let (row_key, _) = row?;
-            let row_key = row_key.value();
-            let unit: UnitKey = from_bytes(row_key)?;
-            if matches(
-                unit.format,
-                &unit.jsonl_schema,
-                &unit.projection,
-                &unit.config_digest,
-                &unit.lang,
-            ) {
-                stale_units.push(row_key.to_vec());
-            }
-        }
-        for row_key in stale_units {
-            units.remove(row_key.as_slice())?;
-        }
-        drop(units);
-
-        let mut scaffolding = self.txn.open_table(SCAFFOLDING)?;
-        let mut stale_scaffolding: Vec<Vec<u8>> = Vec::new();
-        for row in scaffolding.iter()? {
-            let (row_key, _) = row?;
-            let row_key = row_key.value();
-            let record: ScaffoldingKey = from_bytes(row_key)?;
-            if matches(
-                record.format,
-                &record.jsonl_schema,
-                &record.projection,
-                &record.config_digest,
-                &record.lang,
-            ) {
-                stale_scaffolding.push(row_key.to_vec());
-            }
-        }
-        for row_key in stale_scaffolding {
-            scaffolding.remove(row_key.as_slice())?;
-        }
-        Ok(())
-    }
-
-    /// Applies only the changed refs rows for one worktree: upserts each
-    /// `path -> OID` and removes each vanished path. The worktree's rows stay
-    /// contiguous; nothing else is touched.
-    pub fn apply_refs(
-        &self,
-        worktree: WorktreeId,
-        upserts: &BTreeMap<String, String>,
-        removals: &BTreeSet<String>,
-    ) -> Result<()> {
-        let mut table = self.txn.open_table(REFS)?;
-        for rel in removals {
-            table.remove(ref_key(worktree, rel).as_slice())?;
-        }
-        for (rel, oid) in upserts {
-            table.insert(ref_key(worktree, rel).as_slice(), oid.as_str())?;
-        }
-        Ok(())
-    }
-
-    /// Persists one worktree's current scan row (opaque encoded bytes).
-    pub fn put_scan(&self, worktree: WorktreeId, bytes: &[u8]) -> Result<()> {
+        drop(facts_table);
         self.txn
-            .open_table(SCANS)?
-            .insert(worktree.as_slice(), bytes)?;
+            .open_table(LANGUAGE_RECORDS)?
+            .insert(language, to_bytes(record)?.as_slice())?;
         Ok(())
     }
 
-    /// Persists one language's scaffolding body under its format+config+lang
-    /// key.
-    pub fn put_scaffolding(&self, key: &ScaffoldingKey, body: BodyId) -> Result<()> {
+    /// Persists one scan-history/state row, keyed by its scan id.
+    pub fn put_scan_history(&self, row: &ScanHistoryRow) -> Result<()> {
         self.txn
-            .open_table(SCAFFOLDING)?
-            .insert(scaffolding_key(key)?.as_slice(), body.as_slice())?;
+            .open_table(SCAN_HISTORY)?
+            .insert(row.scan_id.as_str(), to_bytes(row)?.as_slice())?;
         Ok(())
     }
 
-    /// Removes one language's scaffolding row.
-    pub fn delete_scaffolding(&self, key: &ScaffoldingKey) -> Result<()> {
-        self.txn
-            .open_table(SCAFFOLDING)?
-            .remove(scaffolding_key(key)?.as_slice())?;
-        Ok(())
-    }
-
-    /// Registers a worktree's canonical checkout root.
-    pub fn register_worktree(&self, worktree: WorktreeId, root: &str) -> Result<()> {
-        self.txn
-            .open_table(WORKTREES)?
-            .insert(worktree.as_slice(), root)?;
-        Ok(())
-    }
-
-    /// Removes a worktree and every row scoped to it.
-    pub fn remove_worktree(&self, worktree: WorktreeId) -> Result<()> {
-        self.txn
-            .open_table(WORKTREES)?
-            .remove(worktree.as_slice())?;
-        self.txn.open_table(SCANS)?.remove(worktree.as_slice())?;
-        let refs = self.ref_keys(worktree)?;
-        if !refs.is_empty() {
-            let mut table = self.txn.open_table(REFS)?;
-            for key in refs {
-                table.remove(key.as_slice())?;
-            }
-        }
-        Ok(())
-    }
-
-    /// The refs keys of one worktree (the contiguous prefix block).
-    fn ref_keys(&self, worktree: WorktreeId) -> Result<Vec<Vec<u8>>> {
-        let table = self.txn.open_table(REFS)?;
-        let mut keys = Vec::new();
-        for row in table.range(worktree.as_slice()..)? {
-            let (key, _) = row?;
-            let key = key.value();
-            if !key.starts_with(&worktree) {
-                break;
-            }
-            keys.push(key.to_vec());
-        }
-        Ok(keys)
-    }
-
-    /// Records one worktree's scan intent (unix seconds).
-    pub fn put_intent(&self, worktree: WorktreeId, at: u64) -> Result<()> {
-        self.txn
-            .open_table(INTENTS)?
-            .insert(worktree.as_slice(), at)?;
-        Ok(())
-    }
-
-    /// Clears one worktree's scan intent.
-    pub fn remove_intent(&self, worktree: WorktreeId) -> Result<()> {
-        self.txn.open_table(INTENTS)?.remove(worktree.as_slice())?;
-        Ok(())
-    }
-
-    /// The unit count visible to this transaction (its own pending writes
-    /// included).
+    /// The stored per-stream record count visible to this transaction (its own
+    /// pending writes included).
     pub fn len(&self) -> Result<usize> {
-        let len = self.txn.open_table(UNITS)?.len()?;
+        let len = self.txn.open_table(LANGUAGE_RECORDS)?.len()?;
         Ok(usize::try_from(len).unwrap_or(usize::MAX))
     }
 
-    /// True when this transaction sees no stored unit.
+    /// True when this transaction sees no stored stream record.
     pub fn is_empty(&self) -> Result<bool> {
         Ok(self.len()? == 0)
     }
@@ -780,221 +540,113 @@ pub struct ReadTxn {
 }
 
 impl ReadTxn {
-    /// The stored bytes of one body, or `None` when it was never stored.
-    pub fn get_body(&self, id: BodyId) -> Result<Option<Vec<u8>>> {
-        let Some(table) = read_table(&self.txn, BODIES)? else {
+    /// One stream's record metadata row, or `None` when none was stored.
+    pub fn language_record(&self, language: &str) -> Result<Option<LanguageRecordRow>> {
+        let Some(table) = read_table(&self.txn, LANGUAGE_RECORDS)? else {
             return Ok(None);
         };
-        Ok(table
-            .get(id.as_slice())?
-            .map(|guard| guard.value().to_vec()))
-    }
-
-    /// True when the body is stored.
-    pub fn body_exists(&self, id: BodyId) -> Result<bool> {
-        Ok(self.get_body(id)?.is_some())
-    }
-
-    /// Every stored body id.
-    pub fn iter_body_ids(&self) -> Result<Vec<BodyId>> {
-        let Some(table) = read_table(&self.txn, BODIES)? else {
-            return Ok(Vec::new());
-        };
-        let mut ids = Vec::new();
-        for row in table.iter()? {
-            let (key, _) = row?;
-            ids.push(decode_body(key.value())?);
-        }
-        Ok(ids)
-    }
-
-    /// One stored unit's body, diagnostic inputs and writing root.
-    pub fn get_unit(&self, key: &UnitKey) -> Result<Option<UnitRow>> {
-        let Some(table) = read_table(&self.txn, UNITS)? else {
-            return Ok(None);
-        };
-        let Some(row) = table.get(unit_key(key)?.as_slice())? else {
+        let Some(row) = table.get(language)? else {
             return Ok(None);
         };
         Ok(Some(from_bytes(row.value())?))
     }
 
-    /// True when the unit's key is present, whatever its inputs.
-    pub fn has_unit(&self, key: &UnitKey) -> Result<bool> {
-        let Some(table) = read_table(&self.txn, UNITS)? else {
-            return Ok(false);
-        };
-        Ok(table.get(unit_key(key)?.as_slice())?.is_some())
-    }
-
-    /// Every stored unit.
-    pub fn iter_units(&self) -> Result<Vec<(UnitKey, UnitRow)>> {
-        let Some(table) = read_table(&self.txn, UNITS)? else {
+    /// Every stored stream's record metadata row, in stream-id order.
+    pub fn language_records(&self) -> Result<Vec<(String, LanguageRecordRow)>> {
+        let Some(table) = read_table(&self.txn, LANGUAGE_RECORDS)? else {
             return Ok(Vec::new());
         };
-        let mut units = Vec::new();
+        let mut records = Vec::new();
         for row in table.iter()? {
             let (key, value) = row?;
-            units.push((from_bytes(key.value())?, from_bytes(value.value())?));
+            records.push((key.value().to_string(), from_bytes(value.value())?));
         }
-        Ok(units)
+        Ok(records)
     }
 
-    /// One worktree's `path -> blob OID` manifest.
-    pub fn refs(&self, worktree: WorktreeId) -> Result<BTreeMap<String, String>> {
-        Ok(self.iter_refs(worktree)?.into_iter().collect())
-    }
-
-    /// One worktree's manifest rows, in repo-relative path order.
-    pub fn iter_refs(&self, worktree: WorktreeId) -> Result<Vec<(String, String)>> {
-        let Some(table) = read_table(&self.txn, REFS)? else {
+    /// Every stored stream's recorded identity base, in stream-id order; a
+    /// stream whose base was never recorded (or was cleared) reads as the empty
+    /// string.
+    pub fn language_identity_bases(&self) -> Result<Vec<(String, String)>> {
+        let Some(records) = read_table(&self.txn, LANGUAGE_RECORDS)? else {
             return Ok(Vec::new());
         };
-        let mut entries = Vec::new();
-        let base = worktree.len();
-        for row in table.range(worktree.as_slice()..)? {
+        let Some(bases) = read_table(&self.txn, LANGUAGE_IDENTITY_BASES)? else {
+            let mut out = Vec::new();
+            for row in records.iter()? {
+                let (key, _) = row?;
+                out.push((key.value().to_string(), String::new()));
+            }
+            return Ok(out);
+        };
+        let mut out = Vec::new();
+        for row in records.iter()? {
+            let (key, _) = row?;
+            let language = key.value().to_string();
+            let base = match bases.get(language.as_str())? {
+                Some(value) => value.value().to_string(),
+                None => String::new(),
+            };
+            out.push((language, base));
+        }
+        Ok(out)
+    }
+
+    /// One stream's whole standard-fact set, in stored ordinal order.
+    pub fn language_facts(&self, language: &str) -> Result<Vec<Record>> {
+        let Some(table) = read_table(&self.txn, LANGUAGE_FACTS)? else {
+            return Ok(Vec::new());
+        };
+        let prefix = language_fact_prefix(language);
+        let mut facts = Vec::new();
+        for row in table.range(prefix.as_slice()..)? {
             let (key, value) = row?;
             let key = key.value();
-            if !key.starts_with(&worktree) {
+            if !key.starts_with(&prefix) {
                 break;
             }
-            let rel = std::str::from_utf8(&key[base..])
-                .context("a refs key carries a non-UTF-8 path")?
-                .to_string();
-            entries.push((rel, value.value().to_string()));
+            facts.push(
+                serde_json::from_str(value.value())
+                    .context("deserializing a standard fact record")?,
+            );
         }
-        Ok(entries)
+        Ok(facts)
     }
 
-    /// One language's `path -> blob OID` refs, scoped by the language-ref key
-    /// so other languages' rows and other keys are untouched.
-    pub fn language_refs(&self, key: &LanguageRefKey) -> Result<BTreeMap<String, String>> {
-        let Some(table) = read_table(&self.txn, LANGUAGE_REFS)? else {
-            return Ok(BTreeMap::new());
-        };
-        let prefix = to_bytes(key)?;
-        let base = prefix.len();
-        let mut entries = BTreeMap::new();
-        for row in table.range(prefix.as_slice()..)? {
-            let (row_key, value) = row?;
-            let row_key = row_key.value();
-            if !row_key.starts_with(&prefix) {
-                break;
-            }
-            let rel = std::str::from_utf8(&row_key[base..])
-                .context("a language-refs key carries a non-UTF-8 path")?
-                .to_string();
-            entries.insert(rel, value.value().to_string());
-        }
-        Ok(entries)
-    }
-
-    /// One language's ref rows, in repo-relative path order.
-    pub fn iter_language_refs(&self, key: &LanguageRefKey) -> Result<Vec<(String, String)>> {
-        Ok(self.language_refs(key)?.into_iter().collect())
-    }
-
-    /// One worktree's current scan row bytes.
-    pub fn get_scan(&self, worktree: WorktreeId) -> Result<Option<Vec<u8>>> {
-        let Some(table) = read_table(&self.txn, SCANS)? else {
+    /// One scan-history/state row by scan id, or `None` when absent.
+    pub fn get_scan_history(&self, scan_id: &str) -> Result<Option<ScanHistoryRow>> {
+        let Some(table) = read_table(&self.txn, SCAN_HISTORY)? else {
             return Ok(None);
         };
-        Ok(table
-            .get(worktree.as_slice())?
-            .map(|guard| guard.value().to_vec()))
-    }
-
-    /// Every worktree's current scan row.
-    pub fn iter_scans(&self) -> Result<Vec<(WorktreeId, Vec<u8>)>> {
-        let Some(table) = read_table(&self.txn, SCANS)? else {
-            return Ok(Vec::new());
-        };
-        let mut scans = Vec::new();
-        for row in table.iter()? {
-            let (key, value) = row?;
-            scans.push((decode_worktree(key.value())?, value.value().to_vec()));
-        }
-        Ok(scans)
-    }
-
-    /// One language's scaffolding body under its format+config+lang key.
-    pub fn get_scaffolding(&self, key: &ScaffoldingKey) -> Result<Option<BodyId>> {
-        let Some(table) = read_table(&self.txn, SCAFFOLDING)? else {
+        let Some(row) = table.get(scan_id)? else {
             return Ok(None);
         };
-        let Some(body) = table.get(scaffolding_key(key)?.as_slice())? else {
-            return Ok(None);
-        };
-        Ok(Some(decode_body(body.value())?))
+        Ok(Some(from_bytes(row.value())?))
     }
 
-    /// Every stored scaffolding row.
-    pub fn iter_scaffolding(&self) -> Result<Vec<(ScaffoldingKey, BodyId)>> {
-        let Some(table) = read_table(&self.txn, SCAFFOLDING)? else {
+    /// Every stored scan-history/state row, in scan-id order.
+    pub fn iter_scan_history(&self) -> Result<Vec<ScanHistoryRow>> {
+        let Some(table) = read_table(&self.txn, SCAN_HISTORY)? else {
             return Ok(Vec::new());
         };
         let mut rows = Vec::new();
         for row in table.iter()? {
-            let (key, body) = row?;
-            rows.push((from_bytes(key.value())?, decode_body(body.value())?));
+            let (_, value) = row?;
+            rows.push(from_bytes(value.value())?);
         }
         Ok(rows)
     }
 
-    /// One worktree's canonical checkout root.
-    pub fn get_worktree(&self, worktree: WorktreeId) -> Result<Option<String>> {
-        let Some(table) = read_table(&self.txn, WORKTREES)? else {
-            return Ok(None);
-        };
-        Ok(table
-            .get(worktree.as_slice())?
-            .map(|guard| guard.value().to_string()))
-    }
-
-    /// Every registered worktree and its checkout root.
-    pub fn iter_worktrees(&self) -> Result<Vec<(WorktreeId, String)>> {
-        let Some(table) = read_table(&self.txn, WORKTREES)? else {
-            return Ok(Vec::new());
-        };
-        let mut worktrees = Vec::new();
-        for row in table.iter()? {
-            let (key, root) = row?;
-            worktrees.push((decode_worktree(key.value())?, root.value().to_string()));
-        }
-        Ok(worktrees)
-    }
-
-    /// One worktree's scan-intent timestamp (unix seconds).
-    pub fn get_intent(&self, worktree: WorktreeId) -> Result<Option<u64>> {
-        let Some(table) = read_table(&self.txn, INTENTS)? else {
-            return Ok(None);
-        };
-        Ok(table.get(worktree.as_slice())?.map(|guard| guard.value()))
-    }
-
-    /// Every live scan intent.
-    pub fn iter_intents(&self) -> Result<Vec<(WorktreeId, u64)>> {
-        let Some(table) = read_table(&self.txn, INTENTS)? else {
-            return Ok(Vec::new());
-        };
-        let mut intents = Vec::new();
-        for row in table.iter()? {
-            let (key, at) = row?;
-            intents.push((decode_worktree(key.value())?, at.value()));
-        }
-        Ok(intents)
-    }
-
-    /// The stored unit count.
+    /// The stored per-stream record count.
     pub fn len(&self) -> Result<usize> {
-        let Some(table) = read_table(&self.txn, UNITS)? else {
+        let Some(table) = read_table(&self.txn, LANGUAGE_RECORDS)? else {
             return Ok(0);
         };
         let len = table.len()?;
         Ok(usize::try_from(len).unwrap_or(usize::MAX))
     }
 
-    /// True when the store holds no unit.
+    /// True when the store holds no stream record.
     pub fn is_empty(&self) -> Result<bool> {
         Ok(self.len()? == 0)
     }

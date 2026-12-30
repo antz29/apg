@@ -356,6 +356,10 @@ fn stage_cpp(out_dir: &str, stage_dir: &Path) -> Vec<String> {
         .is_ok_and(|s| s.success());
 
     let main_ok = Command::new("g++")
+        .arg(format!(
+            "-DAPG_FRONTEND_VERSION=\"{}\"",
+            env!("CARGO_PKG_VERSION")
+        ))
         .args([
             "-c",
             "-fPIC",
@@ -695,11 +699,12 @@ fn stage_ts(out_dir: &str, stage_dir: &Path) -> Vec<String> {
     // builds don't re-fetch. The staged frontend is the BUILT artifact:
     // `scanner.ts` (transpile-only, `@ts-nocheck`) is compiled to
     // `scanner.js` by the repo-local compiler and staged as
-    // `tsfrontend/scanner.mjs`. `.mjs` is unconditionally ESM to node, so no
-    // staged package.json is needed and the runtime name/path stays exactly
-    // what `frontend_cmd` runs (`node <dir>/tsfrontend/scanner.mjs`) and what
-    // `APG_FRONTEND_TS` names. The staged `node_modules` is required — the
-    // built scanner imports `typescript` at runtime.
+    // `tsfrontend/scanner.mjs`. `.mjs` is unconditionally ESM to node, so the
+    // runtime name/path stays exactly what `frontend_cmd` runs
+    // (`node <dir>/tsfrontend/scanner.mjs`) and what `APG_FRONTEND_TS` names.
+    // The staged `node_modules` is required — the built scanner imports
+    // `typescript` at runtime — and `package.json` is staged beside it so the
+    // staged scanner can read its own package version.
     let tslib = Path::new("src/tslib");
     let ts_dep = tslib
         .join("node_modules")
@@ -761,6 +766,9 @@ fn stage_ts(out_dir: &str, stage_dir: &Path) -> Vec<String> {
             );
         }
         let _ = std::fs::copy(&emitted, stage_ts.join("scanner.mjs"));
+        // The staged scanner reads its own package version from the manifest
+        // beside `scanner.mjs`.
+        let _ = std::fs::copy(tslib.join("package.json"), stage_ts.join("package.json"));
         // The built scanner imports its sidecar modules by relative path
         // (`./state.mjs`, `./emit.mjs`, `./discovery.mjs`, `./program.mjs`,
         // `./declarations.mjs`, `./resolve.mjs`, `./walk.mjs`, and

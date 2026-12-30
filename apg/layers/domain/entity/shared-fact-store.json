@@ -2,29 +2,14 @@
   "layer": "domain",
   "type": "entity",
   "name": "shared-fact-store",
-  "body": "The repository-wide derived fact store: one redb database at `<git-common-dir>/apg/facts.db`, shared by every worktree and branch, holding one current fact set per language with content-addressed bodies, per-worktree refs and scan records.",
+  "body": "The repository-wide fact store: one redb database at `<git-common-dir>/apg/facts.db`, shared by every worktree and branch, holding per stream a record and its current standard fact set.",
   "properties": {
     "kind": "entity"
   },
   "out": [
     {
       "kind": "contains",
-      "target": "domain.value.cache-key",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "domain.value.fact-body",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "domain.value.fact-unit-key",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "domain.value.scaffolding-record-key",
+      "target": "domain.value.fact-store-contents",
       "properties": {}
     }
   ],

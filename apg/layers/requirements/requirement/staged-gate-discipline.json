@@ -1,0 +1,38 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "staged-gate-discipline",
+  "body": "A plan task validates only its relevant tests, the phase-end hermetic gate owns the full build and end-to-end tier, and the full e2e gate closes the change-set before merge.",
+  "properties": {
+    "feature": "verification-discipline"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.task-verification-checks-relevant-tests-only",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.phase-end-runs-hermetic-gate",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.pre-merge-runs-full-e2e-gate",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.code-writer-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.staged-gate-discipline",
+      "properties": {}
+    }
+  ]
+}

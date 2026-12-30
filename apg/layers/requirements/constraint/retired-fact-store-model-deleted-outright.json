@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "retired-fact-store-model-deleted-outright",
+  "body": "The write-through fact store replaces the retired fact-store model outright: no scan-cache path, compatibility shim, old-store reader, migration path or compatibility flag exists, and an old store is discarded and rebuilt by the next scan.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "verification-gate-scope",
+  "body": "One staged verification gate's scope: a task's targeted relevant tests, the phase-end hermetic gate, or the pre-merge full e2e gate.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.verification-gate",
+      "properties": {}
+    }
+  ]
+}

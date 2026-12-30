@@ -224,6 +224,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.spec-only-assembly-equivalence-tests",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.retired-model-tests-deleted-or-rewritten",
+      "properties": {}
     }
   ],
   "in": [

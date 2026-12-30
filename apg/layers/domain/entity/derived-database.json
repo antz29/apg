@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "derived-database",
-  "body": "The database a scan materialises from the durable node files and the scanned code: it carries every field a node file holds, and a scan rebuilds it from scratch.",
+  "body": "The database a scan materialises from every language's stored fact set and the durable node files: it carries every field a node file holds, and a scan rebuilds it from scratch.",
   "properties": {
     "kind": "entity"
   },

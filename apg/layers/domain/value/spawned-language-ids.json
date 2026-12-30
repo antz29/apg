@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "spawned-language-ids",
-  "body": "The language ids of the installed frontends a scan spawns in one spawn round: the changed-language set plus the languages owning removed files on a changed-tree scan, or the present-file languages on a first or forced scan.",
+  "body": "The stream ids a scan targets from the declared claims and stored records, or the present-file streams on a first or forced scan.",
   "properties": {},
   "out": [],
   "in": [

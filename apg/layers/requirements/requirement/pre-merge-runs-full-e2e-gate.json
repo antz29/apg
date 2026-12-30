@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "pre-merge-runs-full-e2e-gate",
+  "body": "The full e2e gate `scripts/gate.sh --e2e-full` runs once before merge as the change-set's final gate task, and a red gate means the change-set is not done.",
+  "properties": {
+    "feature": "verification-discipline"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.release-gate-owner",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.staged-gate-discipline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.staged-gate-discipline",
+      "properties": {}
+    }
+  ]
+}

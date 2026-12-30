@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "ps-driver",
-  "body": "The apg scan driver's PowerShell arm: the ps language id and stream prefix, frontend command, zero-tool preflight entry, ingestor PowerShell file-edge kinds and the incremental widening of a ps re-emission set to every manifest ps file.",
+  "body": "The apg binary's PowerShell arm: the ps file-edge kinds the ingestor keeps as unrooted Struct-to-File edges, and the root-crate PowerShell scan end-to-end tests.",
   "properties": {},
   "out": [
     {

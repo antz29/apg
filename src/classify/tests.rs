@@ -607,6 +607,57 @@ mod unit {
         assert!(!matches_glob("^a$", "a"));
     }
 
+    /// [`matches_claim_glob`] with `direct_child` true keeps `*` inside one
+    /// path segment — never across `/` — while `?` still matches one
+    /// character; with `direct_child` false `*` spans `/` as in
+    /// [`matches_glob`].
+    #[test]
+    fn matches_claim_glob_direct_child_star_stays_in_one_segment() {
+        for (pattern, path) in [
+            (".opencode/agents/*", ".opencode/agents/a.md"),
+            (".opencode/agents/*", ".opencode/agents/a"),
+            (".opencode/agents/*", ".opencode/agents/"),
+            ("src/*", "src/main.rs"),
+            ("?at", "cat"),
+            ("?", "é"),
+            ("a?c", "aéc"),
+        ] {
+            assert!(
+                matches_claim_glob(pattern, path, true),
+                "{pattern} must match {path} with direct_child"
+            );
+        }
+        for (pattern, path) in [
+            (".opencode/agents/*", ".opencode/agents/nested/x.md"),
+            ("src/*.rs", "src/a/b.rs"),
+            ("a*b", "ax/yb"),
+            ("*", "a/b"),
+            ("?at", "at"),
+            ("?", ""),
+        ] {
+            assert!(
+                !matches_claim_glob(pattern, path, true),
+                "{pattern} must not match {path} with direct_child"
+            );
+        }
+        for (pattern, path) in [
+            (".opencode/agents/*", ".opencode/agents/nested/x.md"),
+            ("src/*.rs", "src/a/b.rs"),
+            ("src/*", "src/a/b.rs"),
+            ("*", "a/b/c"),
+        ] {
+            assert!(
+                matches_claim_glob(pattern, path, false),
+                "{pattern} must match {path} without direct_child"
+            );
+        }
+        assert!(!matches_claim_glob(
+            ".opencode/agents/*",
+            "other/a.md",
+            false
+        ));
+    }
+
     /// The additive `ignore` config key: an absent key deserializes to an empty
     /// list that excludes nothing, and a present list round-trips into the
     /// matcher. Pure `serde_json::from_str` — no filesystem.

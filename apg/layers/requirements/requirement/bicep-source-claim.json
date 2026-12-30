@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "bicep-source-claim",
-  "body": "The Bicep frontend claims .bicep and .bicepparam files in any letter case, and its declared globs and the incremental language map name the same claim.",
+  "body": "The Bicep frontend claims `.bicep` and `.bicepparam` files in any letter case, and its `--list-globs` globs are its sole claim.",
   "properties": {
     "feature": "bicep-frontend"
   },

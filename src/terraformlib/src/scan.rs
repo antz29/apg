@@ -223,9 +223,12 @@ struct Args {
 /// unknown argument, is an exclude substring.
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     if argv.len() == 1 && argv[0] == "--list-globs" {
-        println!(
-            "{{\"streams\":[{{\"language\":\"terraform\",\"globs\":[\"*.tf\",\"*.tfvars\",\"*.tf.json\",\"*.tfvars.json\",\"*.tofu\",\"*.tofu.json\",\"*.tftest.hcl\",\"*.tofutest.hcl\",\"*.terraform.lock.hcl\"],\"residual\":false}}]}}"
+        let json = concat!(
+            r#"{"streams":[{"language":"terraform","globs":["*.tf","*.tfvars","*.tf.json","*.tfvars.json","*.tofu","*.tofu.json","*.tftest.hcl","*.tofutest.hcl","*.terraform.lock.hcl"],"residual":false,"triggers":[],"version":""#,
+            env!("CARGO_PKG_VERSION"),
+            r#"","direct-child":false}]}"#
         );
+        println!("{json}");
         std::process::exit(0);
     }
     let Some((root, rest)) = argv.split_first() else {

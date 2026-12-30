@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "language-fact-set-is-the-unit-of-storage",
-  "body": "The fact store holds one current fact set per language, carrying that language's file units, module scaffolding and refs, so each language's stored facts form one replaceable set.",
+  "body": "The fact store holds one current record and fact set per language, carrying that language's standard scanner facts, so each language's stored facts form one replaceable set.",
   "properties": {
     "feature": "scan-store-per-language-facts"
   },

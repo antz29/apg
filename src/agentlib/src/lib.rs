@@ -132,13 +132,16 @@ fn usage() -> String {
 /// assert_eq!(args.excludes, vec!["*.md".to_string(), "vendor".to_string()]);
 /// ```
 pub fn parse_args(argv: &[String]) -> Result<Args, String> {
-    // `--list-globs`: report the claim scope and exit without scanning. One
-    // stream, non-residual. The consumer applies direct-child semantics to
-    // the trailing component (it excludes `/`), which `*` alone cannot express.
+    // `--list-globs`: declare this frontend's claim without scanning. One
+    // stream, non-residual; direct-child makes `*` match one path segment
+    // (never `/`), the agent stream's one-level claim under `.opencode/agents/`.
     if argv.len() == 1 && argv[0] == "--list-globs" {
-        println!(
-            r#"{{"streams":[{{"language":"agent","globs":[".opencode/agents/*"],"residual":false}}]}}"#
+        let json = concat!(
+            r#"{"streams":[{"language":"agent","globs":[".opencode/agents/*"],"residual":false,"triggers":[],"version":""#,
+            env!("CARGO_PKG_VERSION"),
+            r#"","direct-child":true}]}"#
         );
+        println!("{json}");
         std::process::exit(0);
     }
     let Some(first) = argv.first() else {

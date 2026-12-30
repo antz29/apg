@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "target-stream-runs-whole-language-facts",
+  "body": "Each target stream's scanner runs once through the parallel pool and emits its whole language or stream's standard facts.",
+  "properties": {
+    "feature": "scan-write-through-fact-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-orchestration",
+      "properties": {}
+    }
+  ]
+}

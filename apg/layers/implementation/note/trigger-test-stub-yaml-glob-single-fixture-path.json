@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "trigger-test-stub-yaml-glob-single-fixture-path",
+  "body": "The phase-11 `write_through_trigger_change_targets_the_triggering_stream` test drives the trigger arm through an isolated-frontends `terraform` stub whose claim declares `triggers: [\"*.yaml\"]`, a glob that matches only the fixture's `config/app.yaml`. Limit: a structural-fixture change that adds another `.yaml` path would change the stub's observed trigger baseline and the expected spawn/trigger assertions. Upgrade by narrowing the stub's trigger entry (a literal path) or updating the expected spawn/trigger assertions when the fixture gains another `.yaml` path.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.e2e.write_through_trigger_change_targets_the_triggering_stream",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

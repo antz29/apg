@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "failed-language-retries-on-the-next-scan",
+  "body": "A language whose scanner fails keeps its last successful record and file map untouched, so the next scan's file-map diff, record mismatch or trigger check targets and retries it.",
+  "properties": {
+    "feature": "scan-write-through-fact-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-spawn-selection",
+      "properties": {}
+    }
+  ]
+}

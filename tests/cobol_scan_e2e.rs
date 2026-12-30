@@ -298,41 +298,67 @@ mod e2e {
         );
     }
 
-    /// The dialect folds into the scan cache key: a tree change followed by
-    /// switching `frontends.cobol.dialect` from `cobol85` to `cobol2002` logs
-    /// `cache key drifted` and rebuilds the COBOL facts, while the same dialect
-    /// on the next change reuses them with no drift.
+    /// The dialect folds into the cobol stream's config digest: switching
+    /// `frontends.cobol.dialect` from `cobol85` to `cobol2002` changes the stored
+    /// cobol stream's `config_digest` and spawns the cobol frontend; a
+    /// same-dialect repeat scan of an unchanged tree takes the unchanged-tree
+    /// fast path; and a same-dialect tree change targets the cobol stream.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn std_cobol2002_changes_the_cache_key() {
+        use apg::cache::{FactStore, LanguageRecord};
+
         let repo = cobol_repo("cobol-cache");
         cobol_config(&repo, Some("cobol85"), None);
         let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "first scan: {log}");
-
-        repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI1'"));
-        let (out, log) = scan(&repo, &[]);
-        assert!(out.status.success(), "cobol85 scan: {log}");
         assert!(
-            !log.contains("cache key drifted"),
-            "same key must not drift: {log}"
+            log.contains("[scan] running cobol frontend..."),
+            "the cold scan must spawn the cobol frontend: {log}"
         );
 
+        let cobol_record = || -> LanguageRecord {
+            FactStore::resolve(&repo.apg_root())
+                .expect("resolve the shared fact store")
+                .language_records()
+                .expect("read the stored per-stream records")
+                .into_iter()
+                .find_map(|(lang, record, _facts)| (lang == "cobol").then_some(record))
+                .expect("the cold scan must record the cobol stream")
+        };
+        let cobol85_digest = cobol_record().config_digest;
+
         cobol_config(&repo, Some("cobol2002"), None);
-        repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI2'"));
         let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "cobol2002 scan: {log}");
         assert!(
-            log.contains("cache key drifted"),
-            "config cobol2002 must change the cache key: {log}"
+            log.contains("[scan] running cobol frontend..."),
+            "switching frontends.cobol.dialect must spawn the cobol frontend: {log}"
+        );
+        assert_ne!(
+            cobol_record().config_digest,
+            cobol85_digest,
+            "switching frontends.cobol.dialect from cobol85 to cobol2002 must change the \
+             cobol stream's config_digest: {log}"
         );
 
-        repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI3'"));
         let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "repeat cobol2002 scan: {log}");
         assert!(
-            !log.contains("cache key drifted"),
-            "the new key is stable across scans: {log}"
+            log.contains("[scan] fast-path:"),
+            "an unchanged tree with the same dialect must take the fast path: {log}"
+        );
+        assert!(
+            !log.contains("[scan] running cobol frontend..."),
+            "the fast-path scan must spawn no frontend: {log}"
+        );
+
+        repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI2'"));
+        let (out, log) = scan(&repo, &[]);
+        assert!(out.status.success(), "changed-tree cobol2002 scan: {log}");
+        assert!(
+            log.contains("[scan] running cobol frontend..."),
+            "a same-dialect tree change must target the cobol stream: {log}"
         );
     }
 

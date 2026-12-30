@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "store-is-the-scan-source-of-record",
+  "body": "Ingest reads every language's current fact set from the fact store, and no scan writes facts from the assembled graph or splices per-file fragments.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

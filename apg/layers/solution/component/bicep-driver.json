@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "bicep-driver",
-  "body": "The apg scan driver's Bicep arm: the bicep language id and stream prefix, frontend command, zero-tool preflight entry, ingestor Bicep file-edge kinds, incremental re-emission, and the root scan e2e.",
+  "body": "The apg binary's Bicep arm: the bicep file-edge kinds the ingestor keeps as unrooted Struct-to-File edges, and the root-crate Bicep scan end-to-end tests.",
   "properties": {},
   "out": [
     {

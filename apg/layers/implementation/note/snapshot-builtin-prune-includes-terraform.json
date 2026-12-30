@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "snapshot-builtin-prune-includes-terraform",
+  "body": "`rust.apg.snapshot.is_builtin_prune` includes a `.terraform` segment (case-insensitive) alongside the core `.git`/`target`/`node_modules`/`.worktrees`/top-level-`apg/` prunes, matching the scan-pipeline RFC's built-in prune list. Limit: the durable requirements name the built-in prunes without `.terraform`, so the core list and the spec wording differ. Upgrade: reconcile with the durable prune list when the spec is next revised, removing `.terraform` if the durable list is authoritative.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.snapshot.is_builtin_prune",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

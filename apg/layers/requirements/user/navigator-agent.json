@@ -57,16 +57,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.fact-scan-writes-an-intent-row",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.fact-store-collected-by-reachability",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.fresh-graph-never-refused-under-concurrency",
       "properties": {}
     },
@@ -303,11 +293,6 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.scan-admits-each-code-identity-once",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.scan-fact-commit-is-one-transaction",
       "properties": {}
     },
     {
@@ -1068,21 +1053,6 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.project-lifecycle-leaves-the-graph-fresh",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.fact-probes-share-one-read-transaction",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.prepare-targets-a-language-without-a-complete-fact-set",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.prepare-probes-no-fact-units-per-file",
       "properties": {}
     },
     {

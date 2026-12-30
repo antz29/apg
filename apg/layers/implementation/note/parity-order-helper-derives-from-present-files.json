@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "parity-order-helper-derives-from-present-files",
-  "body": "The parity spawn-order helper `assert_running_frontends_follow_languages_order` derives its expected spawned set by delegating to `assert_every_installed_frontend_ran` with the fixture's present files, so the expectation is the present-file language set in installed `Languages:` order (each spawned language exactly once), never the whole installed set. The delegate keeps the stale `assert_every_installed_frontend_ran` name; upgrade by renaming that helper (and its call sites) when a reader-facing cleanup is worth the churn.",
+  "body": "The parity spawn-order helper `assert_running_frontends_follow_languages_order` delegates its expected spawned set to `assert_every_installed_frontend_ran`, which resolves the installed scanners' `--list-globs` claims against the filtered present-file set into the forced-scan target streams in installed `Languages:` order (each spawned stream exactly once), never the whole installed set; the delegate keeps the stale `assert_every_installed_frontend_ran` name. Its doc comment still links the retired `apg::frontends::present_languages`. Upgrade by renaming that helper and rewriting that doc link when the reader-facing cleanup is worth the churn.",
   "properties": {},
   "out": [
     {

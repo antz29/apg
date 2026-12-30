@@ -89,11 +89,6 @@
     },
     {
       "kind": "contains",
-      "target": "solution.component.language-claim-map",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "solution.component.language-registry",
       "properties": {}
     },
@@ -494,11 +489,6 @@
     },
     {
       "kind": "contains",
-      "target": "solution.component.language-fact-set-reuse",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "solution.component.store-assembly",
       "properties": {}
     },
@@ -510,6 +500,21 @@
     {
       "kind": "contains",
       "target": "solution.component.spec-lock-scenario-session-close",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.scan-snapshot-diff",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.scanner-claim-resolution",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.stale-language-reporting",
       "properties": {}
     }
   ],

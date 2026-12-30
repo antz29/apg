@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "cpp-list-globs-self-test-runtime-unexercised",
+  "body": "The C++ frontend's `--list-globs` and `--self-test` runtime output is not exercised by the C++ implementer's session (its shell grant admits only compile-only `g++`/`gcc`), only by the build script's `cpp_self_test` during `cargo build` and by the scan-time claim enumeration. Limit: a regression in the emitted stream fields would not be observed by a direct run of the built binary in that agent's done-gate. Upgrade by adding a runtime execution grant or a test that spawns the built cppfrontend when `--list-globs` runtime coverage is required.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "cpp.src/cpplib.main",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

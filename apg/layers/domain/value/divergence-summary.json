@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "divergence-summary",
+  "body": "The stale-language warning's recorded version triple, current values and differing-file count.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.scan-divergence",
+      "properties": {}
+    }
+  ]
+}

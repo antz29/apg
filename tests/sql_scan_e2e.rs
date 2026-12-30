@@ -191,15 +191,19 @@ fn assert_facts_eq(got: &BTreeSet<String>, want: &BTreeSet<String>, ctx: &str) {
     );
 }
 
-/// A plain changed-tree whole-base scan (the one full-store assembly; asserting
-/// the `[scan] incremental:` line, no sql failure and the per-language spawn
-/// rule — the sql frontend spawns exactly when the step targets sql, absent on
-/// a non-sql step whose sql facts are skipped and reused) followed by a
-/// `--force` full scan; returns both fact sets.
+/// A changed-tree whole-base write-through scan — the targeted stream spawns
+/// (the sql frontend exactly when the step targets sql, absent on a non-sql
+/// step whose stored sql fact set is re-assembled as-is), the graph is
+/// re-assembled whole from the fact store and full-loaded, and no retired
+/// `[scan] warm cache:`/`[scan] incremental:` line is logged — followed by a
+/// `--force` full scan; returns both fact sets (asserted equal here).
 fn incremental_then_full(repo: &Repo, sql_runs: bool) -> (BTreeSet<String>, BTreeSet<String>) {
     let (out, log) = scan(repo, &[]);
-    assert!(out.status.success(), "incremental scan: {log}");
-    assert!(log.contains("[scan] incremental:"), "{log}");
+    assert!(out.status.success(), "changed-tree scan: {log}");
+    assert!(
+        !log.contains("[scan] warm cache:") && !log.contains("[scan] incremental:"),
+        "the changed-tree scan must not log the retired warm-cache/incremental lines: {log}"
+    );
     assert!(!log.contains("sql frontend failed"), "{log}");
     let spawns: Vec<&str> = log
         .lines()
@@ -216,14 +220,26 @@ fn incremental_then_full(repo: &Repo, sql_runs: bool) -> (BTreeSet<String>, BTre
     } else {
         assert!(
             !spawns.contains(&"sql"),
-            "a non-sql step must skip the sql frontend (its facts reused): {log}"
+            "a non-sql step must skip the sql frontend (its stored facts re-assembled): {log}"
         );
     }
+    assert!(
+        !log.contains("[scan] fast-path:"),
+        "the changed-tree scan must not take the unchanged-tree fast path: {log}"
+    );
+    assert!(
+        log.contains("graph (full load):")
+            && (log.contains("[load] db.lbug rebuilt on the session's held connection")
+                || log.contains("[load] Database::new")),
+        "the changed-tree scan must assemble the whole graph from the fact store and full-load it: {log}"
+    );
     let inc = sql_facts(repo);
     let (out, log) = scan(repo, &["--force"]);
     assert!(out.status.success(), "full scan: {log}");
     assert!(!log.contains("sql frontend failed"), "{log}");
-    (inc, sql_facts(repo))
+    let full = sql_facts(repo);
+    assert_facts_eq(&inc, &full, "changed-tree scan vs --force full scan");
+    (inc, full)
 }
 
 /// The File/Struct/Function fqns graphed at `path`.
@@ -526,10 +542,11 @@ mod e2e {
         assert!(col >= 1, "{diag}");
     }
 
-    /// Each incremental scan — a line-shifting body edit, a new declaration in
-    /// another file, a `.sqlproj`-only change — spawns only the languages its
-    /// change selects (the sql frontend for a `.sql` edit; sql via the manifest
-    /// claim plus xml for a `.sqlproj` edit) and yields the same SQL facts as a
+    /// Each changed-tree scan — a line-shifting body edit, a new declaration in
+    /// another file, a `.sqlproj`-only change — spawns only the streams its
+    /// change targets (the sql frontend for a `.sql` edit; sql via the manifest
+    /// claim plus xml for a `.sqlproj` edit), re-assembles the whole graph from
+    /// the stored fact set and full-loads it, and yields the same SQL facts as a
     /// `--force` full scan of the same tree.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
@@ -567,9 +584,22 @@ mod e2e {
             repo.write(path, content);
             repo.commit_all(step);
             let (out, log) = scan(&repo, &[]);
-            assert!(out.status.success(), "{step}: incremental scan: {log}");
-            assert!(log.contains("[scan] incremental:"), "{step}: {log}");
+            assert!(out.status.success(), "{step}: changed-tree scan: {log}");
+            assert!(
+                !log.contains("[scan] warm cache:") && !log.contains("[scan] incremental:"),
+                "{step}: the changed-tree scan must not log the retired warm-cache/incremental lines: {log}"
+            );
+            assert!(
+                !log.contains("[scan] fast-path:"),
+                "{step}: the changed-tree scan must not take the unchanged-tree fast path: {log}"
+            );
             assert!(!log.contains("sql frontend failed"), "{step}: {log}");
+            assert!(
+                log.contains("graph (full load):")
+                    && (log.contains("[load] db.lbug rebuilt on the session's held connection")
+                        || log.contains("[load] Database::new")),
+                "{step}: the changed-tree scan must assemble the whole graph from the fact store and full-load it: {log}"
+            );
             let mut spawns: Vec<&str> = log
                 .lines()
                 .filter_map(|l| {
@@ -615,11 +645,12 @@ mod e2e {
     }
 
     /// Only tracked `.sql` files are graphed (a gitignored generated publish
-    /// script never is). Under the per-language spawn rule a README-only change
-    /// spawns only the md frontend (the sql frontend skipped and its facts
-    /// reused) and a tracked `.sql` deletion spawns sql; both incrementals equal
-    /// a `--force` rebuild on every SQL fact, with the ignored publish script
-    /// still unmatched.
+    /// script never is). Under the write-through model a README-only change
+    /// targets only the md stream (the sql frontend skipped and its stored fact
+    /// set re-assembled as-is) and a tracked `.sql` deletion targets sql; each
+    /// changed-tree scan re-assembles the whole graph from the fact store and
+    /// equals a `--force` rebuild on every SQL fact, with the ignored publish
+    /// script still unmatched.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn tracked_sql_only_and_deletion_equal_full_scan() {
@@ -672,33 +703,13 @@ mod e2e {
             "(i) Customers.sql must still be graphed"
         );
 
-        // (ii) a README-only change: only the md frontend spawns (sql skipped,
-        // its facts reused).
+        // (ii) a README-only change: only the md stream targets (sql skipped,
+        // its stored fact set re-assembled as-is) and the changed-tree scan
+        // equals a `--force` full scan on every SQL fact.
         repo.write("README.md", "# scratch\n\nedited\n");
         repo.commit_all("readme");
-        let (out, log) = scan(&repo, &[]);
-        assert!(out.status.success(), "(ii) incremental scan: {log}");
-        assert!(log.contains("[scan] incremental:"), "(ii) {log}");
-        assert!(!log.contains("sql frontend failed"), "(ii) {log}");
-        let spawns: Vec<&str> = log
-            .lines()
-            .filter_map(|l| {
-                l.strip_prefix("[scan] running ")
-                    .and_then(|r| r.strip_suffix(" frontend..."))
-            })
-            .collect();
-        assert_eq!(
-            spawns,
-            vec!["md"],
-            "(ii) only the md frontend spawns: {log}"
-        );
-        let inc = sql_facts(&repo);
-        let (out, log) = scan(&repo, &["--force"]);
-        assert!(out.status.success(), "(ii) full scan: {log}");
-        assert!(!log.contains("sql frontend failed"), "(ii) {log}");
-        let full = sql_facts(&repo);
-        assert_facts_eq(&inc, &full, "(ii) README-only change");
-        no_publish(&inc, "(ii) incremental");
+        let (inc, full) = incremental_then_full(&repo, false);
+        no_publish(&inc, "(ii) changed-tree");
         no_publish(&full, "(ii) full");
         let before = full;
 

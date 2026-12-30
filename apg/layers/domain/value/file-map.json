@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "file-map",
+  "body": "The per-stream map from repo-relative path to content OID its last successful run covered, the diff baseline for targeting.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.language-record",
+      "properties": {}
+    }
+  ]
+}

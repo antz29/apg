@@ -1,0 +1,66 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "staged-gate-discipline",
+  "body": "The capability that enforces the staged verification cadence: a task validates its relevant tests alone, the phase-end gate runs the hermetic gate, and the pre-merge gate runs the full e2e gate.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.phase-end-runs-hermetic-gate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.pre-merge-runs-full-e2e-gate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.staged-gate-discipline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.task-verification-checks-relevant-tests-only",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.verification-gate",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.verification-discipline",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.spec-principles-prompts",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.codebase-navigator-prompt",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.repo-agent-guide",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.opencode-suite-dependency-bootstrap",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.e2e-runner-pool",
+      "properties": {}
+    }
+  ]
+}

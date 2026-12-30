@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "preflight-stub-version-is-a-test-literal",
+  "body": "The isolated stub `gofrontend` in `scan_time_preflight_reports_missing_tool` answers `--list-globs` with a fixed test literal version `\"1.2.3\"` (consistent with the parity_e2e stub) rather than the scanner's package version; the test does not pin scanner-version targeting for this stub. Upgrade if a test ever needs the stub's claim version to track the built scanner's version.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.scan_time_preflight_reports_missing_tool",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

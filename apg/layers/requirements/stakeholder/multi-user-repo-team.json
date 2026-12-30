@@ -22,21 +22,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.fact-body-addressed-by-encoded-digest",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.fact-manifests-are-per-worktree",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.fact-reuse-is-oid-only",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.fact-store-is-one-redb-database",
       "properties": {}
     },
@@ -82,11 +67,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.scaffolding-record-replaced-when-incomplete",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.language-fact-set-is-the-unit-of-storage",
       "properties": {}
     },
@@ -113,6 +93,21 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.reused-fact-set-reproduces-every-node",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.language-record-carries-version-triple-and-file-map",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.fact-store-records-are-repo-shared",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.successful-scanner-writes-record-and-facts-in-one-transaction",
       "properties": {}
     }
   ],

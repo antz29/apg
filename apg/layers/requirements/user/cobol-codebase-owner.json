@@ -9,6 +9,11 @@
       "kind": "requires",
       "target": "requirements.requirement.cobol-frontend",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-dialect-cache-key",
+      "properties": {}
     }
   ],
   "in": []

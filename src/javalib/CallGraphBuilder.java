@@ -3,10 +3,17 @@ import java.util.*;
 public class CallGraphBuilder {
     public static void main(String[] args) throws Exception {
         // `--list-globs` (that single flag, no directory) declares the frontend's
-        // claim for the scan driver: one code stream, `*.java`, no residual.
+        // full claim for the scan driver: one code stream, `*.java`, no residual,
+        // no trigger paths, its own package version, `*` spanning `/`.
         if (args.length == 1 && args[0].equals("--list-globs")) {
+            Package pkg = CallGraphBuilder.class.getPackage();
+            String version = pkg == null || pkg.getImplementationVersion() == null
+                    ? ""
+                    : pkg.getImplementationVersion();
             System.out.println(
-                    "{\"streams\":[{\"language\":\"java\",\"globs\":[\"*.java\"],\"residual\":false}]}");
+                    "{\"streams\":[{\"language\":\"java\",\"globs\":[\"*.java\"],\"residual\":false,"
+                            + "\"triggers\":[],\"version\":\"" + JsonlWriter.jstr(version)
+                            + "\",\"direct-child\":false}]}");
             return;
         }
         Path dir = Paths.get(args[0]);

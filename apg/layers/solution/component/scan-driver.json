@@ -2,54 +2,9 @@
   "layer": "solution",
   "type": "component",
   "name": "scan-driver",
-  "body": "The scan driver: chooses the warm, changed-language or forced scan, selects targeted languages in one spawn round with skipped-language reuse, runs the frontends, records each language's fact set, and drives the full graph assembly.",
+  "body": "The scan driver: captures the filtered snapshot, selects target streams from the installed claims and stored records, runs each target scanner for its whole stream, writes each clean record and fact set to the store, and ingests the graph.",
   "properties": {},
   "out": [
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.fragment.ModuleScaffolding",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.fragment.ModuleScaffolding.extract",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.fragment.rebase",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.manifest.CacheKey.compute",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.manifest.Manifest.build",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.manifest.ScanConfigKey",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.delta",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.delta.full_scan_reason",
-      "properties": {}
-    },
     {
       "kind": "implemented-by",
       "target": "rust.apg.frontends.spawn_frontend_args",
@@ -57,32 +12,7 @@
     },
     {
       "kind": "implemented-by",
-      "target": "rust.apg.incremental.prepare.prepare",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.incremental.record.record",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.ingest.resolve_unresolved_edges",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.ingest.tests.unit.resolve_unresolved_edges_partition_is_linear",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
       "target": "rust.apg.main",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.project_cmd",
       "properties": {}
     },
     {
@@ -116,11 +46,6 @@
       "properties": {}
     },
     {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.manifest.classification_digest",
-      "properties": {}
-    },
-    {
       "kind": "realises",
       "target": "domain.service.scan-orchestration",
       "properties": {}
@@ -147,11 +72,6 @@
     },
     {
       "kind": "implemented-by",
-      "target": "rust.apg.incremental.prepare.prepare_impl",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
       "target": "rust.apg.pipeline.run_pipeline_impl",
       "properties": {}
     },
@@ -163,6 +83,16 @@
     {
       "kind": "realises",
       "target": "domain.service.skipped-language-reuse",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.scan",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.pipeline",
       "properties": {}
     }
   ],

@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "scan-retired-cache-has-no-solution-unit",
+  "body": "No Component or Container owns retired scan cache: warm prelude, completeness probe, reuse plan, splice, record-from-graph, CacheKey, delta, per-worktree manifest rows, per-file units, BodyId bodies, cache::body/gc, scan records, warm-spawn.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

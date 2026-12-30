@@ -629,6 +629,218 @@ mod unit {
         }
     }
 
+    /// A stream recorded under one worktree's identity base and assembled under
+    /// another's re-anchors every path-bearing fact field, so the File/Struct/
+    /// Function identities render the same repo-relative tail; relative/dotted
+    /// identities and paths outside the recorded base are left unchanged.
+    #[test]
+    fn reanchor_facts_rewrites_path_fields_from_recorded_base() {
+        let old = Path::new("/old/repo");
+        let new = Path::new("/new/wt");
+        let mut facts = vec![
+            Record::Module {
+                fqn: "/old/repo/docs".to_string(),
+            },
+            Record::File {
+                path: "/old/repo/a/a.go".to_string(),
+                parent: "github.com/x/y".to_string(),
+                start_line: 1,
+                end_line: 2,
+            },
+            Record::Struct {
+                id: "n1".to_string(),
+                parent: "/old/repo/docs".to_string(),
+                name: "S".to_string(),
+                path: "/old/repo/docs/s.rs".to_string(),
+                start: 0,
+                end: 1,
+                start_line: 1,
+                end_line: 2,
+            },
+            Record::Function {
+                id: "n2".to_string(),
+                parent: "/old/repo/docs".to_string(),
+                name: "F".to_string(),
+                params: vec![],
+                file: "/old/repo/docs/s.rs".to_string(),
+                path: "/old/repo/docs/s.rs".to_string(),
+                start: 0,
+                end: 1,
+                start_line: 1,
+                end_line: 2,
+            },
+            Record::Agent {
+                name: "a".to_string(),
+                path: ".opencode/agents/a.md".to_string(),
+                start_line: 1,
+                end_line: 2,
+            },
+            Record::Module {
+                fqn: "apg.ingest".to_string(),
+            },
+            Record::Module {
+                fqn: "/old/repo".to_string(),
+            },
+            Record::File {
+                path: "/other/repo/x.go".to_string(),
+                parent: String::new(),
+                start_line: 1,
+                end_line: 2,
+            },
+            Record::LangSwitch {
+                language: "md".to_string(),
+            },
+        ];
+        reanchor_facts(&mut facts, old, new);
+        let Record::Module { fqn: docs } = &facts[0] else {
+            panic!("expected module");
+        };
+        assert_eq!(docs, "/new/wt/docs");
+        assert_eq!(repo_relative_identity(new, docs), "docs");
+        let Record::File { path, .. } = &facts[1] else {
+            panic!("expected file");
+        };
+        assert_eq!(path, "/new/wt/a/a.go");
+        assert_eq!(
+            repo_relative_identity(new, path),
+            repo_relative_identity(old, "/old/repo/a/a.go")
+        );
+        let Record::Struct { parent, path, .. } = &facts[2] else {
+            panic!("expected struct");
+        };
+        assert_eq!(parent, "/new/wt/docs");
+        assert_eq!(path, "/new/wt/docs/s.rs");
+        let Record::Function {
+            parent, file, path, ..
+        } = &facts[3]
+        else {
+            panic!("expected function");
+        };
+        assert_eq!(parent, "/new/wt/docs");
+        assert_eq!(file, "/new/wt/docs/s.rs");
+        assert_eq!(path, "/new/wt/docs/s.rs");
+        assert_eq!(
+            repo_relative_identity(new, path),
+            repo_relative_identity(old, "/old/repo/docs/s.rs")
+        );
+        // Relative/dotted identities, the recorded base itself, paths outside
+        // the recorded base and control records are handled as documented.
+        assert_eq!(
+            facts[4],
+            Record::Agent {
+                name: "a".to_string(),
+                path: ".opencode/agents/a.md".to_string(),
+                start_line: 1,
+                end_line: 2,
+            }
+        );
+        assert_eq!(
+            facts[5],
+            Record::Module {
+                fqn: "apg.ingest".to_string()
+            }
+        );
+        assert_eq!(
+            facts[6],
+            Record::Module {
+                fqn: "/new/wt".to_string()
+            }
+        );
+        assert_eq!(repo_relative_identity(new, "/new/wt"), "");
+        assert_eq!(
+            facts[7],
+            Record::File {
+                path: "/other/repo/x.go".to_string(),
+                parent: String::new(),
+                start_line: 1,
+                end_line: 2,
+            }
+        );
+        assert_eq!(
+            facts[8],
+            Record::LangSwitch {
+                language: "md".to_string()
+            }
+        );
+    }
+
+    /// A C++ base-fused identity (`/base.Ns[.Sub…]`) is one path component:
+    /// re-anchoring preserves its `.Ns` tail under the new base so the module
+    /// and declaration parent still render the bare `cpp..Ns` root form.
+    #[test]
+    fn reanchor_facts_preserves_cpp_base_fused_identities() {
+        let old = Path::new("/old/repo");
+        let new = Path::new("/new/wt");
+        let mut facts = vec![
+            Record::Module {
+                fqn: "/old/repo.Ns.Sub".to_string(),
+            },
+            Record::Struct {
+                id: "n1".to_string(),
+                parent: "/old/repo.Ns.Sub".to_string(),
+                name: "Type".to_string(),
+                path: "/old/repo/x.cpp".to_string(),
+                start: 0,
+                end: 1,
+                start_line: 1,
+                end_line: 2,
+            },
+        ];
+        reanchor_facts(&mut facts, old, new);
+        let Record::Module { fqn } = &facts[0] else {
+            panic!("expected module");
+        };
+        assert_eq!(fqn, "/new/wt.Ns.Sub");
+        assert_eq!(
+            root_module_fqn("cpp", fqn, new),
+            root_module_fqn("cpp", "/old/repo.Ns.Sub", old)
+        );
+        assert_eq!(root_module_fqn("cpp", fqn, new), "cpp..Ns.Sub");
+        let Record::Struct { parent, path, .. } = &facts[1] else {
+            panic!("expected struct");
+        };
+        assert_eq!(parent, "/new/wt.Ns.Sub");
+        assert_eq!(root_module_fqn("cpp", parent, new), "cpp..Ns.Sub");
+        assert_eq!(path, "/new/wt/x.cpp");
+        assert_eq!(repo_relative_identity(new, path), "x.cpp");
+        // A path exactly at the recorded base rewrites to the current base.
+        let mut base_fact = vec![Record::Module {
+            fqn: "/old/repo".to_string(),
+        }];
+        reanchor_facts(&mut base_fact, old, new);
+        let Record::Module { fqn } = &base_fact[0] else {
+            panic!("expected module");
+        };
+        assert_eq!(fqn, "/new/wt");
+        assert_eq!(root_module_fqn("cpp", fqn, new), "cpp.");
+    }
+
+    /// A same-base stream, or either empty base (the pass-through sentinel),
+    /// leaves every fact untouched.
+    #[test]
+    fn reanchor_facts_is_a_no_op_for_same_or_empty_base() {
+        let facts = vec![
+            Record::Module {
+                fqn: "/repo.Ns".to_string(),
+            },
+            Record::File {
+                path: "/repo/a/a.go".to_string(),
+                parent: "/repo/docs".to_string(),
+                start_line: 1,
+                end_line: 2,
+            },
+        ];
+        let mut same = facts.clone();
+        reanchor_facts(&mut same, Path::new("/repo"), Path::new("/repo"));
+        assert_eq!(same, facts);
+        let mut empty_from = facts.clone();
+        reanchor_facts(&mut empty_from, Path::new(""), Path::new("/new/wt"));
+        assert_eq!(empty_from, facts);
+        let mut empty_to = facts.clone();
+        reanchor_facts(&mut empty_to, Path::new("/repo"), Path::new(""));
+        assert_eq!(empty_to, facts);
+    }
+
     /// A canonical cross-file edge
     /// endpoint and the declaration parent render the SAME rooted C++ FQN at
     /// both boundaries — a base-level endpoint (`/x/base.Name`,

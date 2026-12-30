@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "apg-version-mismatch-rescans-every-language",
+  "body": "An `apg_version` mismatch between a stored record and the running binary targets every language, so an upgrade forces a full re-scan at the next scan.",
+  "properties": {
+    "feature": "scan-write-through-fact-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.frontend-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.language-spawn-selection",
+      "properties": {}
+    }
+  ]
+}

@@ -319,6 +319,41 @@
       "kind": "requires",
       "target": "requirements.requirement.language-fact-set-invariants-are-unit-and-int-tested",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.fact-store-holds-standard-facts-per-language",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scanner-globs-are-the-single-claim-authority",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-runs-no-warm-prelude-or-completeness-probe",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-pipeline-has-no-splice-or-record-from-graph",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.fact-store-drops-retired-unit-and-body-tables",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-pipeline-drops-retired-cache-machinery",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.retired-model-tests-deleted-or-rewritten",
+      "properties": {}
     }
   ],
   "in": []

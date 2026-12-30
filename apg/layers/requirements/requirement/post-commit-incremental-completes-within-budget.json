@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "post-commit-incremental-completes-within-budget",
-  "body": "A post-commit incremental scan of this repository completes within fifteen seconds: only the frontends of changed-file or incomplete-fact-set languages spawn, and the scan assembles the full graph from the fact store and bulk-loads it.",
+  "body": "A post-commit incremental scan of this repository completes within fifteen seconds: only the frontends of changed-file languages spawn, and the scan assembles the full graph from the fact store and bulk-loads it.",
   "properties": {
     "feature": "scan-performance"
   },

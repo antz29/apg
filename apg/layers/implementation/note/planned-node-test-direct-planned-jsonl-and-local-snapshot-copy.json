@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "planned-node-test-direct-planned-jsonl-and-local-snapshot-copy",
+  "body": "The phase-11 `write_through_planned_node_realizes_from_stored_facts_when_stream_skipped` test seeds `apg/.trans/plan/planned.jsonl` directly with `apg::specs::write_jsonl` (the same `Record::PlannedNode` records `apg plan planned add` writes) rather than driving the `apg plan planned add` CLI, because the parity fixture has no project registry/worktree; it also duplicates `every_table_snapshot` locally (a copy of task-1's test-local helper) rather than extracting it, to avoid modifying task-1's test. Limits: the test is coupled to the plan-store path and planned-record shape, and the snapshot helper exists in two copies. Upgrade by driving the CLI if the parity fixture gains a plan store/worktree, by extracting a shared `every_table_snapshot` helper if a third table-parity test is added, and whenever the plan-store path or planned-record shape changes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.e2e.write_through_planned_node_realizes_from_stored_facts_when_stream_skipped",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

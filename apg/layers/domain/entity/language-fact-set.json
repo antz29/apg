@@ -2,14 +2,14 @@
   "layer": "domain",
   "type": "entity",
   "name": "language-fact-set",
-  "body": "One language's current fact set in the shared fact store: its file units, module scaffolding and refs, replaced wholesale by a scanner run for that language and judged complete as a whole.",
+  "body": "One stream's current fact set in the shared fact store: its standard scanner facts as emitted, replaced wholesale by a successful scanner run and read whole at ingest.",
   "properties": {
     "kind": "entity"
   },
   "out": [
     {
       "kind": "contains",
-      "target": "domain.value.fact-set-completeness",
+      "target": "domain.value.standard-fact-set",
       "properties": {}
     }
   ],

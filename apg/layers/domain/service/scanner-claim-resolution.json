@@ -1,0 +1,71 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "scanner-claim-resolution",
+  "body": "The capability that reads each installed scanner's `--list-globs` declaration as the sole path-to-stream authority, validates the claims including duplicate `language` ids, and routes each path to its explicit or residual stream.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scanner-globs-are-the-single-claim-authority",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scanner-declaration-carries-globs-residual-version-and-triggers",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.overlapping-explicit-claims-are-reported",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.residual-stream-claims-unmatched-paths",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.uninstalled-language-files-fall-to-residual",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.scanner-claim",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.claim-glob-dialect-and-direct-child-flag",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stream-version-is-the-scanners-package-version",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.duplicate-language-id-is-a-declaration-error",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.scanner-claim-resolution",
+      "properties": {}
+    }
+  ]
+}

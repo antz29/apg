@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "failing-frontend-keeps-stale-facts-and-exits-non-zero",
+  "body": "This failing-frontend parity test pins the stale-facts contract: a spawned-but-failed frontend is skipped, its last successful record and fact set stay whole in the store, `db.lbug` rebuilds from the store (the failed language's stored facts present, its partial output absent, other changed streams' updates landed), `cmd_scan` exits non-zero naming the failed language(s) with `stderr` saying `frontend(s) failed to scan (stale facts kept): <lang>`, and the next scan targets and retries the failed language alone. If `cmd_scan`'s failure aggregation ever changes to exit 0, this test's `!status.success()` assertion and its `stderr` stale-facts check must change with it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.e2e.a_failing_frontend_is_skipped_and_reported_while_the_remaining_languages_still_graph",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

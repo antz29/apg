@@ -69,6 +69,26 @@
       "kind": "requires",
       "target": "requirements.requirement.changelog-history-keeps-scratch-tracker-mentions",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scanner-declaration-carries-globs-residual-version-and-triggers",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.apg-version-mismatch-rescans-every-language",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.claim-glob-dialect-and-direct-child-flag",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stream-version-is-the-scanners-package-version",
+      "properties": {}
     }
   ],
   "in": []

@@ -305,9 +305,12 @@ struct Args {
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     // `--list-globs`: declare this frontend's claim without scanning.
     if argv.len() == 1 && argv[0] == "--list-globs" {
-        println!(
-            "{{\"streams\":[{{\"language\":\"bicep\",\"globs\":[\"*.bicep\",\"*.bicepparam\"],\"residual\":false}}]}}"
+        let json = concat!(
+            r#"{"streams":[{"language":"bicep","globs":["*.bicep","*.bicepparam"],"residual":false,"triggers":[],"version":""#,
+            env!("CARGO_PKG_VERSION"),
+            r#"","direct-child":false}]}"#
         );
+        println!("{json}");
         std::process::exit(0);
     }
     let Some((root, rest)) = argv.split_first() else {

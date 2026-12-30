@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "fact-store-is-the-scan-fact-boundary",
+  "body": "The shared fact store is the one boundary between a scanner run and ingest: the scan driver writes each clean stream's record and fact set there, and ingest reads every stream's stored fact set from it, with no record-from-graph and no splice.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

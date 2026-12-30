@@ -1190,27 +1190,28 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
-    // One status collection threads the delta (phase-05 task-8)
+    // One status collection threads the snapshot file map
     // ------------------------------------------------------------------
 
-    /// One captured [`StatusCollection`] threads the delta: on a fixed
-    /// full-state fixture (a committed rename beside a worktree addition, a
-    /// worktree deletion of a tracked file and a worktree modification) the
-    /// delta computed through the collection-fed entry equals the standalone
-    /// [`apg::delta::compute`] — and both equal a hard-coded golden [`Delta`]
-    /// pinning today's added/removed/modified/renamed output. The
-    /// collection-fed entry takes the `&StatusCollection` itself (no
-    /// `StatusSource` argument); the closing arm proves it consumes that
-    /// captured state rather than re-walking status — after the tree gains
-    /// ANOTHER untracked file the already-captured collection still yields the
-    /// golden delta, while a fresh standalone capture sees the new addition.
+    /// One captured [`StatusCollection`] threads the snapshot file map: on a
+    /// fixed full-state fixture (a committed rename beside a worktree
+    /// addition, a worktree deletion of a tracked file and a worktree
+    /// modification) the file-map entries [`Manifest::from_status`] builds
+    /// from the collection equal the standalone [`Manifest::build`]
+    /// reference — and both equal a hard-coded golden file map pinning
+    /// today's path -> blob-OID output. The collection-fed entry takes the
+    /// `&StatusCollection` itself (no `StatusSource` argument); the closing
+    /// arm proves it consumes that captured state rather than re-walking
+    /// status — after the tree gains ANOTHER untracked file the
+    /// already-captured collection still yields the golden file map, while a
+    /// fresh standalone build sees the new addition.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
     fn one_status_collection_threads_a_delta_equal_to_the_standalone_golden() {
-        use apg::delta::{Delta, compute, compute_with_status};
-        use std::collections::BTreeSet;
+        use apg::cache::{Manifest, blob_oid_of_bytes};
+        use std::collections::{BTreeMap, BTreeSet};
 
-        let repo = fixture_repo("delta-one-collection");
+        let repo = fixture_repo("manifest-one-collection");
         let git = git2_repo(&repo);
 
         // Fixed full-state base: one file to modify, one to delete in the
@@ -1218,10 +1219,10 @@ mod e2e {
         repo.write("base/keep.txt", "keep\n");
         repo.write("base/remove.txt", "remove\n");
         repo.write("base/rename-old.txt", "rename me\n");
-        let base = repo.commit_all("base files");
+        repo.commit_all("base files");
 
-        // A COMMITTED rename, detected on the diff half (status rename
-        // detection stays off): identical bytes at the new path.
+        // A COMMITTED rename (status rename detection stays off): identical
+        // bytes at the new path.
         let old = std::fs::read(repo.root.join("base/rename-old.txt")).unwrap();
         std::fs::remove_file(repo.root.join("base/rename-old.txt")).unwrap();
         std::fs::write(repo.root.join("base/rename-new.txt"), old).unwrap();
@@ -1250,49 +1251,66 @@ mod e2e {
             "the one capture must carry exactly the working-tree half"
         );
 
-        // The collection-fed delta and the standalone one-collection reference.
-        let threaded = compute_with_status(&repo.root, &base, &collection)
-            .expect("the collection-fed delta must compute");
-        let standalone = compute(&repo.root, &base).expect("the standalone delta must compute");
+        // The collection-fed manifest and the standalone Manifest::build
+        // reference yield the same file-map entries.
+        let threaded = Manifest::from_status(&repo.root, &collection);
+        let standalone = Manifest::build(&repo.root);
         assert_eq!(
-            threaded, standalone,
-            "the collection-threaded delta must equal the standalone capture"
+            threaded.entries, standalone.entries,
+            "the collection-fed file map must equal the standalone build"
         );
 
-        // The hard-coded golden Delta for this fixed fixture: today's output,
-        // working-tree-wins normalization included.
-        let golden = Delta {
-            added: BTreeSet::from(["added.txt".to_string()]),
-            modified: BTreeSet::from(["base/keep.txt".to_string()]),
-            removed: BTreeSet::from(["base/remove.txt".to_string()]),
-            renamed: vec![(
-                "base/rename-old.txt".to_string(),
+        // The hard-coded golden file map for this fixed fixture: the seed's
+        // `.gitignore` and `apg/config.json` (hashed from their seeded bytes,
+        // so the binary-managed version does not pin this golden), the
+        // untracked addition, the modified tracked file's new content
+        // identity, and the committed rename at its new path; the deleted
+        // tracked file and the rename's old path are absent.
+        let fixture_oid =
+            |rel: &str| blob_oid_of_bytes(&std::fs::read(repo.root.join(rel)).unwrap());
+        let golden = BTreeMap::from([
+            (".gitignore".to_string(), fixture_oid(".gitignore")),
+            ("added.txt".to_string(), blob_oid_of_bytes(b"added\n")),
+            (
+                "apg/config.json".to_string(),
+                fixture_oid("apg/config.json"),
+            ),
+            (
+                "base/keep.txt".to_string(),
+                blob_oid_of_bytes(b"keep, modified\n"),
+            ),
+            (
                 "base/rename-new.txt".to_string(),
-            )],
-        };
+                blob_oid_of_bytes(b"rename me\n"),
+            ),
+        ]);
         assert_eq!(
-            threaded, golden,
-            "the threaded delta must match the hard-coded golden Delta"
+            threaded.entries, golden,
+            "the collection-fed entries must match the hard-coded golden file map"
         );
         assert_eq!(
-            standalone, golden,
-            "the standalone delta must match the same hard-coded golden Delta"
+            standalone.entries, golden,
+            "the standalone build entries must match the same hard-coded golden file map"
         );
 
         // No second status walk: a later untracked file is invisible to the
-        // already-captured collection (compute_with_status has no source to
-        // capture from), while a fresh standalone capture sees it.
+        // already-captured collection (Manifest::from_status has no source to
+        // capture from), while a fresh standalone build sees it.
         repo.write("late.txt", "late\n");
-        let threaded_stale = compute_with_status(&repo.root, &base, &collection)
-            .expect("the stale collection still computes");
+        let threaded_stale = Manifest::from_status(&repo.root, &collection);
         assert_eq!(
-            threaded_stale, golden,
+            threaded_stale.entries, golden,
             "the collection-fed entry consumes the passed collection, never a fresh walk"
         );
-        let fresh = compute(&repo.root, &base).expect("a fresh standalone delta computes");
+        let fresh = Manifest::build(&repo.root);
         assert!(
-            fresh.added.contains("late.txt"),
-            "a fresh standalone capture must see the later untracked file: {fresh:?}"
+            fresh.entries.contains_key("late.txt"),
+            "a fresh standalone build must see the later untracked file: {:?}",
+            fresh.entries
+        );
+        assert_ne!(
+            fresh.entries, golden,
+            "a fresh standalone build must not still yield the stale golden file map"
         );
         testutil::remove(&repo);
     }

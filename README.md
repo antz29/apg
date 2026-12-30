@@ -39,13 +39,16 @@ Scanner (per language / structural) → Rust ingestor → apg/.trans/db.lbug
   TypeScript compiler, or Roslyn); C++ is heuristic (tree-sitter), and
   unresolvable refs become
   `UnresolvedTarget` nodes rather than guessed FQNs.
-- **Multi-language codebases in one graph** — a scan spawns only the installed
-  frontends its per-language selection names: a changed-tree scan runs the
-  frontends of the changed languages (the manifest diff union the git delta), a
-  first or `--force` scan the present-file languages, and a warm-complete hit
-  none; skipped languages' facts survive from the fact store. Their graphs merge
-  into a single `apg/.trans/db.lbug` (a Go backend + TS frontend repo is one
-  database, not two).
+- **Multi-language codebases in one graph** — every installed scanner declares
+  its claim through `--list-globs` (`language`, `globs`, `residual`, `triggers`,
+  `version`, `direct-child`) and the core keeps no per-language taxonomy: a scan
+  targets a stream when its file map differs from its stored record, a trigger
+  path changed, or its `apg_version`/`scanner_version`/`config_digest` differs
+  (or it has no record), runs only the target streams' scanners, and writes each
+  clean stream's record and fact set through to the shared fact store in one
+  transaction; every skipped stream's stored facts are used as-is. The assembled
+  graph merges every stream into a single `apg/.trans/db.lbug` (a Go backend + TS
+  frontend repo is one database, not two).
 - **Everything is included** — tests, generated, and vendored code are scanned;
   filter by `code_type` (`src`, `test`, `generated`, `external`, and the
   structural `config`/`docs`) in queries.
@@ -327,18 +330,37 @@ opencode **v2** only — the `~/.config/opencode/` layout and the
 ### 2. `apg scan [dir] [options]`
 
 Runs the pipeline for the project in `dir` (default: current directory). There
-is no runtime source filter, and a scan spawns only the installed frontends its
-**per-language spawn rule** selects: a changed-tree scan spawns the frontends of
-the changed languages (the changed-language set is the manifest diff union the
-git delta), a first or `--force` scan the present-file languages, and a
-warm-complete hit none. A skipped language's facts survive the scan from the
-fact store, so the assembled graph keeps every skipped language's nodes and
-edges. The spawned frontends' graphs merge into one `apg/.trans/db.lbug` (a Go
-backend + TS frontend repo is one database, not two). A scan includes the
-bundled structural streams when `structfrontend` is installed, and every
-`.opencode/agents/` definition when `agentfrontend` is installed — the
-definitions landing as `Agent` nodes. Each frontend self-walks the base tree
-and claims the files its declared globs match; PowerShell claims
+is no runtime source filter. The scan is **claim-driven and write-through**:
+each installed scanner declares its claim through `--list-globs` — its
+`language` id, `globs`, `residual` flag, `triggers`, `version` and
+`direct-child` flag — and the core keeps no per-language taxonomy. A duplicate
+language id refuses the scan naming the clashing scanners; an overlapping
+explicit claim is reported as a visible conflict line, never a silent double
+claim. After the filtered current-tree snapshot (the built-in prunes and the
+config `ignore` list applied before any claim glob matches) and the
+code > agent > explicit structural > residual ownership resolution, a stream is
+a scan target when its file map differs from its stored record, a `triggers`
+path changed, or its `apg_version`, `scanner_version` or `config_digest` (the
+digest of that stream's own `frontends.<id>` options, never the global `ignore`
+list) differs — or it has no record. Only the target streams' scanners run; each
+clean stream's record (`apg_version`, `scanner_version`, `git_sha`,
+`config_digest`, `scanned_at`, file map, trigger map, identity base) and its
+standard fact set are written through to the shared fact store
+(`<git-common-dir>/apg/facts.db`) in one transaction, replacing that stream
+wholesale and leaving every other stream untouched. A stream whose scanner
+fails (non-zero exit or an unparseable line) writes nothing: it keeps its last
+successful record and facts, is reported as a stale language
+(a `[scan] WARNING: language <id> is stale — …` line), and fails the scan with a
+non-zero exit — the next scan retries it because its stored record still
+diverges. Ingest reassembles the full graph from every stored stream's fact set
+(with a `lang_switch` per stream) plus the authored `apg/layers/**` node files,
+then performs one full bulk load, so a skipped stream's nodes and edges survive
+from the store. The spawned frontends' graphs merge into one
+`apg/.trans/db.lbug` (a Go backend + TS frontend repo is one database, not two).
+A scan includes the bundled structural streams when `structfrontend` is
+installed, and every `.opencode/agents/` definition when `agentfrontend` is
+installed — the definitions landing as `Agent` nodes. Each frontend self-walks
+the base tree and claims the files its declared globs match; PowerShell claims
 `.ps1`/`.psm1`/`.psd1`, Terraform claims
 `.tf`/`.tfvars`/`.tf.json`/`.tfvars.json`/`.tofu`/`.tofu.json`/`.tftest.hcl`/
 `.tofutest.hcl`/`.terraform.lock.hcl` and Bicep claims `.bicep`/`.bicepparam`,
@@ -354,9 +376,20 @@ positional blacklist; to exclude paths, list them in `ignore` (see
 apg scan
 apg scan /path/to/project                 # scan a project other than the cwd
 apg scan --no-progress                    # silence the live progress stream
-apg scan --force                          # true rebuild: discard db.lbug, bypass the fast path and fact cache, re-run the present-file languages' frontends (sources and apg/layers untouched)
+apg scan --force                          # true rebuild: discard db.lbug, bypass the unchanged-tree fast path and store reuse, re-run every present stream's frontend (sources and apg/layers untouched)
 apg scan --durable                        # durable read-side barrier before the scan's database work
 ```
+
+The **unchanged-tree fast path** skips every frontend and rebuilds nothing: when
+the pre-scan `db.lbug`'s recorded content identity matches the tree exactly and
+no stream in play targets on a diverging stored record, the scan reuses
+`db.lbug` and returns. `--force` is a true rebuild: it discards `db.lbug` (with
+its `wal`/`shm` sidecars) before scanning and marks every stream in play
+targeted, bypassing both the unchanged-tree fast path and store reuse, so the
+present streams' frontends re-run rather than assembling from recorded facts;
+the shared fact store is never removed (its per-stream records and facts are
+replaced as each target scanner succeeds), and `apg/layers/**` and the scanned
+sources are left untouched.
 
 `--durable` (boolean, default false; `--durable=false` opts out) is a durable
 read-side barrier: it waits behind every earlier pending write's durable step
@@ -395,7 +428,7 @@ system of record at rest):
 
 | File | Contents |
 |---|---|
-| `db.lbug` | Derived LadybugDB graph index, rebuilt by a scan from `apg/layers/**` and the scanned code (queryable) |
+| `db.lbug` | Derived LadybugDB graph index, rebuilt by a scan from the shared fact store's per-stream fact sets and the `apg/layers/**` node files (queryable) |
 | `apg-frontend.log` | Full scanner + ingestor log |
 
 ### 3. `apg query [--json] [--durable] "<cypher>"`
@@ -984,9 +1017,11 @@ Durable item files are tracked; `apg init`, `apg upgrade` and
 `apg project start`'s self-heal keep the flag, the `.gitignore` entry and the
 tracked set matched to the mode.
 In both modes item markdown is never graphed: the tool-owned top-level `apg/`
-layout is pruned config-independently by the ingestor (`under_apg_layout`) and
-the structural warm pass (`tool_owned_layout`), and the scaffold adds no scan
-`ignore` pattern. The `apg backlog` verbs rewrite the item file and re-derive the
+layout is pruned config-independently — the filtered snapshot's built-in prunes
+drop it before any claim glob matches (`is_builtin_prune`), the ingestor drops
+any remaining `apg/` record (`under_apg_layout`), and `structfrontend` skips it
+at the scan root — and the scaffold adds no scan `ignore` pattern. The `apg
+backlog` verbs rewrite the item file and re-derive the
 disposable `apg/.trans/backlog.db` index; in durable mode they leave the commit
 to you (the project-lifecycle helpers below commit their own item change).
 
@@ -1150,11 +1185,11 @@ The COBOL frontend reads `dialect` (`cobol85` default; `cobol2002`,
 `cobol2014`, `ibm`; `cobol2023` refused) and `copy-path` (a list of copybook
 search directories, resolved against the scan root when relative). The Rust
 frontend reads `build-scripts` (a boolean; `false` skips cargo build scripts and
-the proc-macro server). A frontend ignores keys it does not know. The whole
-`frontends` map is folded into the scan's reuse identity, so changing any option
-invalidates the cached facts and re-runs every present-file language's
-frontend. The scanner-side contract is
-[SCANNER.md](SCANNER.md).
+the proc-macro server). A frontend ignores keys it does not know. Each stream's
+`config_digest` is the digest of that stream's own `frontends.<id>` object, so
+changing an option re-targets that stream and re-runs its scanner on the next
+scan, leaving every other stream's record untouched. The scanner-side contract
+is [SCANNER.md](SCANNER.md).
 
 ### Cache materialisation at project start
 

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "fact-store-persistence",
-  "body": "The capability that replaces each scanned language's fact set wholesale in one redb write transaction, drops its superseded entries, spares every other language, keeps per-worktree refs and scan records, and collects unreachable bodies.",
+  "body": "The capability that replaces a stream's record and standard fact set in the shared fact store in one transaction after its scanner exits zero, dropping superseded facts, sparing other languages, and leaving a failed scanner's last facts whole.",
   "properties": {},
   "out": [
     {
@@ -12,32 +12,7 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.fact-body-addressed-by-encoded-digest",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.fact-format-change-rebuilds-the-store",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.fact-manifests-are-per-worktree",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.fact-reuse-is-oid-only",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.fact-scan-writes-an-intent-row",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.fact-store-collected-by-reachability",
       "properties": {}
     },
     {
@@ -48,16 +23,6 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.legacy-fact-directory-is-deleted-once",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.scan-fact-commit-is-one-transaction",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.scaffolding-record-replaced-when-incomplete",
       "properties": {}
     },
     {
@@ -98,6 +63,46 @@
     {
       "kind": "writes",
       "target": "domain.entity.language-fact-set",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.fact-store-holds-standard-facts-per-language",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.fact-store-records-are-repo-shared",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.failed-scanner-keeps-last-successful-facts",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.successful-scanner-writes-record-and-facts-in-one-transaction",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.language-record",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.fact-store-drops-retired-unit-and-body-tables",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.retired-model-tests-deleted-or-rewritten",
       "properties": {}
     }
   ],

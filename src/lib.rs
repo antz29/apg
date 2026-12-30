@@ -14,11 +14,9 @@ pub mod bicep;
 pub mod cache;
 pub mod classify;
 pub mod cleanup;
-pub mod delta;
 pub mod frontends;
 pub mod git;
 pub mod graph;
-pub mod incremental;
 pub mod ingest;
 pub mod install;
 pub mod layers;
@@ -37,16 +35,17 @@ pub mod scan;
 pub mod schema;
 pub mod session;
 pub mod session_cmd;
+pub mod snapshot;
 pub mod spec_conflict;
 pub mod spec_lint;
 pub mod spec_merge;
 pub mod specs;
 pub mod stamp_cmd;
+pub mod targeting;
 pub mod terraform;
 pub mod testutil;
 pub mod timing;
 pub mod version_gate;
-pub mod warm;
 
 // The cohesive submodules above are re-exported here so the crate-root surface
 // every integration crate and test tier reaches (`apg::<name>`) stays at the
@@ -56,7 +55,6 @@ pub use install::*;
 pub use logging::*;
 pub use query::*;
 pub use scan::*;
-pub use warm::*;
 
 // The genuinely crate-only entry points, re-exported at crate visibility (they
 // are reached by `src/main.rs`'s dispatch and by sibling modules as
@@ -91,11 +89,15 @@ USAGE:
                               re-install the opencode suite + agents, heal the
                               backlog layout and refresh the main registry row,
                               then make one commit on the default branch
-  apg scan [dir] [options]    Scan a project, spawning only the installed
-                               frontends of changed languages (a first or
-                               --force scan: the present-file languages; a
-                               warm-complete hit: none) over the base tree;
-                               writes apg/.trans/db.lbug
+  apg scan [dir] [options]    Scan a project write-through: each stream is
+                               targeted (its frontend spawns) when its stored
+                               record diverges (filtered file-map diff, trigger
+                               baseline, scanner version or frontend config
+                               digest) or it has no record; unchanged current
+                               streams are served from their stored fact set
+                               with zero frontend spawn; --force discards
+                               db.lbug and re-runs the present-file streams'
+                               frontends; writes apg/.trans/db.lbug
   apg query [--json] [--durable] \"<cypher>\"
                                Run a read-only Cypher query against
                                apg/.trans/db.lbug (found by walking up from
@@ -274,11 +276,11 @@ USAGE:
   apg --help                  Show this help
 
 SCAN OPTIONS:
-  Each scan spawns per language: a changed-tree scan spawns only the installed
-  frontends whose language owns a changed, added or removed file — the
-  changed-language target set plus removed files, in one spawn round;
-  a first or forced scan spawns the present-file languages;
-  a warm-complete hit spawns none.
+  Each scan is write-through per stream: a stream is targeted — its frontend
+  spawns — when its per-stream stored record diverges (a file-map diff, a
+  trigger-baseline change, a scanner-version or config-digest change, or an apg
+  version change) or it has no record; unchanged current streams are served
+  from their stored fact set with zero frontend spawn.
   Every installed frontend, once spawned, scans the whole base tree its
   declared globs claim; the only exclusions are the built-in prunes (.git,
   target, node_modules, .worktrees) and the apg/config.json `ignore` list.

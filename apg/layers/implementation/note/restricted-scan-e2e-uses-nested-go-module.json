@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "restricted-scan-e2e-uses-nested-go-module",
-  "body": "`restricted_scan_prunes_feedback_for_a_deleted_target` builds a nested Go module (`a/go.mod`) inside the scratch repository's subdirectory because the Go frontend discovers modules only under its scan root: a restricted scan of a Go package with only a parent go.mod yields no structs, so the departed target would never be seeded in the baseline graph. It also runs the baseline with `--force` to bypass the whole-root scan row seeded by `apg project start`. Upgraded when the Go frontend resolves a parent module from a subdirectory scan root or the fixture seeds the baseline without a force scan.",
+  "body": "`restricted_scan_prunes_feedback_for_a_deleted_target` builds `a/drop.go` and `a/keep.go` as a package of the root `scratch` module (no nested `a/go.mod`): the scan runs its frontends at the git-toplevel identity base, so the files carry `go.scratch/a.Alpha` and `go.scratch/a.Keep`. It runs the baseline with `--force` to bypass the whole-root scan row seeded by `apg project start`. Limit: a root `go.mod` beside a nested `go.mod` module without a `go.work` is not discovered by the Go frontend (`discoverModules` uses `go list -m -json all` when it returns any in-root module and falls back to `discoverNestedModules` only otherwise); filed as backlog defect `go-frontend-discovers-nested-modules-under-root-module`. Upgraded when the fixture can nest `a/go.mod` again once that discovery merges the nested walk with the go-list modules.",
   "properties": {},
   "out": [
     {

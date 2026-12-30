@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "standard-fact-set",
+  "body": "One stream's standard scanner facts as emitted — its module, file, struct, function and edge records — held whole and replaced wholesale by a successful scanner run.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.language-fact-set",
+      "properties": {}
+    }
+  ]
+}

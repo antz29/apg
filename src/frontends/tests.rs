@@ -227,12 +227,9 @@ mod unit {
     }
 
     /// The per-language spawn verdict is a pure decision table over the
-    /// language's target set and the warm-complete flag: a warm-complete hit
-    /// skips every language, a target language spawns, an unchanged language
-    /// skips, and a present-file language spawns on a first or forced scan
-    /// (the caller passes `present_languages` as the target set). The `js`
-    /// bucket compares as `ts`, so a `js` scan and a `ts` target name the same
-    /// language.
+    /// per-stream target set: a stream in the target set spawns, a stream
+    /// outside it is unchanged and skips. The `js` bucket compares as `ts`, so
+    /// a `js` scan and a `ts` target name the same stream.
     #[test]
     fn spawn_verdict_is_a_pure_decision_table() {
         use std::collections::BTreeSet;
@@ -241,139 +238,92 @@ mod unit {
         };
 
         let targets = set(&["rust"]);
-        // Warm-complete skips every language, target or not.
-        for language in ["rust", "go", "ts", "misc"] {
+        // A stream in the target set spawns.
+        assert!(
+            should_spawn_language("rust", &targets),
+            "a target stream spawns"
+        );
+        // A stream outside the target set is unchanged and skips.
+        for language in ["go", "ts", "misc"] {
             assert!(
-                !should_spawn_language(language, &targets, true),
-                "a warm-complete hit is a reuse, not a scan: {language} must not spawn"
+                !should_spawn_language(language, &targets),
+                "an unchanged stream {language} is skipped"
             );
         }
-        // A language in the target set spawns.
+        // The bucket compares `js` as `ts`, so a `ts` target spawns a `js`
+        // stream and a `js` stream is unchanged against a non-ts target set.
         assert!(
-            should_spawn_language("rust", &targets, false),
-            "a target language spawns on a changed-tree scan"
-        );
-        // An unchanged language outside the target set skips.
-        assert!(
-            !should_spawn_language("go", &targets, false),
-            "an unchanged language is skipped"
-        );
-        // The bucket compares `js` as `ts`, so a `ts` target spawns a `js` scan
-        // and a `js` scan is unchanged against a non-ts target set.
-        assert!(
-            should_spawn_language("js", &set(&["ts"]), false),
-            "a js scan lands in the ts bucket"
+            should_spawn_language("js", &set(&["ts"])),
+            "a js claim lands in the ts artifact bucket"
         );
         assert!(
-            !should_spawn_language("js", &targets, false),
-            "a js scan is unchanged when ts is not a target"
+            !should_spawn_language("js", &targets),
+            "a js claim is unchanged when ts is not a target"
         );
-        // A present-file language spawns on a first or forced scan: the caller
-        // passes `present_languages` as the target set, with no files read.
-        let present: Vec<String> = ["src/main.rs", "src/app.js"]
-            .iter()
-            .map(|p| p.to_string())
-            .collect();
-        let present_targets = present_languages(present.iter());
+        // Structural stream ids are distinct claims of one artifact: a target
+        // stream spawns its own stream and no sibling structural stream.
         assert!(
-            should_spawn_language("rust", &present_targets, false),
-            "a present-file language spawns on a first or forced scan"
+            should_spawn_language("json", &set(&["json"])),
+            "the targeted json stream spawns"
         );
         assert!(
-            should_spawn_language("ts", &present_targets, false),
-            "a present `.js` file selects the ts bucket, so ts spawns"
-        );
-        assert!(
-            !should_spawn_language("go", &present_targets, false),
-            "a language with no present file skips on a first or forced scan"
-        );
-        assert!(
-            !should_spawn_language("rust", &present_targets, true),
-            "a warm-complete hit still skips a present-file language"
+            !should_spawn_language("yaml", &set(&["json"])),
+            "a sibling structural stream does not share the json bucket"
         );
     }
 
-    /// The changed and present language sets union the manifest claim: a
-    /// changed/removed path set maps each path through `language_of` plus
-    /// `manifest_language`, bucketed by `language_bucket`, and the present-file
-    /// set maps the same way for a first or forced scan. A manifest selects both
-    /// its claimed frontend's language and its own structural stream, an
-    /// ordinary path only its `language_of` stream, and an unclaimed path stays
-    /// residual.
+    /// The claim stream bucket is the installed scanner artifact the claim
+    /// belongs to: the two unified JS/TS ids (`ts` and `js`) share the `ts`
+    /// bucket, while every other claim stream id is its own bucket — the
+    /// structural scanner's per-format streams included, each selected per
+    /// spawn by `--stream <id>`.
     #[test]
-    fn changed_and_present_languages_union_claims() {
-        use std::collections::BTreeSet;
-        let set =
-            |paths: &[&str]| -> BTreeSet<String> { paths.iter().map(|p| p.to_string()).collect() };
-        let expect = |languages: &[&str]| -> BTreeSet<String> {
-            languages.iter().map(|l| l.to_string()).collect()
-        };
-
-        // A changed or removed path set maps every path through `language_of`
-        // plus the manifest claim, bucketed and deduplicated.
-        let paths = set(&[
-            "src/main.go",
-            "go.mod",
-            "go.work",
-            "Cargo.toml",
-            "web/package.json",
-            "App.sln",
-            "App.csproj",
-            "Db.sqlproj",
-            "src/app.js",
-            "removed/old.py",
-            "x.unknown",
-        ]);
-        let expected = expect(&[
-            "go", "misc", "toml", "rust", "json", "ts", "sln", "csharp", "xml", "sql", "py",
-        ]);
-        assert_eq!(changed_languages(&paths), expected);
-
-        // The present-file set maps the same way for a first or forced scan.
-        assert_eq!(present_languages(paths.iter()), expected);
-
-        // Each manifest claim is additive beside its `language_of` stream.
+    fn language_bucket_groups_claim_streams_by_installed_artifact() {
+        assert_eq!(language_bucket("ts"), "ts");
         assert_eq!(
-            changed_languages(&set(&["go.mod"])),
-            expect(&["go", "misc"])
-        );
-        assert_eq!(
-            changed_languages(&set(&["Cargo.toml"])),
-            expect(&["rust", "toml"])
-        );
-        assert_eq!(
-            changed_languages(&set(&["package.json"])),
-            expect(&["ts", "json"])
-        );
-        assert_eq!(
-            changed_languages(&set(&["App.sln"])),
-            expect(&["csharp", "sln"])
-        );
-        assert_eq!(
-            changed_languages(&set(&["App.csproj"])),
-            expect(&["csharp", "xml"])
-        );
-        assert_eq!(
-            changed_languages(&set(&["Db.sqlproj"])),
-            expect(&["sql", "xml"])
+            language_bucket("js"),
+            language_bucket("ts"),
+            "js shares the ts artifact bucket"
         );
 
-        // An ordinary path selects only its `language_of` language, a `.js`
-        // path lands in the `ts` bucket, and an unclaimed path stays residual.
-        assert_eq!(changed_languages(&set(&["src/main.rs"])), expect(&["rust"]));
-        assert_eq!(changed_languages(&set(&["src/app.js"])), expect(&["ts"]));
-        assert_eq!(changed_languages(&set(&["x.unknown"])), expect(&["misc"]));
-
-        // A removed path selects the same language as the file when present.
-        assert_eq!(
-            changed_languages(&set(&["old/removed.py"])),
-            expect(&["py"])
-        );
-
-        // An empty path set selects no language at all.
-        let empty = BTreeSet::new();
-        assert!(changed_languages(&empty).is_empty());
-        assert!(present_languages(empty.iter()).is_empty());
+        let claim_streams = [
+            "go",
+            "java",
+            "cpp",
+            "rust",
+            "csharp",
+            "py",
+            "cobol",
+            "sql",
+            "ps",
+            "terraform",
+            "bicep",
+            "agent",
+            "md",
+            "sh",
+            "yaml",
+            "json",
+            "toml",
+            "xml",
+            "dockerfile",
+            "makefile",
+            "ini",
+            "sln",
+            "misc",
+        ];
+        let mut buckets = std::collections::BTreeSet::new();
+        buckets.insert("ts");
+        for stream in claim_streams {
+            assert_eq!(
+                language_bucket(stream),
+                stream,
+                "claim stream {stream} is its own bucket"
+            );
+            assert!(
+                buckets.insert(language_bucket(stream)),
+                "claim stream {stream} collides with another stream's bucket"
+            );
+        }
     }
 
     /// The base-set claim partition follows the code > agent > explicit
@@ -390,6 +340,9 @@ mod unit {
                 language: language.to_string(),
                 residual,
                 globs: globs.iter().map(|g| g.to_string()).collect(),
+                triggers: Vec::new(),
+                version: String::new(),
+                direct_child: false,
             }
         }
         let streams = vec![
@@ -426,6 +379,440 @@ mod unit {
         assert!(
             matches!(claim_owner("foo.bin", &[]), ClaimOwner::Unclaimed),
             "an empty stream slice claims nothing"
+        );
+    }
+
+    /// `claim_owner` routes through `claiming_stream`: precedence is
+    /// code > agent > explicit structural > residual regardless of stream
+    /// order, the residual claims only paths no explicit stream matches even
+    /// when its globs also match an explicit path, and the winning stream's
+    /// direct-child flag is honoured.
+    #[test]
+    fn claim_owner_routes_through_claiming_stream_precedence_and_residual() {
+        fn stream(language: &str, residual: bool, globs: &[&str]) -> DeclaredStream {
+            DeclaredStream {
+                language: language.to_string(),
+                residual,
+                globs: globs.iter().map(|g| g.to_string()).collect(),
+                triggers: Vec::new(),
+                version: String::new(),
+                direct_child: false,
+            }
+        }
+        let streams = vec![
+            stream("misc", true, &["*.md", "*.go", "*.bin"]),
+            stream("md", false, &["*.md"]),
+            DeclaredStream {
+                language: "agent".to_string(),
+                residual: false,
+                globs: vec![".opencode/agents/*".to_string()],
+                triggers: Vec::new(),
+                version: String::new(),
+                direct_child: true,
+            },
+            stream("go", false, &["*.go"]),
+        ];
+
+        assert_eq!(
+            claim_owner("main.go", &streams),
+            ClaimOwner::Code,
+            "a code claim outranks the residual `*.go` even when the residual is declared first"
+        );
+        assert_eq!(
+            claim_owner(".opencode/agents/x.md", &streams),
+            ClaimOwner::Agent,
+            "the agent claim outranks the explicit .md and residual claims"
+        );
+        assert_eq!(
+            claim_owner(".opencode/agents/nested/x.md", &streams),
+            ClaimOwner::Structural,
+            "the agent direct-child `*` never spans `/`, so a nested path falls to .md"
+        );
+        assert_eq!(
+            claim_owner("README.md", &streams),
+            ClaimOwner::Structural,
+            "an explicit structural format outranks the residual `*.md`"
+        );
+        assert_eq!(
+            claim_owner("data.bin", &streams),
+            ClaimOwner::Residual,
+            "the residual claims a path no explicit stream matches"
+        );
+        assert_eq!(
+            claim_owner("notes.txt", &streams),
+            ClaimOwner::Unclaimed,
+            "a path even the residual globs do not match is unclaimed"
+        );
+    }
+
+    /// The silent/warning classes stay pinned: code, agent and explicit
+    /// structural claims are silent, while the wildcard-only residual and the
+    /// unclaimed leftovers warn.
+    #[test]
+    fn claim_owner_silent_and_warning_classes() {
+        assert!(
+            ClaimOwner::Code.is_silent(),
+            "an explicit code claim is silent"
+        );
+        assert!(ClaimOwner::Agent.is_silent(), "the agent claim is silent");
+        assert!(
+            ClaimOwner::Structural.is_silent(),
+            "an explicit structural claim is silent"
+        );
+        assert!(
+            !ClaimOwner::Residual.is_silent(),
+            "the residual `*` leftover warns"
+        );
+        assert!(
+            !ClaimOwner::Unclaimed.is_silent(),
+            "a claimed-by-nobody leftover warns"
+        );
+    }
+
+    /// `claiming_stream` resolves a path to its owning stream by the
+    /// code > agent > explicit-structural > residual precedence, returning the
+    /// winning stream (not just the owner class), and `None` when no stream
+    /// matches.
+    #[test]
+    fn claiming_stream_resolves_by_precedence() {
+        fn stream(language: &str, residual: bool, globs: &[&str]) -> DeclaredStream {
+            DeclaredStream {
+                language: language.to_string(),
+                residual,
+                globs: globs.iter().map(|g| g.to_string()).collect(),
+                triggers: Vec::new(),
+                version: String::new(),
+                direct_child: false,
+            }
+        }
+        let streams = vec![
+            stream("go", false, &["*.go"]),
+            stream("agent", false, &[".opencode/agents/*"]),
+            stream("md", false, &["*.md"]),
+            stream("misc", true, &["*"]),
+        ];
+
+        assert_eq!(
+            claiming_stream("main.go", &streams).map(|s| s.language.as_str()),
+            Some("go"),
+            "a code claim outranks the residual `*`"
+        );
+        assert_eq!(
+            claiming_stream(".opencode/agents/x.md", &streams).map(|s| s.language.as_str()),
+            Some("agent"),
+            "the agent claim outranks the explicit .md format and the residual `*`"
+        );
+        assert_eq!(
+            claiming_stream("README.md", &streams).map(|s| s.language.as_str()),
+            Some("md"),
+            "an explicit structural format outranks the residual `*`"
+        );
+        assert_eq!(
+            claiming_stream("foo.bin", &streams).map(|s| s.language.as_str()),
+            Some("misc"),
+            "a path only the residual `*` claims resolves to the residual stream"
+        );
+        assert!(
+            claiming_stream("foo.bin", &[]).is_none(),
+            "an empty stream slice claims nothing"
+        );
+    }
+
+    /// The residual stream claims only paths no explicit stream matches, even
+    /// when its own globs also match an explicitly claimed path.
+    #[test]
+    fn claiming_stream_residual_claims_only_unmatched_paths() {
+        fn stream(language: &str, residual: bool, globs: &[&str]) -> DeclaredStream {
+            DeclaredStream {
+                language: language.to_string(),
+                residual,
+                globs: globs.iter().map(|g| g.to_string()).collect(),
+                triggers: Vec::new(),
+                version: String::new(),
+                direct_child: false,
+            }
+        }
+        let streams = vec![
+            stream("go", false, &["*.go"]),
+            stream("md", false, &["*.md"]),
+            stream("misc", true, &["*.md", "*.go", "*.bin"]),
+        ];
+        assert_eq!(
+            claiming_stream("main.go", &streams).map(|s| s.language.as_str()),
+            Some("go"),
+            "the residual `*.go` never overrides an explicit code claim"
+        );
+        assert_eq!(
+            claiming_stream("README.md", &streams).map(|s| s.language.as_str()),
+            Some("md"),
+            "the residual `*.md` never overrides an explicit structural claim"
+        );
+        assert_eq!(
+            claiming_stream("data.bin", &streams).map(|s| s.language.as_str()),
+            Some("misc"),
+            "an unmatched path the residual glob matches resolves to the residual stream"
+        );
+        assert!(
+            claiming_stream("notes.txt", &streams).is_none(),
+            "a path even the residual glob does not match is unclaimed"
+        );
+    }
+
+    /// Claim globs match case-insensitively on both the pattern and the path.
+    #[test]
+    fn claiming_stream_claim_globs_are_case_insensitive() {
+        fn stream(language: &str, globs: &[&str]) -> DeclaredStream {
+            DeclaredStream {
+                language: language.to_string(),
+                residual: false,
+                globs: globs.iter().map(|g| g.to_string()).collect(),
+                triggers: Vec::new(),
+                version: String::new(),
+                direct_child: false,
+            }
+        }
+        let streams = vec![stream("go", &["*.GO"]), stream("md", &["docs/*.md"])];
+        assert_eq!(
+            claiming_stream("src/main.go", &streams).map(|s| s.language.as_str()),
+            Some("go"),
+            "an upper-case glob matches a lower-case path"
+        );
+        assert_eq!(
+            claiming_stream("DOCS/Guide.MD", &streams).map(|s| s.language.as_str()),
+            Some("md"),
+            "a lower-case glob matches an upper-case path"
+        );
+    }
+
+    /// The agent stream's direct-child `*` matches one path segment only: a
+    /// direct child claims the agent stream, while a nested path falls through
+    /// to the explicit structural format (whose `*` spans `/`) or the residual.
+    #[test]
+    fn claiming_stream_agent_direct_child_matches_direct_children_only() {
+        fn stream(language: &str, residual: bool, globs: &[&str]) -> DeclaredStream {
+            DeclaredStream {
+                language: language.to_string(),
+                residual,
+                globs: globs.iter().map(|g| g.to_string()).collect(),
+                triggers: Vec::new(),
+                version: String::new(),
+                direct_child: false,
+            }
+        }
+        let agent = DeclaredStream {
+            language: "agent".to_string(),
+            residual: false,
+            globs: vec![".opencode/agents/*".to_string()],
+            triggers: Vec::new(),
+            version: String::new(),
+            direct_child: true,
+        };
+        let streams = vec![
+            agent,
+            stream("md", false, &["*.md"]),
+            stream("misc", true, &["*"]),
+        ];
+        assert_eq!(
+            claiming_stream(".opencode/agents/x.md", &streams).map(|s| s.language.as_str()),
+            Some("agent"),
+            "a direct child of .opencode/agents/ is claimed by the agent stream"
+        );
+        assert_eq!(
+            claiming_stream(".opencode/agents/nested/x.md", &streams).map(|s| s.language.as_str()),
+            Some("md"),
+            "the agent direct-child `*` never spans `/`, so a nested path falls through to .md"
+        );
+
+        let agent_and_residual = vec![
+            DeclaredStream {
+                language: "agent".to_string(),
+                residual: false,
+                globs: vec![".opencode/agents/*".to_string()],
+                triggers: Vec::new(),
+                version: String::new(),
+                direct_child: true,
+            },
+            stream("misc", true, &["*"]),
+        ];
+        assert_eq!(
+            claiming_stream(".opencode/agents/nested/x.md", &agent_and_residual)
+                .map(|s| s.language.as_str()),
+            Some("misc"),
+            "a nested path is not claimed by the direct-child agent stream"
+        );
+    }
+
+    /// `validate_claims` refuses a duplicate `language` id declared by two
+    /// streams, naming the duplicated id, and accepts a distinct-language
+    /// declaration set with no overlaps.
+    #[test]
+    fn validate_claims_refuses_duplicate_language_id() {
+        fn stream(language: &str, globs: &[&str]) -> DeclaredStream {
+            DeclaredStream {
+                language: language.to_string(),
+                residual: false,
+                globs: globs.iter().map(|g| g.to_string()).collect(),
+                triggers: Vec::new(),
+                version: String::new(),
+                direct_child: false,
+            }
+        }
+        let duplicate = vec![stream("go", &["*.go"]), stream("go", &["cmd/*.go"])];
+        let err = validate_claims(&duplicate)
+            .expect_err("two streams declaring one language id are refused");
+        assert!(
+            err.contains("duplicate language id `go`"),
+            "the refusal must name the duplicated language id: {err}"
+        );
+        assert!(
+            err.contains("*.go") && err.contains("cmd/*.go"),
+            "the refusal must name both clashing declarations: {err}"
+        );
+
+        let distinct = validate_claims(&[stream("go", &["*.go"]), stream("py", &["*.py"])])
+            .expect("distinct language ids validate");
+        assert!(
+            distinct.is_empty(),
+            "non-overlapping explicit claims report nothing: {distinct:?}"
+        );
+    }
+
+    /// `validate_claims` reports overlapping explicit claims as visible
+    /// conflicts (never a silent double claim), case-insensitively and
+    /// direct-child aware, and never reports the residual stream against an
+    /// explicit stream.
+    #[test]
+    fn validate_claims_reports_overlapping_explicit_claims() {
+        fn stream(language: &str, residual: bool, globs: &[&str]) -> DeclaredStream {
+            DeclaredStream {
+                language: language.to_string(),
+                residual,
+                globs: globs.iter().map(|g| g.to_string()).collect(),
+                triggers: Vec::new(),
+                version: String::new(),
+                direct_child: false,
+            }
+        }
+        let overlap = validate_claims(&[
+            stream("go", false, &["*.go"]),
+            stream("cpp", false, &["src/*.go"]),
+        ])
+        .expect("distinct language ids validate");
+        assert_eq!(overlap.len(), 1, "one overlap report: {overlap:?}");
+        assert!(
+            overlap[0].contains("`go`")
+                && overlap[0].contains("`cpp`")
+                && overlap[0].contains("*.go")
+                && overlap[0].contains("src/*.go"),
+            "the report must name both clashing streams and globs: {}",
+            overlap[0]
+        );
+
+        // Non-overlapping explicit claims report nothing.
+        let clean = validate_claims(&[
+            stream("go", false, &["*.go"]),
+            stream("py", false, &["*.py"]),
+        ])
+        .expect("distinct language ids validate");
+        assert!(clean.is_empty(), "disjoint globs report nothing: {clean:?}");
+
+        // Matching is case-insensitive, as the claim matcher is.
+        let case = validate_claims(&[
+            stream("go", false, &["*.GO"]),
+            stream("cpp", false, &["src/*.go"]),
+        ])
+        .expect("distinct language ids validate");
+        assert_eq!(case.len(), 1, "case-insensitive overlap: {case:?}");
+
+        // The residual `*` stream claims only unmatched paths, so it never
+        // raises an overlap report against an explicit stream.
+        let residual =
+            validate_claims(&[stream("go", false, &["*.go"]), stream("misc", true, &["*"])])
+                .expect("distinct language ids validate");
+        assert!(
+            residual.is_empty(),
+            "the residual never conflicts with an explicit claim: {residual:?}"
+        );
+
+        // A directly conflicting residual is still reported: two explicit
+        // streams declaring the same glob overlap.
+        let same = validate_claims(&[
+            stream("md", false, &["*.md"]),
+            stream("json", false, &["*.md"]),
+        ])
+        .expect("distinct language ids validate");
+        assert_eq!(same.len(), 1, "identical explicit globs overlap: {same:?}");
+
+        // An agent stream's direct-child `*` matches a single segment only:
+        // `.opencode/agents/*` overlaps `*.md` (on `.opencode/agents/a.md`) but
+        // not a glob that needs `/` inside the `*` run.
+        let agent = DeclaredStream {
+            language: "agent".to_string(),
+            residual: false,
+            globs: vec![".opencode/agents/*".to_string()],
+            triggers: Vec::new(),
+            version: String::new(),
+            direct_child: true,
+        };
+        let direct_overlap = validate_claims(&[agent.clone(), stream("md", false, &["*.md"])])
+            .expect("distinct language ids validate");
+        assert_eq!(
+            direct_overlap.len(),
+            1,
+            "direct-child agent glob overlaps *.md on a direct child: {direct_overlap:?}"
+        );
+        let direct_disjoint =
+            validate_claims(&[agent, stream("json", false, &[".opencode/agents/*/*"])])
+                .expect("distinct language ids validate");
+        assert!(
+            direct_disjoint.is_empty(),
+            "direct-child `*` never spans `/`, so no overlap: {direct_disjoint:?}"
+        );
+    }
+
+    /// `parse_declared_stream` reads every declared claim field from a stream
+    /// object: `language`, `globs`, `residual`, `triggers`, `version` and
+    /// `direct-child`.
+    #[test]
+    fn parse_declared_stream_reads_every_field() {
+        let value = serde_json::json!({
+            "language": "agent",
+            "residual": true,
+            "globs": [".opencode/agents/*", "*.md"],
+            "triggers": ["Cargo.toml", "go.mod"],
+            "version": "0.31.0",
+            "direct-child": true,
+        });
+        let parsed = parse_declared_stream(&value).expect("a language-bearing stream parses");
+        assert_eq!(parsed.language, "agent");
+        assert!(parsed.residual);
+        assert_eq!(parsed.globs, vec![".opencode/agents/*", "*.md"]);
+        assert_eq!(parsed.triggers, vec!["Cargo.toml", "go.mod"]);
+        assert_eq!(parsed.version, "0.31.0");
+        assert!(parsed.direct_child);
+    }
+
+    /// Absent optional fields default: `globs`/`triggers` to empty, `residual`/
+    /// `direct-child` to false, and `version` to the empty string.
+    #[test]
+    fn parse_declared_stream_absent_fields_default_empty_and_false() {
+        let value = serde_json::json!({ "language": "go" });
+        let parsed = parse_declared_stream(&value).expect("a language-bearing stream parses");
+        assert_eq!(parsed.language, "go");
+        assert!(!parsed.residual);
+        assert!(parsed.globs.is_empty(), "absent globs default empty");
+        assert!(parsed.triggers.is_empty(), "absent triggers default empty");
+        assert_eq!(parsed.version, "", "absent version defaults empty");
+        assert!(!parsed.direct_child, "absent direct-child defaults false");
+    }
+
+    /// A stream object without the required `language` string does not parse.
+    #[test]
+    fn parse_declared_stream_requires_language() {
+        assert!(parse_declared_stream(&serde_json::json!({})).is_none());
+        assert!(
+            parse_declared_stream(&serde_json::json!({ "language": 7 })).is_none(),
+            "a non-string language is not a valid stream"
         );
     }
 

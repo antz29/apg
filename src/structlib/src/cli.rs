@@ -70,32 +70,41 @@ fn usage() -> String {
         .to_string()
 }
 
+/// The `--list-globs` claim JSON: one stream object per `DECLARED_GLOBS`
+/// entry, each carrying the crate package version, no triggers and
+/// direct-child false. Pure — the binary prints it and exits.
+pub(crate) fn list_globs_json() -> String {
+    let mut out = String::from("{\"streams\":[");
+    for (i, (language, globs, residual)) in DECLARED_GLOBS.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"language\":\"");
+        out.push_str(language);
+        out.push_str("\",\"globs\":[");
+        for (j, glob) in globs.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push('"');
+            out.push_str(glob);
+            out.push('"');
+        }
+        out.push_str("],\"residual\":");
+        out.push_str(if *residual { "true" } else { "false" });
+        out.push_str(",\"triggers\":[],\"version\":\"");
+        out.push_str(env!("CARGO_PKG_VERSION"));
+        out.push_str("\",\"direct-child\":false}");
+    }
+    out.push_str("]}");
+    out
+}
+
 pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
     // `--list-globs` is a single flag: declare the streams as one JSON object
     // and exit without scanning.
     if argv.len() == 1 && argv[0] == "--list-globs" {
-        let mut out = String::from("{\"streams\":[");
-        for (i, (language, globs, residual)) in DECLARED_GLOBS.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            out.push_str("{\"language\":\"");
-            out.push_str(language);
-            out.push_str("\",\"globs\":[");
-            for (j, glob) in globs.iter().enumerate() {
-                if j > 0 {
-                    out.push(',');
-                }
-                out.push('"');
-                out.push_str(glob);
-                out.push('"');
-            }
-            out.push_str("],\"residual\":");
-            out.push_str(if *residual { "true" } else { "false" });
-            out.push('}');
-        }
-        out.push_str("]}");
-        println!("{out}");
+        println!("{}", list_globs_json());
         std::process::exit(0);
     }
     let Some(first) = argv.first() else {

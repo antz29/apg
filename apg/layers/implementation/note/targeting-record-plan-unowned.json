@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "targeting-record-plan-unowned",
+  "body": "`rust.apg.targeting.TargetRecord` is targeting's own view of a stream's stored target-decision fields (`apg_version`, `scanner_version`, `config_digest`, `file_map`), independent of `cache::factstore::LanguageRecord`; the scan driver adapts stored records into it. Limit: the targeting view and `LanguageRecord` carry overlapping fields and can drift. Upgrade: fold it into `cache::factstore::LanguageRecord` if the scan driver and targeting must share one shape.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.targeting.TargetRecord",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

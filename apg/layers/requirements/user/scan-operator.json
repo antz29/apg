@@ -147,16 +147,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.changed-language-set-is-manifest-diff-union-git-delta",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.frontend-manifest-claim-selects-its-language",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.first-or-forced-scan-spawns-present-languages",
       "properties": {}
     },
@@ -168,11 +158,6 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.skipped-language-facts-survive-from-the-store",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.skipped-language-scaffolding-replays-on-the-same-verdict",
       "properties": {}
     },
     {
@@ -212,22 +197,102 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.language-fact-set-completeness-is-per-language",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.prepare-targets-a-language-without-a-complete-fact-set",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.store-assembly-includes-authored-layer-rows",
       "properties": {}
     },
     {
       "kind": "requires",
       "target": "requirements.requirement.scan-assembles-the-full-graph-from-the-fact-store",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.uninstalled-language-files-fall-to-residual",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.residual-stream-claims-unmatched-paths",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.overlapping-explicit-claims-are-reported",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.record-config-digest-covers-frontend-options-only",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.snapshot-applies-prunes-and-ignore-before-glob-matching",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.language-targets-on-file-map-difference",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.language-targets-on-record-mismatch-or-trigger",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.file-map-diff-compares-content-identities",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.target-stream-runs-whole-language-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.failed-scanner-keeps-last-successful-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.failed-scanner-exits-non-zero-and-other-languages-land",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.failed-language-retries-on-the-next-scan",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.failed-scan-rebuilds-db-from-store",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stale-language-warning-names-record-and-differing-files",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ingest-always-reads-every-language-from-store",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.one-file-edit-runs-only-matching-streams",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.duplicate-language-id-is-a-declaration-error",
       "properties": {}
     }
   ],

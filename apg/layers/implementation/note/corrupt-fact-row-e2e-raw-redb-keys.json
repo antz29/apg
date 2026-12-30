@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "corrupt-fact-row-e2e-raw-redb-keys",
+  "body": "The unchanged-tree fast-path e2e corrupts a stored fact row by opening the store database directly through redb and the language_facts table name / <stream>\\0<ordinal> key prefix; upgrade if the store ever exposes a raw fact-row corruption seam or renames that table.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.incremental_e2e.e2e.unchanged_tree_fast_path_reads_no_stored_facts",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

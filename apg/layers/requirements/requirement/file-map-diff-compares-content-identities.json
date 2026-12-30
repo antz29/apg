@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "file-map-diff-compares-content-identities",
+  "body": "Per-language targeting compares content OIDs with the stored file map: committed changes, uncommitted edits, untracked files, deletions and renames with differing OID target the owning stream; an edit reverted to its stored OID is skipped.",
+  "properties": {
+    "feature": "scan-write-through-fact-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-snapshot-diff",
+      "properties": {}
+    }
+  ]
+}

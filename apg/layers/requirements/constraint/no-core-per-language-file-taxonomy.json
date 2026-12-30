@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "no-core-per-language-file-taxonomy",
+  "body": "The core holds no per-language file taxonomy: every path-to-stream claim comes from the installed scanners' `--list-globs` declarations alone.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

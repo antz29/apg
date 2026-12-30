@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "snapshot-stored-record-plan-unowned",
+  "body": "`rust.apg.snapshot.StoredRecord` is the snapshot module's own view of the stored record fields the stale-language verdict compares (`apg_version`, `scanner_version`, `git_sha`, `scanned_at`, `file_map`), independent of `cache::factstore::LanguageRecord`; the scan driver adapts stored records into it. Limit: the two record views carry overlapping fields and can drift. Upgrade: fold the view into a shared record type if the scan driver and snapshot must agree on one shape.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.snapshot.StoredRecord",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

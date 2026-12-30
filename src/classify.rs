@@ -442,6 +442,13 @@ pub fn is_build_output_path(path: &str) -> bool {
 /// Simple glob matcher: `*` matches any run (including `/`), `?` matches a
 /// single character.
 pub fn matches_glob(pattern: &str, path: &str) -> bool {
+    matches_claim_glob(pattern, path, false)
+}
+
+/// Claim-glob matcher: like [`matches_glob`], but with `direct_child` true a
+/// `*` matches a single path segment (never `/`); `?` still matches one
+/// character.
+pub fn matches_claim_glob(pattern: &str, path: &str, direct_child: bool) -> bool {
     let mut pi = 0usize;
     let mut ti = 0usize;
     let mut star = None;
@@ -467,6 +474,9 @@ pub fn matches_glob(pattern: &str, path: &str) -> bool {
                 .chars()
                 .next()
                 .expect("star_ti < ti < path.len()");
+            if direct_child && next == '/' {
+                return false;
+            }
             star_ti += next.len_utf8();
             ti = star_ti;
         } else {

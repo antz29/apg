@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "verification-gate",
+  "body": "One staged verification gate: a plan task's targeted relevant tests, the phase-end hermetic gate, or the pre-merge full e2e gate.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.verification-gate-scope",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.verification-discipline",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.staged-gate-discipline",
+      "properties": {}
+    }
+  ]
+}

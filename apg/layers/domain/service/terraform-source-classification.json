@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "terraform-source-classification",
-  "body": "The capability that claims Terraform and OpenTofu files consistently across its declared globs, incremental mapping and the structural scanner, prunes .terraform directories, and assigns each file its code type.",
+  "body": "The capability that claims Terraform and OpenTofu files from its declared globs alone, prunes .terraform directories, and assigns each file its code type from its path.",
   "properties": {},
   "out": [
     {
@@ -50,11 +50,6 @@
     {
       "kind": "realises",
       "source": "solution.component.structural-claiming",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.language-claim-map",
       "properties": {}
     }
   ]

@@ -555,9 +555,12 @@ pub(crate) struct Args {
 /// unknown argument, is an exclude substring.
 pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
     if argv.len() == 1 && argv[0] == "--list-globs" {
-        println!(
-            "{{\"streams\":[{{\"language\":\"ps\",\"globs\":[\"*.ps1\",\"*.psm1\",\"*.psd1\"],\"residual\":false}}]}}"
+        let json = concat!(
+            r#"{"streams":[{"language":"ps","globs":["*.ps1","*.psm1","*.psd1"],"residual":false,"triggers":[],"version":""#,
+            env!("CARGO_PKG_VERSION"),
+            r#"","direct-child":false}]}"#
         );
+        println!("{json}");
         std::process::exit(0);
     }
     let Some((root, rest)) = argv.split_first() else {

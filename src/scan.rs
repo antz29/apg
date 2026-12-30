@@ -1,23 +1,22 @@
-//! The `apg scan` orchestration: the scan temp dir, the merged scanner-record
-//! stream, and the `cmd_scan` pipeline driver.
+//! The `apg scan` orchestration: the scan temp dir and the write-through
+//! `cmd_scan` pipeline driver.
 //!
-//! Detection, the spawn loop, incremental preparation, and the pipeline
-//! dispatch all live here.
+//! Claim enumeration/validation, the filtered snapshot, target-stream
+//! selection, the spawn loop, the per-stream fact-store write, and the
+//! store-driven pipeline dispatch all live here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use crate::frontends::{
-    FrontendHandoff, OrderedSpools, available_languages, frontend_pool_bound_from_env,
-    run_frontend_batches,
+    FrontendHandoff, available_languages, frontend_pool_bound_from_env, run_frontend_batches,
 };
 use crate::git::state::StatusSource;
 use crate::logging::{Log, emit_timing};
-use crate::warm::warm_prepared;
 use crate::{
-    artifacts, cache, classify, delta, find_or_create_apg_root, git, incremental, ingest, layers,
-    progress, schema, session, specs, timing, version_gate,
+    artifacts, cache, classify, find_or_create_apg_root, git, ingest, layers, progress, schema,
+    session, snapshot, specs, targeting, timing, version_gate,
 };
 
 pub fn temp_dir() -> PathBuf {
@@ -28,50 +27,16 @@ pub fn temp_dir() -> PathBuf {
     std::env::temp_dir().join(format!("apg-load-{}-{nanos}", std::process::id()))
 }
 
-/// Build the scanner JSONL record stream from the frontend spools: a
-/// `lang_switch` record before each language's records plus the leading
-/// `scan_meta` control record. Borrows the spool paths (reopening each file)
-/// so it can be run twice — once for the stage-1 signature pass, then again for
-/// the real pipeline.
-pub fn scanner_records<'a>(
-    spools: &'a [(String, PathBuf)],
-    git_state: &'a git::GitState,
-) -> impl Iterator<Item = schema::Record> + 'a {
-    let iterators = spools.iter().map(|(lang, spool)| {
-        let lines = BufReader::new(std::fs::File::open(spool).unwrap()).lines();
-        let records = lines.map(|x| {
-            let line = x.expect("io error");
-            serde_json::from_str::<schema::Record>(&line)
-                .unwrap_or_else(|e| panic!("bad json {e}: {line}"))
-        });
-        Box::new(
-            std::iter::once(schema::Record::LangSwitch {
-                language: lang.clone(),
-            })
-            .chain(records),
-        ) as Box<dyn Iterator<Item = schema::Record>>
-    });
-    let records = iterators.into_iter().flatten();
-    std::iter::once(schema::Record::ScanMeta {
-        git_sha: git_state.sha.clone(),
-        git_clean: git_state.sha.as_ref().map(|_| git_state.clean),
-        content_key: git_state.content_key.clone(),
-        scanned_at: git::now_iso8601(),
-    })
-    .chain(records)
-}
-
-/// `apg scan [dir] [options]`: run the scanner + ingestor
-/// pipeline and write the derived `db.lbug` and `apg-frontend.log` into
-/// the project's `.apg` directory. The scan is flagless: every installed
-/// frontend runs over the whole base tree (narrowed only by the config
-/// `ignore` list and the built-in prunes) and the frontends' graphs are merged
-/// into one database. Opaque ids are namespaced per language
-/// (`--id-prefix`), and a `lang_switch` record before each stream tells the
-/// ingestor which language the following records came from (for code_type
-/// classification and FQN rendering). A `scan_meta` control record leads the
-/// whole stream with the git state the scan ran under (recorded as the DB's
-/// `Scan` row).
+/// `apg scan [dir] [options]`: the write-through scan driver. It enumerates
+/// every installed scanner's `--list-globs` claim, validates the claims, builds
+/// the filtered snapshot and the pure `TargetView`, spawns only target streams
+/// through the pool, writes each clean stream's record and standard fact set
+/// through `FactStore::replace_language` in one transaction, warns on stale
+/// streams, prunes feedback whose target departed the base tree, and runs the
+/// store-driven pipeline (which writes the derived `db.lbug` and
+/// `apg-frontend.log` into the project's `.apg` directory). A `scan_meta`
+/// control record carries the git state the scan ran under (recorded as the
+/// DB's `Scan` row).
 ///
 /// A non-force rebuilding scan over an existing `db.lbug` routes its database
 /// work (the full load) to the worktree's live session as one
@@ -146,6 +111,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // repo-relative against it, so `apg scan <repo>` and `apg scan
     // <repo>/subdir` mint the same File identity and two worktrees agree.
     let identity_base = git::repo_rel(&project_dir);
+    let identity_base_string = identity_base.to_string_lossy().into_owned();
 
     // One gitignore oracle for the whole scan: the ingestor asks "is this path
     // ignored?" per record, and re-discovering the repository and re-reading
@@ -156,10 +122,10 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     let _probe_guard = git::ScanProbeGuard::install(git::IgnoreProbe::new(&identity_base));
 
     // The ONE recursion-enabled git status capture for the whole scan: taken
-    // here, before the freshness probe, it feeds both the git state below (the
-    // freshness/content-key fold, the warm probe and the scan_meta record) and
-    // the incremental preparation later, so a successful scan path never walks
-    // git status twice. `git::git_state` remains the standalone reference.
+    // here, before the freshness probe, it feeds the git state below (the
+    // freshness/content-key fold and the scan_meta record) and the filtered
+    // snapshot later, so a successful scan path never walks git status twice.
+    // `git::git_state` remains the standalone reference.
     let status_repo = git2::Repository::discover(&project_dir).ok();
     let status_sha = status_repo.as_ref().and_then(crate::git::state::head_sha);
     let status_collection = status_repo
@@ -272,6 +238,9 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         // Staleness of the pre-scan DB vs the tree (STALE/FRESH/N-A): the scan is
         // whole-base, so there is no module selection to compare.
         log.ln(&git::staleness_line(&apg_root, &git_state));
+        if force {
+            log.ln("[scan] forced rebuild (--force) — full scan");
+        }
 
         // `--force` is a TRUE REBUILD: discard the derived index through the ONE
         // shared deletion mechanism, so the freshness fast path below cannot reuse
@@ -290,16 +259,161 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         // language frontend is skipped — reuse the DB and return BEFORE any
         // frontend spawn or DB rebuild. The predicate is content identity (never
         // mtime) and is the same rule `is_stale`/`staleness_line` use, so the
-        // printed verdict and the fast-path decision can never disagree. A stale
+        // printed verdict and the fast-path decision can never disagree. The gate
+        // additionally requires that no stored stream record diverges: an
+        // unchanged tree whose stored stream record differs (a failed scanner's
+        // old `file_map`, a scanner/apg version or config digest mismatch, a
+        // trigger change) targets that stream and retries it rather than
+        // short-circuiting. The divergence gate needs the claims, the filtered
+        // snapshot and the store records, so they are computed before the
+        // fast-path decision and reused by the write-through path below. A stale
         // tree falls through to the full pipeline below, and a `--force` scan has
         // already discarded the DB, so the force override always rebuilds.
-        if matches!(
+        let fresh = matches!(
             git::freshness_differences_with_result(&apg_root, &git_state)?,
             git::FreshnessSnapshot::Fresh { .. }
-        ) {
-            log.ln(
-            "[scan] fast-path: tree unchanged since the recorded scan — reusing db.lbug (frontends skipped)",
         );
+
+        let available = available_languages();
+
+        let config = classify::ApgConfig::load(&project_dir);
+
+        // The config `ignore` list is wired ONCE here: one matcher the snapshot
+        // and claim-precedence warning consult, and one tree walk turning the
+        // patterns into the concrete repo-relative paths every frontend's
+        // exclude tail carries.
+        let ignore = config
+            .as_ref()
+            .filter(|cfg| !cfg.ignore.is_empty())
+            .map(|cfg| classify::gitignore::Gitignore::parse(&cfg.ignore));
+        let ignore_paths = config
+            .as_ref()
+            .map(|cfg| classify::gitignore::expand_ignored_paths(&cfg.ignore, &identity_base))
+            .unwrap_or_default();
+
+        // Enumerate every installed scanner's declared claim (`--list-globs`),
+        // then validate them: a duplicate language id refuses the scan naming
+        // the clashing scanners; an overlapping explicit claim is reported as a
+        // visible conflict line, never a silent double claim.
+        let claims = crate::frontends::declared_streams();
+        let claim_reports =
+            crate::frontends::validate_claims(&claims).map_err(|err| anyhow::anyhow!("{err}"))?;
+
+        // The filtered current-tree snapshot: the repo-relative path -> content
+        // OID map for the ignore-scoped base set, built from the one captured
+        // status collection with the built-in prunes and the config `ignore` list
+        // applied before any claim glob matches against it.
+        let checkout_ignored = |rel: &str| {
+            git::with_current_probe(|probe| probe.is_some_and(|p| p.is_ignored(Path::new(rel))))
+        };
+        // The scan root's path relative to the identity base (`None` when the
+        // scan is rooted at the whole repository): only paths under it are a
+        // restricted scan's own, so an out-of-root departure is not treated as
+        // departed.
+        let scan_prefix = project_dir
+            .strip_prefix(&identity_base)
+            .ok()
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .filter(|rel| !rel.is_empty());
+        let snapshot = {
+            let manifest = match status_collection.as_ref() {
+                Some(collection) => cache::Manifest::from_status(&identity_base, collection),
+                None => cache::Manifest::build(&identity_base),
+            };
+            snapshot::Snapshot::filter(&manifest.entries, ignore.as_ref(), &checkout_ignored)
+        };
+
+        // Resolve every snapshot path's owning claim stream once: the targeting
+        // decision, leftover warnings, stream records and stale verdicts all
+        // derive from this single path -> stream resolution.
+        let stream_maps = snapshot.stream_maps(&claims);
+
+        // The shared fact store's writer gate: a scan that finds another process
+        // writing it waits the bounded budget and then fails, naming the
+        // contention, before any frontend runs. The gate is released as soon as
+        // this probe's open returns — it is never held across a frontend. A
+        // genuinely unavailable store (not a git repository, unreadable) falls
+        // back to feeding the scanned records straight to the pipeline.
+        let store = match cache::FactStore::resolve(&apg_root) {
+            Ok(store) => Some(store),
+            Err(err) if cache::store::is_contention(&err) => return Err(err),
+            Err(_) => None,
+        };
+
+        // Every stored stream's record metadata: the targeting view's stored
+        // half and the feedback prune's previous-emission baseline. The fact
+        // sets stay unread here — they are read below, after the fast-path
+        // check and before any frontend write, only for the streams whose
+        // stored file map lost a path — so the unchanged-tree fast path pays
+        // no fact deserialization.
+        let stored: Vec<(String, cache::LanguageRecord)> = match store.as_ref() {
+            Some(store) => store.language_record_metas()?,
+            None => Vec::new(),
+        };
+        let mut target_records: BTreeMap<String, targeting::TargetRecord> = BTreeMap::new();
+        let mut stored_snapshot: BTreeMap<String, snapshot::StoredRecord> = BTreeMap::new();
+        for (language, record) in &stored {
+            target_records.insert(
+                language.clone(),
+                targeting::TargetRecord {
+                    apg_version: record.apg_version.clone(),
+                    scanner_version: record.scanner_version.clone(),
+                    config_digest: record.config_digest.clone(),
+                    file_map: record.file_map.clone(),
+                    trigger_map: record.trigger_map.clone(),
+                },
+            );
+            stored_snapshot.insert(
+                language.clone(),
+                snapshot::StoredRecord {
+                    apg_version: record.apg_version.clone(),
+                    scanner_version: record.scanner_version.clone(),
+                    git_sha: record.git_sha.clone(),
+                    scanned_at: record.scanned_at.clone(),
+                    file_map: record.file_map.clone(),
+                    trigger_map: record.trigger_map.clone(),
+                },
+            );
+        }
+
+        // The current `config_digest` for a stream: the digest of that stream's
+        // own effective frontend options (`frontend=<id>=<json>`, `{}` when
+        // absent), never the global `ignore` list, which reaches targeting through
+        // the filtered snapshot and file map.
+        let config_digest = |lang: &str| -> String {
+            let options = config
+                .as_ref()
+                .and_then(|cfg| cfg.frontends.get(lang))
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            let json = serde_json::to_string(&options).unwrap_or_else(|_| "{}".to_string());
+            cache::digest_str(&format!("frontend={lang}={json}"))
+        };
+        let config_digests: BTreeMap<String, String> = claims
+            .iter()
+            .map(|stream| (stream.language.clone(), config_digest(&stream.language)))
+            .collect();
+        let mut view = targeting::TargetView {
+            streams: claims.clone(),
+            snapshot: snapshot.clone(),
+            records: target_records,
+            apg_version: env!("CARGO_PKG_VERSION").to_string(),
+            config_digests,
+        };
+        if force {
+            // `--force` bypasses reuse: mark the stored baseline version-stale so
+            // every in-play stream targets, present files and stored-only streams
+            // alike.
+            view.apg_version = format!("{}+force", view.apg_version);
+        }
+        let selected = view.target_streams_with(&stream_maps);
+
+        // Take the fast-path return only when the tree is fresh AND no stream in
+        // play targets on a diverging stored record.
+        if fresh && selected.is_empty() {
+            log.ln(
+                "[scan] fast-path: tree unchanged since the recorded scan — reusing db.lbug (frontends skipped)",
+            );
             // The whole-tree fast path runs no frontend and
             // rebuilds nothing, so all the elapsed time is startup/overhead and the
             // frontend phase is reported `frontend-skipped` (with ingest-assembly
@@ -310,6 +424,50 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             return Ok(());
         }
 
+        // The prune of `global.constraint.feedback-follows-its-target`: removed
+        // paths are the stored file-map entries the current snapshot no longer
+        // holds, and the previous-emission baseline of the streams whose stored
+        // file map lost one is read here — before any frontend write replaces a
+        // stream's facts wholesale. An unchanged tree loses no path (the fast
+        // path above already returned), so no fact set is read for it.
+        let mut removed_paths: BTreeSet<String> = BTreeSet::new();
+        for (_language, record) in &stored {
+            for path in record.file_map.keys() {
+                let in_scope = match &scan_prefix {
+                    None => true,
+                    Some(prefix) => path.starts_with(&format!("{prefix}/")),
+                };
+                if in_scope && !snapshot.files.contains_key(path) {
+                    removed_paths.insert(path.clone());
+                }
+            }
+        }
+        let mut previous_stream_facts: Vec<(String, Vec<schema::Record>)> = Vec::new();
+        if let Some(store) = store.as_ref() {
+            let mut bases: Option<BTreeMap<String, String>> = None;
+            for (language, record) in &stored {
+                if !record
+                    .file_map
+                    .keys()
+                    .any(|path| removed_paths.contains(path))
+                {
+                    continue;
+                }
+                if bases.is_none() {
+                    bases = Some(store.language_identity_bases()?.into_iter().collect());
+                }
+                let mut facts = store.language_facts(language)?;
+                if let Some(recorded) = bases
+                    .as_ref()
+                    .and_then(|bases| bases.get(language))
+                    .filter(|base| !base.is_empty())
+                {
+                    ingest::reanchor_facts(&mut facts, Path::new(recorded), &identity_base);
+                }
+                previous_stream_facts.push((language.clone(), facts));
+            }
+        }
+
         // The valid implementation-phase stamp evidence, read once for this
         // worktree: the pipeline's ingest below folds its `PlanPhase.completion`
         // column over it — the verdict is derived from a non-empty task set, every
@@ -317,107 +475,34 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         // a re-scan publishes the stamp-derived verdict on every path.
         let stamps = artifacts::stamp::gate::implementation_phase_stamps(&apg_root)?;
 
-        let available = available_languages();
         if available.is_empty() {
             panic!(
                 "No scanner frontends found. Install one via brew (e.g. `brew install antz29/apg/apg-go`), the curl installer (e.g. `install.sh go`), set APG_FRONTEND_DIR, or rebuild with the required toolchain."
             );
         }
 
-        // The scan is whole-base, but the per-language spawn verdict
-        // (`should_spawn_language`) decides which installed frontends run: a
-        // changed-tree scan spawns only the changed languages' frontends, a first
-        // or forced scan the present-file languages, and a warm-complete hit none.
-        // The bundled structural stream ids and the agent-definition frontend are
-        // enumerated by `available_languages` itself, so they are included here
-        // without a detection walk.
+        // The installed enumeration line: every installed language id in
+        // `available_languages` order. The write-through driver then enumerates
+        // the installed scanners' claims (`--list-globs`) to select target
+        // streams.
         let languages: Vec<String> = available;
         log.ln(&format!("Languages: {}", languages.join(", ")));
-
-        let config = classify::ApgConfig::load(&project_dir);
-
-        // The config `ignore` list is wired ONCE here: one matcher the
-        // claim-precedence walk consults, and one tree walk turning the patterns into
-        // the concrete repo-relative paths every frontend's exclude tail carries.
-        // The ignore patterns also fold into the reuse identity via the
-        // classification digest (`classification_digest` → `ScanConfigKey` /
-        // `CacheKey`).
-        let ignore = config
-            .as_ref()
-            .filter(|cfg| !cfg.ignore.is_empty())
-            .map(|cfg| classify::gitignore::Gitignore::parse(&cfg.ignore));
-        let ignore_paths = config
-            .as_ref()
-            .map(|cfg| classify::gitignore::expand_ignored_paths(&cfg.ignore, &identity_base))
-            .unwrap_or_default();
-
-        // Claim-precedence leftovers: resolve the ignore-scoped base set — every
-        // regular file under the identity base minus the built-in prunes and the
-        // config `ignore` / checkout `.gitignore` rules — against the union of every
-        // installed frontend's declared globs (its `--list-globs` declaration). The
-        // base set feeds ONLY this warning: the frontends self-walk, so no file list
-        // travels to them, and a residual-`*`-only file stays a graphed `misc` File.
-        // The walk shares `classify::gitignore::walk_ignored`'s `Gitignore` matcher
-        // but prunes the requirement's six built-ins — `.gitignore`, `.git`,
-        // `target`, `node_modules`, `.worktrees` and top-level-`apg` — deliberately
-        // minus `.terraform`, which `walk_ignored`'s `PRUNED_DIRS` also prunes;
-        // `.terraform` is normally gitignored. It also applies the ingest blacklist's
-        // build-output path verdict, so a plain scan and the `--force` rebuild
-        // resolve the base set identically. Sorted so the warning order is
-        // deterministic.
-        let pruned_dirs = [".git", ".worktrees", "target", "node_modules"];
-        let checkout_ignored = |rel: &str| {
-            git::with_current_probe(|probe| probe.is_some_and(|p| p.is_ignored(Path::new(rel))))
-        };
-        let mut base_set: Vec<String> = Vec::new();
-        let mut pending = vec![identity_base.clone()];
-        while let Some(dir) = pending.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let Ok(file_type) = entry.file_type() else {
-                    continue;
-                };
-                let path = entry.path();
-                let Ok(rel) = path.strip_prefix(&identity_base) else {
-                    continue;
-                };
-                let rel = rel.to_string_lossy().replace('\\', "/");
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if file_type.is_dir() {
-                    if pruned_dirs.contains(&name.as_str())
-                        || (dir == identity_base && name == "apg")
-                    {
-                        continue;
-                    }
-                    if ignore
-                        .as_ref()
-                        .is_some_and(|m| m.is_ignored(&format!("{rel}/")))
-                        || checkout_ignored(&rel)
-                    {
-                        continue;
-                    }
-                    pending.push(path);
-                } else {
-                    // `.git` is the metadata DIR in a primary checkout (pruned above)
-                    // but a FILE in a linked worktree.
-                    if name == ".git"
-                        || ignore.as_ref().is_some_and(|m| m.is_ignored(&rel))
-                        || classify::is_build_output_path(&rel)
-                        || checkout_ignored(&rel)
-                    {
-                        continue;
-                    }
-                    base_set.push(rel);
-                }
-            }
+        for report in &claim_reports {
+            log.ln(&format!("[scan] claim conflict: {report}"));
         }
-        base_set.sort();
-        let declared = crate::frontends::declared_streams();
+
+        // Claim-precedence leftovers: resolve the filtered snapshot's base set
+        // against the installed claims through the phase-1 claim resolution. The
+        // base set feeds ONLY this warning: the frontends self-walk, so no file
+        // list travels to them, and a residual-`*`-only file stays a graphed
+        // `misc` File.
         let (mut wildcard_only, mut unclaimed) = (0usize, 0usize);
-        for rel in &base_set {
-            let owner = crate::frontends::claim_owner(rel, &declared);
+        for rel in snapshot.files.keys() {
+            let owner = stream_maps
+                .owners
+                .get(rel)
+                .copied()
+                .unwrap_or(crate::frontends::ClaimOwner::Unclaimed);
             if owner.is_silent() {
                 continue;
             }
@@ -443,158 +528,13 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         ));
         }
 
-        // The scan config identity shared by the warm-cache probe and the
-        // incremental preparation: the exact languages this scan runs with, plus
-        // the classification identity — code_type is built-in-only, so the digest
-        // folds the built-in rules and the config's `ignore` list; a change to
-        // either changes the cache key and invalidates cached-fact reuse. The
-        // module selection and user excludes retired from the CLI, so they stay
-        // empty.
-        let scan_config = cache::ScanConfigKey {
-            languages: languages.clone(),
-            excludes: Vec::new(),
-            modules: Vec::new(),
-            classification: cache::classification_digest(config.as_ref()),
-            frontends: config
-                .as_ref()
-                .map(|cfg| {
-                    cfg.frontends
-                        .iter()
-                        .map(|(id, value)| {
-                            (id.clone(), serde_json::to_string(value).unwrap_or_default())
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        };
-
-        // The shared fact store's writer gate: a scan that finds another process
-        // writing it waits the bounded budget and then fails, naming the contention,
-        // before any frontend runs. The gate is released as soon as this probe's open
-        // returns — it is never held across a frontend. A genuinely unavailable store
-        // (not a git repository, unreadable) keeps the ordinary full-scan fallback.
-        // The resolved store is kept: the scan's intent row (just below) and the
-        // post-record collector need it.
-        let store = match cache::FactStore::resolve(&apg_root) {
-            Ok(store) => Some(store),
-            Err(err) if cache::store::is_contention(&err) => return Err(err),
-            Err(_) => None,
-        };
-
-        // The scan's intent row, written and committed BEFORE the first store read
-        // that decides reuse: a concurrently running collector roots every unit this
-        // scan writes until the intent is cleared, so it can never reap the facts of
-        // a scan whose own manifest is not committed yet. It is keyed by the same
-        // checkout identity the scan's refs/scan rows use [`cache::worktree_id`]. A
-        // `--force` (or blacklisted) scan skips reuse but still records a cold
-        // baseline, so it takes the intent too. Its own transaction, committed at
-        // once; a non-git / unavailable store writes nothing.
-        let worktree = cache::worktree_id(&project_dir);
-        if let Some(store) = store.as_ref()
-            && let Err(err) = store
-                .put_intent(worktree, cache::gc::unix_now())
-                .and_then(|()| store.save_index())
-        {
-            if cache::store::is_contention(&err) {
-                return Err(err);
-            }
-            log.ln(&format!("[scan] scan intent unavailable: {err:#}"));
-        }
-
-        // Incremental preparation: the content manifest,
-        // git delta + correctness fallbacks, the changed/removed target set, and
-        // the fact-reuse candidates. `full_scan: Some(reason)` falls through to the
-        // full pipeline (the correctness reference). The target set drives the cached-fact
-        // merge in `run_pipeline_impl`; the per-language spawn verdict
-        // (`should_spawn_language`) selects which installed frontends run — only
-        // the changed languages' frontends on a changed-tree scan, the present-file
-        // languages on a first or forced scan, none on a warm-complete hit.
-        //
-        // Warm-cache seed: when the shared store already holds a
-        // COMPLETE recorded scan for exactly this HEAD, prepare from the recorded
-        // manifest and assemble from its re-based facts — no `Manifest::build`, so
-        // no full-tree walk. The ordinary `prepare` runs only when the warm probe
-        // misses. A `--force` scan gates the probe off outright: the store is never
-        // consulted for the reuse decision (the ordinary `prepare` still resolves
-        // it to record a baseline).
-        let warm = if !force {
-            warm_prepared(&project_dir, &apg_root, &git_state, &scan_config)
-        } else {
-            None
-        };
-        let warm_complete = warm.is_some();
-        // Feed the one captured collection to the incremental/delta preparation so
-        // it derives the status half and the current manifest without a second
-        // status walk. A failed capture has no collection to pass; fall back to the
-        // reference `prepare`, whose own capture fails the same way and lands on the
-        // same fail-closed full-scan path.
-        let incremental = warm.unwrap_or_else(|| match status_collection.as_ref() {
-            Some(collection) => incremental::prepare_with_status(
-                &project_dir,
-                &apg_root,
-                &scan_config,
-                force,
-                collection,
-            ),
-            None => incremental::prepare(&project_dir, &apg_root, &scan_config, force),
-        });
+        // The cache-dir hand-off on every language's argv: the checkout's
+        // per-worktree toolchain cache root (`<checkout>/apg/.trans/cache`),
+        // never the shared fact-store root. Outside a git repository there is no
+        // store and the hand-off stays unset.
         let mut handoff = FrontendHandoff::default();
-        let mut reuse_plan: Option<incremental::ReusePlan> = None;
-        if let Some(reason) = &incremental.full_scan {
-            log.ln(&format!("[scan] {}", reason.describe()));
-            // Carry the pinned cache hand-off on the FULL-scan
-            // path too, so each frontend's full-scan native-artifact seeding (the
-            // Java class surface) is reachable through the CLI. The hand-off value
-            // is the checkout's per-worktree toolchain cache root
-            // (`<checkout>/apg/.trans/cache`), never the shared fact-store root. A
-            // tree outside a git repository has no `apg/` root to resolve against
-            // (`FullScanReason::NotAGitRepo`), so the hand-off stays unset — never
-            // a fabricated or defaulted cache path.
-            if !matches!(reason, delta::FullScanReason::NotAGitRepo) {
-                handoff.cache_dir = Some(cache::cache_root(&apg_root));
-            }
-        } else if warm_complete {
-            log.ln(&format!(
-            "[scan] warm cache: recorded scan at HEAD — assembling {} file(s) from re-based facts (frontends skipped)",
-            incremental.reuse_candidates.len(),
-        ));
-            // The per-file units are spliced from the store and their languages'
-            // scaffolding is replayed from the store's `skipped_langs` set.
+        if store.is_some() {
             handoff.cache_dir = Some(cache::cache_root(&apg_root));
-            reuse_plan = Some(incremental::ReusePlan {
-                store_root: incremental.store_root.clone(),
-                cache_key: incremental.cache_key.clone(),
-                files: incremental
-                    .reuse_candidates
-                    .iter()
-                    .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
-                    .collect(),
-                reader_root: project_dir.to_string_lossy().into_owned(),
-                // Every language is reconstructible from the store; the final set is
-                // refilled after the (zero-spawn) loop from the same full cache.
-                skipped_langs: languages.iter().cloned().collect(),
-            });
-        } else {
-            log.ln(&format!(
-                "[scan] incremental: {} target file(s), {} reusable file(s)",
-                incremental.targets_rel.len(),
-                incremental.reuse_candidates.len(),
-            ));
-            // The cache-dir hand-off on every language's argv. The retired
-            // per-language target list no longer travels.
-            handoff.cache_dir = Some(cache::cache_root(&apg_root));
-            reuse_plan = Some(incremental::ReusePlan {
-                store_root: incremental.store_root.clone(),
-                cache_key: incremental.cache_key.clone(),
-                files: incremental
-                    .reuse_candidates
-                    .iter()
-                    .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
-                    .collect(),
-                reader_root: project_dir.to_string_lossy().into_owned(),
-                // Filled from the FINAL target set after the spawn loop.
-                skipped_langs: BTreeSet::new(),
-            });
         }
 
         // Each frontend's stderr (progress + compiler diagnostics) is spooled to a
@@ -602,74 +542,33 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         // exit the tail is also reported to the terminal (SPEC 0.9.1 R1).
         log.ln("Frontend progress -> apg-frontend.log");
 
-        // Startup/overhead ends where the frontend work begins:
-        // argument parsing, git state, the version gate, layout discovery, and the
-        // incremental preparation all fall in this phase.
+        // Startup/overhead ends where the frontend work begins.
         timing.record(timing::Phase::Startup, scan_start.elapsed());
         let frontend_start = std::time::Instant::now();
 
-        // Drain each frontend's stdout to a temp file (spooled to disk, never
-        // buffered in memory), then ingest the merged streams. Running them
-        // sequentially avoids pipe-backpressure deadlock and matches the old
-        // single-frontend behavior. A failing frontend is reported and skipped, not
-        // fatal: the remaining languages still produce a graph, and a non-zero exit
-        // is aggregated at the end of the run.
+        // Drain each target frontend's stdout to a temp file (spooled to disk,
+        // never buffered in memory). A failing frontend is reported and skipped,
+        // not fatal: the remaining streams still land and a graph is rebuilt from
+        // the store, and a non-zero exit is aggregated at the end of the run.
         let tmp = temp_dir();
         std::fs::create_dir_all(&tmp).unwrap();
         let multi = languages.len() > 1;
-        // One ordered slot per language: each pooled pass writes its spools in
-        // place, so a language contributes exactly one stream in `languages` order
-        // regardless of worker completion order.
-        let mut spools = OrderedSpools::new(&languages);
         let mut failed: Vec<String> = Vec::new();
-        // The pool's concurrency bound, resolved once for both passes.
+        // The pool's concurrency bound.
         let frontend_bound = frontend_pool_bound_from_env();
+        let scanned_at = git::now_iso8601();
+        // On the no-store fallback the clean streams' facts travel to the
+        // pipeline as records; with a store they are already written through.
+        let mut fallback_records: Vec<schema::Record> = Vec::new();
 
-        // One spawn round selects the installed frontends whose language has a
-        // target in the target-language set (`should_spawn_language`): the changed
-        // languages on a changed-tree scan, the present-file languages on a first
-        // or forced scan, and none on a warm-complete hit (a pure reuse of the
-        // recorded row). A skipped language's facts and scaffolding survive from
-        // the fact store.
-        let targets_rel = incremental.targets_rel.clone();
-        let target_languages = if incremental.full_scan.is_some() {
-            crate::frontends::present_languages(base_set.iter())
-        } else {
-            // The spawn rule: the changed/removed languages' manifest claims
-            // plus each target file's own `language_of` bucket — a promoted
-            // target file never contributes a manifest claim.
-            let mut languages = crate::frontends::changed_languages(&incremental.changed_rel);
-            languages.extend(targets_rel.iter().map(|rel| {
-                crate::frontends::language_bucket(incremental::language_of(rel)).to_string()
-            }));
-            languages
-        };
-        let selected: Vec<String> = languages
-            .iter()
-            .filter(|lang| {
-                crate::frontends::should_spawn_language(lang, &target_languages, warm_complete)
-            })
-            .cloned()
-            .collect();
-        // The scan-language buckets the spawn round actually ran: the verdict
-        // the reuse-plan rebuild below keys on (a language only in the
-        // target-language set but not installed never spawned, so it stays
-        // reusable).
-        let spawned_buckets: BTreeSet<String> = selected
-            .iter()
-            .map(|lang| crate::frontends::language_bucket(lang).to_string())
-            .collect();
         if !selected.is_empty() {
-            // Run only the selected target-language frontends through the pool.
-            // `run_frontend_batches` returns its per-language outcomes in
-            // `selected` order (worker completion order never leaks), so the
-            // timing entries and the failure list are recorded in canonical
-            // order; each `FrontendRun` carries the spawn's own elapsed time,
-            // measured inside its worker.
+            // Run only the target streams through the pool, in target order (the
+            // claims' installed order); each `FrontendRun` carries the spawn's own
+            // elapsed time, measured inside its worker.
             let runs = run_frontend_batches(
                 &selected,
                 frontend_bound,
-                &project_dir,
+                &identity_base,
                 &ignore_paths,
                 multi,
                 &handoff,
@@ -680,101 +579,108 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             )?;
             for (lang, run) in runs {
                 timing.frontend_entries.push((lang.clone(), run.elapsed));
-                match run.spool {
-                    Some(spool) => spools.set(&lang, Some(spool)),
-                    None => failed.push(lang),
+                let Some(spool) = run.spool else {
+                    failed.push(lang);
+                    continue;
+                };
+                // Parse every output line; a clean stream's record and fact set
+                // are written through in one transaction, while a stream with an
+                // unparseable line writes nothing (its last successful record and
+                // facts stay).
+                let facts: Result<Vec<schema::Record>, String> = (|| {
+                    let file = std::fs::File::open(&spool)
+                        .map_err(|err| format!("could not read spool: {err}"))?;
+                    let mut facts = Vec::new();
+                    for line in BufReader::new(file).lines() {
+                        let line = line.map_err(|err| format!("could not read spool: {err}"))?;
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        let record = serde_json::from_str::<schema::Record>(&line)
+                            .map_err(|err| format!("bad json {err}: {line}"))?;
+                        facts.push(record);
+                    }
+                    Ok(facts)
+                })();
+                let facts = match facts {
+                    Ok(facts) => facts,
+                    Err(err) => {
+                        log.ln(&format!(
+                            "[scan] {lang} frontend failed; skipping this language"
+                        ));
+                        log.ln(&format!("  [{lang}] {err}"));
+                        failed.push(lang);
+                        continue;
+                    }
+                };
+                let Some(stream) = claims.iter().find(|stream| stream.language == lang) else {
+                    continue;
+                };
+                let record = cache::LanguageRecord {
+                    apg_version: env!("CARGO_PKG_VERSION").to_string(),
+                    scanner_version: stream.version.clone(),
+                    git_sha: git_state.sha.clone().unwrap_or_default(),
+                    config_digest: config_digest(&lang),
+                    scanned_at: scanned_at.clone(),
+                    file_map: stream_maps
+                        .files
+                        .get(lang.as_str())
+                        .cloned()
+                        .unwrap_or_default(),
+                    trigger_map: stream_maps
+                        .triggers
+                        .get(lang.as_str())
+                        .cloned()
+                        .unwrap_or_default(),
+                };
+                if let Some(store) = store.as_ref() {
+                    store.replace_language_with_identity_base(
+                        &lang,
+                        &record,
+                        &identity_base_string,
+                        &facts,
+                    )?;
+                    stored_snapshot.insert(
+                        lang.clone(),
+                        snapshot::StoredRecord {
+                            apg_version: record.apg_version.clone(),
+                            scanner_version: record.scanner_version.clone(),
+                            git_sha: record.git_sha.clone(),
+                            scanned_at: record.scanned_at.clone(),
+                            file_map: record.file_map.clone(),
+                            trigger_map: record.trigger_map.clone(),
+                        },
+                    );
+                } else {
+                    fallback_records.push(schema::Record::LangSwitch {
+                        language: lang.clone(),
+                    });
+                    fallback_records.extend(facts);
                 }
-            }
-        } else if warm_complete {
-            // Warm-complete hit: a pure reuse of the recorded row, so the pool
-            // is driven with ZERO spawns (never a per-language subset).
-            for lang in &languages {
-                log.ln(&format!(
-                    "[scan] {lang}: recorded scan at HEAD — frontend skipped (warm cache)"
-                ));
             }
         }
         // The frontend phase covers the whole spawn round.
         timing.record(timing::Phase::Frontend, frontend_start.elapsed());
-        // Rebuild the reuse plan against the spawn verdict: a spawned language
-        // emitted its fresh facts this round and is the sole source of them, so
-        // every candidate in a spawned bucket is dropped; the reuse plan's files
-        // carry only the languages the round skipped (warm-complete spawns
-        // nothing, so every candidate keeps reusing).
-        if incremental.full_scan.is_none() {
-            let files: Vec<(String, String, String)> = incremental
-                .reuse_candidates
-                .iter()
-                .filter(|f| {
-                    !targets_rel.contains(&f.rel)
-                        && !spawned_buckets.contains(crate::frontends::language_bucket(&f.lang))
-                })
-                .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
-                .collect();
-            // The languages whose frontend was skipped this scan: the languages
-            // in play minus the buckets the spawn round ran (`spawned_buckets`,
-            // from the same `selected` set), so the scaffolding replay follows
-            // the actual spawn verdict and never disagrees with it; a spawned
-            // language emits its own (fresh) scaffolding.
-            //
-            // Warm-cache completeness: nothing spawned, so EVERY language's
-            // scaffolding must be replayed from the store.
-            let skipped_langs: BTreeSet<String> = if warm_complete {
-                languages.iter().cloned().collect()
-            } else {
-                // Every language in play — the `language_of` buckets plus the
-                // `manifest_language` claims over the non-pruned manifest
-                // entries (the tool-owned top-level `apg/` layout and any
-                // `.terraform` segment never carry a fact unit) — minus the
-                // spawned buckets, so a skipped manifest-claimed language
-                // reaches ingest pass 2b and replays its Language root and
-                // module scaffolding.
-                let mut in_play: BTreeSet<String> = BTreeSet::new();
-                for rel in incremental.manifest.entries.keys() {
-                    if rel == "apg"
-                        || rel.starts_with("apg/")
-                        || rel
-                            .split('/')
-                            .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
-                    {
-                        continue;
-                    }
-                    in_play.insert(incremental::language_of(rel).to_string());
-                    if let Some(manifest) = incremental::manifest_language(rel) {
-                        in_play.insert(manifest.to_string());
-                    }
-                }
-                in_play.retain(|lang| {
-                    !spawned_buckets.contains(crate::frontends::language_bucket(lang))
-                });
-                in_play
-            };
-            reuse_plan = Some(incremental::ReusePlan {
-                store_root: incremental.store_root.clone(),
-                cache_key: incremental.cache_key.clone(),
-                files,
-                reader_root: project_dir.to_string_lossy().into_owned(),
-                skipped_langs,
-            });
+
+        // Divergence check: every stream in play whose stored record differs from
+        // the current snapshot (version triple, file map or trigger coverage) is
+        // reported stale — including every stream whose scanner failed this run,
+        // which keeps its last successful record and facts.
+        for verdict in snapshot::stale_languages(
+            &claims,
+            &stream_maps,
+            &stored_snapshot,
+            env!("CARGO_PKG_VERSION"),
+            git_state.sha.as_deref().unwrap_or(""),
+            &failed,
+        ) {
+            log.ln(&verdict);
         }
 
-        // Merge the streams into one record iterator, with a `lang_switch` record
-        // before each language's records so the ingestor classifies and renders
-        // each under the right language. A `scan_meta` control record (the git
-        // state this scan ran under) leads the whole stream; the ingestor turns it
-        // into the DB's `Scan` row.
-        //
-        // The scanner stream is built by a helper (borrowing the spool paths) so it
-        // can be consumed by the real pipeline.
         // Ingest-assembly starts at the pipeline call below and continues through
         // `run_pipeline_impl`'s full-store assembly; the DB build after that in
         // `run_pipeline_impl` is the db-load phase.
         let assembly_start = std::time::Instant::now();
-
-        // The ordered spool set, one stream per language in `languages` order.
-        // Bound once so the pipeline consumes the same borrowed stream list.
-        let spool_streams = spools.streams_owned();
-        let records = scanner_records(&spool_streams, &git_state);
 
         // Cleanup span validation is per-language: keep the single-language value,
         // and disable it (by joining) for mixed scans where the check cannot be
@@ -785,25 +691,54 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             languages.join(",")
         };
 
-        // Every scan path defers the durable `apg/layers/` tree and the transient
-        // spec/plan records to the in-ingest tail below: `ingest_with_reuse`
-        // derives the scanned universe from the assembled full graph and runs the
-        // tail against it before the single finalize.
-
         // The prune of `global.constraint.feedback-follows-its-target`: a Feedback
-        // dies with its target, whether the scan saw the whole tree or only a
-        // restricted root's delta — a departed FQN is whatever the delta records
-        // gone. The config `ignore` list narrows nothing for pruning purposes.
+        // dies with its target — only when the previous scan emitted the target and
+        // a source-tree deletion, rename or config-ignore addition takes it out of
+        // the base tree. Departed code FQNs come from the previous stored fact set
+        // rendered against the identity base, for the streams whose stored file map
+        // lost a path; a whole-tree scan also departs the removed path's File FQN.
+        let whole_tree = project_dir == identity_base;
+        let mut departed_fqns: BTreeSet<String> = BTreeSet::new();
+        if whole_tree {
+            departed_fqns.extend(removed_paths.iter().cloned());
+        }
+        let previous_opts = ingest::IngestOptions {
+            blacklist: &[],
+            language: &cleanup_language,
+            config: config.as_ref(),
+            base: Some(&identity_base),
+            ignore: ignore.as_ref(),
+            stamps: None,
+        };
+        for (language, facts) in &previous_stream_facts {
+            let mut prev_records = vec![schema::Record::LangSwitch {
+                language: language.clone(),
+            }];
+            prev_records.extend(facts.iter().cloned());
+            let (prev_graph, _) = ingest::ingest(prev_records, &previous_opts, None);
+            for (fqn, node) in &prev_graph.nodes {
+                if !matches!(
+                    node.kind,
+                    crate::graph::NodeKind::Struct | crate::graph::NodeKind::Function
+                ) {
+                    continue;
+                }
+                let Some(location) = &node.location else {
+                    continue;
+                };
+                if removed_paths.contains(&location.path.to_string_lossy().replace('\\', "/")) {
+                    departed_fqns.insert(fqn.clone());
+                }
+            }
+        }
         let mut pruned_feedback = 0usize;
         for file in specs::plan_files(&apg_root)
             .into_iter()
             .chain(specs::trans_mirror_files(&apg_root))
         {
             let records = specs::read_jsonl(&file).unwrap_or_else(|e| panic!("{e:#}"));
-            let (kept, removed) = crate::review_cmd::prune_feedback_for_departed_targets(
-                &records,
-                &incremental.departed_fqns,
-            );
+            let (kept, removed) =
+                crate::review_cmd::prune_feedback_for_departed_targets(&records, &departed_fqns);
             if removed > 0 {
                 specs::write_jsonl(&file, &kept)?;
                 pruned_feedback += removed;
@@ -836,30 +771,9 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             }
         }
 
-        // The pipeline input: the store to splice cached facts from and to
-        // record the completed scan back into THIS worktree's store rows. The store
-        // is ALWAYS recorded (a full scan records the cold baseline the next scan
-        // diffs against); only `reuse` is `None` on the full path.
-        let pipeline_input = if incremental.store_root.as_os_str().is_empty() {
-            None
-        } else {
-            Some(incremental::PipelineInput {
-                store_root: Some(incremental.store_root.clone()),
-                cache_key: incremental.cache_key.clone(),
-                scan_root: project_dir.clone(),
-                manifest: incremental.manifest.clone(),
-                sha: git_state.sha.clone().unwrap_or_default(),
-                reuse: reuse_plan.clone(),
-                // The record's re-emission target set is the SAME state that
-                // drove the frontend target hand-off: the target set for the
-                // full-store assembly. Threaded, never re-derived.
-                targets_rel: targets_rel.clone(),
-            })
-        };
-
         // The deferred spec/plan tail: `layers::ingest_tree` runs inside the single
         // full-store assembly, against the universe `scanned_universe` derives from
-        // the assembled graph (emitted records plus the spliced cached facts), and
+        // the assembled graph (the stored fact sets plus the passed records), and
         // its records plus the planned transient tail are admitted into that same
         // graph before the one finalize. A layer/spec-identity error propagates out
         // of the pipeline and fails the scan; no partial graph is written.
@@ -875,6 +789,18 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 },
             ))
         };
+
+        // The `scan_meta` control record: the git state this scan ran under, which
+        // the ingestor turns into the DB's `Scan` row. The code facts come from the
+        // fact store via `run_pipeline_impl`; on the no-store fallback the clean
+        // streams' facts ride the same iterator.
+        let scan_meta = schema::Record::ScanMeta {
+            git_sha: git_state.sha.clone(),
+            git_clean: git_state.sha.as_ref().map(|_| git_state.clean),
+            content_key: git_state.content_key.clone(),
+            scanned_at,
+        };
+        let records = std::iter::once(scan_meta).chain(fallback_records);
 
         timing.add(timing::Phase::IngestAssembly, assembly_start.elapsed());
         // The live progress stream belongs to the tree-scanning
@@ -900,8 +826,8 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             &[],
             &cleanup_language,
             config.as_ref(),
-            pipeline_input.as_ref(),
             Some(&identity_base),
+            store.as_ref(),
             &mut log,
             Some(&mut progress),
             None,
@@ -915,27 +841,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             log.ln(&format!(
                 "Layer tree + transient inputs: {layer_records} layer-node records, {transient} transient records"
             ));
-        }
-        // The record commit returned inside `run_pipeline_impl`: clear the intent in its
-        // own transaction, then run the collector in the collector's own — never
-        // inside the record transaction. Both are best-effort cache hygiene: a
-        // failure leaves the intent to its grace period and never fails the scan.
-        // Clearing before the frontend-failure bail below is right because a partial
-        // graph is still recorded.
-        if let Some(store) = store.as_ref() {
-            if let Err(err) = store
-                .remove_intent(worktree)
-                .and_then(|()| store.save_index())
-            {
-                log.ln(&format!("[scan] scan intent clear skipped: {err:#}"));
-            }
-            if let Err(err) = cache::gc::collect(
-                &store.root,
-                cache::gc::unix_now(),
-                cache::gc::INTENT_GRACE_SECS,
-            ) {
-                log.ln(&format!("[scan] fact collection skipped: {err:#}"));
-            }
         }
         progress.summary();
         timing.add(
@@ -951,7 +856,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         emit_timing(&mut log, &timing);
         if !failed.is_empty() {
             anyhow::bail!(
-                "{} frontend(s) failed to scan (partial graph written): {}",
+                "{} frontend(s) failed to scan (stale facts kept): {}",
                 failed.len(),
                 failed.join(", ")
             );

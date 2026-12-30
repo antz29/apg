@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "parity-helper-claims-from-baked-frontends",
+  "body": "The helper resolves the expected spawned streams from the process-baked installed frontends via `apg::frontends::declared_streams()`, cached once per test process (a function-local `OnceLock`), so an isolated `APG_FRONTEND_DIR` stub-scanner test cannot use it for its own expectation and must supply its own stub claims and expectation. Upgrade by parameterising the claim source with an explicit claims argument when an isolated-frontend scenario needs the helper.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.assert_every_installed_frontend_ran",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

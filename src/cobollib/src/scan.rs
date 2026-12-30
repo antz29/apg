@@ -1136,8 +1136,12 @@ pub(crate) struct Args {
 /// text is this frontend's own options object: a present `dialect`/`copy-path` key wins over argv.
 pub(crate) fn parse_args(argv: &[String], apg_config: Option<&str>) -> Result<Args, String> {
     if argv.len() == 1 && argv[0] == "--list-globs" {
-        let globs = r#"{"streams":[{"language":"cobol","globs":["*.cob","*.cbl","*.cobol","*.cpy"],"residual":false}]}"#;
-        println!("{globs}");
+        let json = concat!(
+            r#"{"streams":[{"language":"cobol","globs":["*.cob","*.cbl","*.cobol","*.cpy"],"residual":false,"triggers":[],"version":""#,
+            env!("CARGO_PKG_VERSION"),
+            r#"","direct-child":false}]}"#
+        );
+        println!("{json}");
         std::process::exit(0);
     }
     let Some((root, rest)) = argv.split_first() else {

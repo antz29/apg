@@ -24,7 +24,11 @@ use crate::walk::walk_file;
 pub(crate) fn run(args: Vec<String>) -> Result<()> {
     // `--list-globs`: declare this frontend's claim without scanning.
     if args.get(1).map(String::as_str) == Some("--list-globs") {
-        let json = r#"{"streams":[{"language":"rust","globs":["*.rs"],"residual":false}]}"#;
+        let json = concat!(
+            r#"{"streams":[{"language":"rust","globs":["*.rs"],"residual":false,"triggers":["Cargo.toml","Cargo.lock"],"version":""#,
+            env!("CARGO_PKG_VERSION"),
+            r#"","direct-child":false}]}"#
+        );
         println!("{json}");
         return Ok(());
     }

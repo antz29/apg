@@ -95,11 +95,6 @@
     },
     {
       "kind": "is-role",
-      "source": "solution.component.language-claim-map",
-      "properties": {}
-    },
-    {
-      "kind": "is-role",
       "source": "solution.component.language-registry",
       "properties": {}
     },
@@ -435,11 +430,6 @@
     },
     {
       "kind": "is-role",
-      "source": "solution.component.language-fact-set-reuse",
-      "properties": {}
-    },
-    {
-      "kind": "is-role",
       "source": "solution.component.store-assembly",
       "properties": {}
     },
@@ -451,6 +441,21 @@
     {
       "kind": "is-role",
       "source": "solution.component.spec-lock-scenario-session-close",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.scanner-claim-resolution",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.scan-snapshot-diff",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.stale-language-reporting",
       "properties": {}
     }
   ]

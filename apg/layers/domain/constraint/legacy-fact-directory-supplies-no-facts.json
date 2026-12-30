@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "constraint",
   "name": "legacy-fact-directory-supplies-no-facts",
-  "body": "A repository's legacy `<git-common-dir>/apg/facts/` directory supplies no fact after the cutover, so no scan reads it and its removal touches that directory alone.",
+  "body": "A repository's legacy `<git-common-dir>/apg/facts/` directory supplies no fact and is retired on the first successful open, while the per-worktree `apg/.trans/cache` survives.",
   "properties": {},
   "out": [],
   "in": []

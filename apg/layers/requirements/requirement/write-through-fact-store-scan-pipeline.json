@@ -1,0 +1,193 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "write-through-fact-store-scan-pipeline",
+  "body": "The scan pipeline is a write-through per-language fact store: scanner claims decide targets, target scanners run, each stream's record and facts land in the store, and ingest rebuilds `db.lbug` from every stored fact set.",
+  "properties": {
+    "feature": "scan-write-through-fact-store"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.scanner-globs-are-the-single-claim-authority",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.scanner-declaration-carries-globs-residual-version-and-triggers",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.residual-stream-claims-unmatched-paths",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.uninstalled-language-files-fall-to-residual",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.overlapping-explicit-claims-are-reported",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.language-record-carries-version-triple-and-file-map",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.fact-store-holds-standard-facts-per-language",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.record-config-digest-covers-frontend-options-only",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.fact-store-records-are-repo-shared",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.snapshot-applies-prunes-and-ignore-before-glob-matching",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.language-targets-on-file-map-difference",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.language-targets-on-record-mismatch-or-trigger",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.file-map-diff-compares-content-identities",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.scan-runs-no-warm-prelude-or-completeness-probe",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.target-stream-runs-whole-language-facts",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.successful-scanner-writes-record-and-facts-in-one-transaction",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.failed-scanner-keeps-last-successful-facts",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.failed-scanner-exits-non-zero-and-other-languages-land",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.failed-language-retries-on-the-next-scan",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.failed-scan-rebuilds-db-from-store",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.stale-language-warning-names-record-and-differing-files",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.ingest-always-reads-every-language-from-store",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.scan-pipeline-has-no-splice-or-record-from-graph",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.apg-version-mismatch-rescans-every-language",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.one-file-edit-runs-only-matching-streams",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.fact-store-drops-retired-unit-and-body-tables",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.scan-pipeline-drops-retired-cache-machinery",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.retired-model-tests-deleted-or-rewritten",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.claim-glob-dialect-and-direct-child-flag",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.stream-version-is-the-scanners-package-version",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.duplicate-language-id-is-a-declaration-error",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scanner-claim-resolution",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-orchestration",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.fact-store-persistence",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.graph-materialization",
+      "properties": {}
+    }
+  ]
+}

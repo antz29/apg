@@ -14,6 +14,16 @@
       "kind": "requires",
       "target": "requirements.requirement.main-e2e-spec-lock-scenario-passes-under-pool-load",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.phase-end-runs-hermetic-gate",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.pre-merge-runs-full-e2e-gate",
+      "properties": {}
     }
   ],
   "in": []

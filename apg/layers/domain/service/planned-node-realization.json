@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "planned-node-realization",
-  "body": "The capability that replaces a planned Implementation node with the declaration a scan emits at its FQN on both build paths, in every crate, and settles each incident edge onto the real node.",
+  "body": "The capability that replaces a planned Implementation node with the declaration a scan emits at its FQN, in every crate, and settles each incident edge onto the real node.",
   "properties": {},
   "out": [
     {

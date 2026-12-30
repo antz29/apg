@@ -405,14 +405,16 @@ mod e2e {
         );
     }
 
-    /// A targeted rescan — the tree re-scanned incrementally after one file
-    /// changed — renders exactly the identities the first full scan rendered
-    /// for the unchanged code: the module FQN set and every
-    /// `Module`-`Contains`->`File` pair are unchanged, and every declaration FQN
-    /// persists unchanged. The edit's new declaration is the only addition,
-    /// nested under its own directory module, so the unchanged sibling
-    /// directories the rescan reuses from recorded facts cannot re-render
-    /// differently.
+    /// A changed-tree scan — the tree re-scanned after one file changed —
+    /// renders exactly the identities the first full scan rendered for the
+    /// unchanged code from the write-through fact store's stored fact set: the
+    /// module FQN set and every `Module`-`Contains`->`File` pair are unchanged,
+    /// and every declaration FQN persists unchanged. The edit's new declaration
+    /// is the only addition, nested under its own directory module, so the
+    /// unchanged sibling directories the rescan re-assembles from stored facts
+    /// cannot re-render differently; a `--force` rebuild of the same tree
+    /// renders the same identities. No scan logs the retired
+    /// `[scan] warm cache:` or `[scan] incremental:` lines.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo/spawned apg/cppfrontend/db.lbug/git); run via cargo test-e2e"]
     fn targeted_rescan_renders_the_full_scan_identities() {
@@ -432,8 +434,12 @@ mod e2e {
                 ("src/c/three.cpp", "int three() { return 3; }\n"),
             ],
         );
-        // Full scan: the recorded baseline the targeted rescan diffs against.
-        scan_cpp(&repo, &[]);
+        // Full scan: the baseline the changed-tree scan must match.
+        let full_log = scan_cpp(&repo, &[]);
+        assert!(
+            !full_log.contains("[scan] warm cache:") && !full_log.contains("[scan] incremental:"),
+            "the full scan must not log the retired warm-cache/incremental lines: {full_log}"
+        );
 
         let full_modules = column(&query_rows(&repo, MODULES), "n.fqn");
         let full_module_files = pairs(&query_rows(&repo, MODULE_FILES), "m.fqn", "f.fqn");
@@ -481,12 +487,18 @@ mod e2e {
         );
         repo.commit_all("add three_extra");
 
-        // The second scan is the targeted (incremental) rescan: the pipeline
-        // names the incremental branch rather than skipping the change.
+        // The second scan is the changed-tree scan: the write-through fact
+        // store re-assembles the full graph from every stream's stored fact
+        // set, spawning only the changed language's frontend. No retired
+        // warm-cache/incremental line is emitted.
         let log = scan_cpp(&repo, &[]);
         assert!(
-            log.contains("[scan] incremental:"),
-            "the second scan must take the targeted/incremental path: {log}"
+            !log.contains("[scan] warm cache:") && !log.contains("[scan] incremental:"),
+            "the changed-tree scan must not log the retired warm-cache/incremental lines: {log}"
+        );
+        assert!(
+            log.contains("[scan] running cpp frontend"),
+            "the changed-tree scan spawns the changed language's frontend: {log}"
         );
 
         let modules = column(&query_rows(&repo, MODULES), "n.fqn");
@@ -527,6 +539,25 @@ mod e2e {
                 "cpp.src/c.three_extra".to_string()
             )),
             "the new declaration nests under its own edited file's module: {file_functions:?}"
+        );
+
+        // A --force rebuild of the same tree renders the same full-scan
+        // identities: the changed-tree scan's graph equals the full rebuild's.
+        scan_cpp(&repo, &["--force"]);
+        assert_eq!(
+            column(&query_rows(&repo, MODULES), "n.fqn"),
+            modules,
+            "the changed-tree scan's module set equals a --force rebuild's"
+        );
+        assert_eq!(
+            pairs(&query_rows(&repo, MODULE_FILES), "m.fqn", "f.fqn"),
+            module_files,
+            "the changed-tree scan's Module-Contains->File pairs equal a --force rebuild's"
+        );
+        assert_eq!(
+            column(&query_rows(&repo, FUNCTIONS), "n.fqn"),
+            functions,
+            "the changed-tree scan's declaration FQNs equal a --force rebuild's"
         );
     }
 }

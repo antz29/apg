@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "sln-language-root",
-  "body": "The sln language id is a member of the canonical language-root set, so ingestor rooting, code-reference classification, planned-node realization and the incremental language map each recognise sln-rooted identities.",
+  "body": "The sln language id is a member of the canonical language-root set, so ingestor rooting, code-reference classification and planned-node realization each recognise sln-rooted identities.",
   "properties": {
     "feature": "csharp-projects"
   },

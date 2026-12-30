@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "ignore-change-test-single-yaml-fixture-file",
+  "body": "The phase-11 `write_through_ignore_change_targets_via_filtered_file_map` test asserts the re-run `yaml` stream's filtered file map is empty after `config/app.yaml` is added to the config `ignore` list, which holds because `structural_repo` has `config/app.yaml` as its only yaml-owned file. Upgrade when `structural_repo` grows another `.yaml` file — update the expected filtered file map and assertions for it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.e2e.write_through_ignore_change_targets_via_filtered_file_map",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

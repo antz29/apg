@@ -1,9 +1,0 @@
-{
-  "layer": "domain",
-  "type": "constraint",
-  "name": "cache-key-classification-completeness",
-  "body": "The classification component of the cache key must be a stable digest of exactly the graph-affecting classification inputs, moving whenever a built-in per-language default changes.",
-  "properties": {},
-  "out": [],
-  "in": []
-}

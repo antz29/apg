@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "struct-list-globs-runtime-output-unverified",
+  "body": "The built `structfrontend --list-globs` runtime output is not verified by direct execution in the structlib implementer's session (shell execution of the binary is refused); it is covered by the unit test over the identical renderer `list_globs_json`. Upgrade by adding a granted e2e `--list-globs` invocation when the claim output must be guarded.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.structfrontend.cli.parse_args",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

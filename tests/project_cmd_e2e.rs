@@ -1498,21 +1498,28 @@ fn count_dirs_named(root: &Path, name: &str) -> usize {
 mod e2e {
     use super::*;
 
-    /// `apg project start` at a
-    /// freshly-scanned main copies main's `apg/.trans` into the branch — the
-    /// branch `db.lbug` carries main's scan with its `Scan` row re-anchored to
-    /// the branch HEAD, its row set equals a full scan's, and NO new frontend
-    /// runs (the copied `apg-frontend.log` still carries main's single frontend
-    /// run and nothing is appended).
+    /// A freshly-scanned main checkout records every present stream's record
+    /// and fact set in the repo-shared store (`<git-common-dir>/apg/facts.db`);
+    /// `apg project start` seeds the branch `db.lbug` from main's scan without
+    /// spawning a frontend, and the new worktree's first scan compares its
+    /// snapshot against those repo-shared per-stream records: every stream's
+    /// file map matches, so zero frontends spawn and the graph is re-assembled
+    /// from the stored fact sets — equal to the full scan of the commit, with
+    /// none of the retired warm-cache/incremental log lines.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn warm_cache_project_start_spawns_no_frontend_and_equals_a_full_scan() {
         let (base, repo_dir, home) = warm_scratch("warm");
+        // Heal the layout before the scan so `project start`'s self-heal
+        // commits nothing and the branch tree matches the scanned tree.
+        std::fs::write(repo_dir.join(".gitattributes"), MERGE_DRIVER_ATTRIBUTES).unwrap();
+        apg::install::scaffold_backlog_layout(&repo_dir).unwrap();
+        warm_commit_all(&repo_dir, "heal layout");
         // Start claims the positional backlog item, so seed it before the scan.
-        seed_start_item_at(&repo_dir, "foo");
+        seed_start_item_ignored_at(&repo_dir, "foo");
 
-        // Full scan on the main checkout: populates main's `.trans` (the
-        // database + the frontend log) at the recorded HEAD.
+        // Full scan on the main checkout: populates main's `.trans` and records
+        // every present stream's record and fact set in the repo-shared store.
         let scan = warm_run(&repo_dir, &home, &["scan", "."]);
         assert!(
             scan.status.success(),
@@ -1526,6 +1533,27 @@ mod e2e {
             main_log.contains("running go frontend"),
             "the baseline full scan must spawn the go frontend: {main_log}"
         );
+        assert!(
+            !main_log.contains("[scan] warm cache:") && !main_log.contains("[scan] incremental:"),
+            "the full scan must not log the retired warm-cache/incremental lines: {main_log}"
+        );
+        // The repo-shared per-stream records hold the go stream's file map.
+        let store = apg::cache::FactStore::resolve(&repo_dir.join(specs::LAYOUT))
+            .expect("resolve the repo-shared fact store");
+        let records = store
+            .language_record_metas()
+            .expect("read the stored per-stream records");
+        let go = records
+            .iter()
+            .find_map(|(lang, record)| (lang == "go").then_some(record))
+            .expect("the go stream's record must be stored in the repo-shared store");
+        for path in ["a/a.go", "b/b.go", "c/c.go"] {
+            assert!(
+                go.file_map.contains_key(path),
+                "the stored go file map must cover {path}: {:?}",
+                go.file_map.keys().collect::<Vec<_>>()
+            );
+        }
         let full_scan_records = graph_records(&repo_dir);
         assert!(
             !full_scan_records.is_empty(),
@@ -1547,16 +1575,35 @@ mod e2e {
             wt_trans.join("db.lbug").exists(),
             "the branch db.lbug must be seeded"
         );
-
         // The copied log is unchanged — start appended nothing, so no new
-        // frontend ran. The branch DB is a copy of main's scan except its
-        // `Scan` control row, which start re-anchors to the branch HEAD after
-        // the self-heal commits; the row-for-row equality below is the content
-        // check, and `graph_records` skips that control row.
+        // frontend ran.
         assert_eq!(
             std::fs::read_to_string(wt_trans.join("apg-frontend.log")).unwrap(),
             main_log,
-            "the copied frontend log must be byte-identical — no new frontend ran"
+            "the copied frontend log must be byte-identical — no new frontend ran during start"
+        );
+
+        // Discard the seeded derived index so the worktree's first scan runs
+        // the write-through assembly: its snapshot is compared against the
+        // repo-shared per-stream records (all matching), zero frontends spawn
+        // and the graph is re-assembled from the stored fact sets.
+        for name in ["db.lbug", "db.lbug.wal", "db.lbug.shm"] {
+            let _ = std::fs::remove_file(wt_trans.join(name));
+        }
+        let wt_scan = warm_run(&wt, &home, &["scan", "."]);
+        let wt_stderr = String::from_utf8_lossy(&wt_scan.stderr);
+        assert!(wt_scan.status.success(), "worktree scan: {wt_stderr}");
+        assert!(
+            !wt_stderr.contains("[scan] running ") && !wt_stderr.contains("[scan] fast-path:"),
+            "the worktree's first scan must re-assemble the shared store with zero frontends: {wt_stderr}"
+        );
+        assert!(
+            !wt_stderr.contains("[scan] warm cache:") && !wt_stderr.contains("[scan] incremental:"),
+            "the worktree scan must not log the retired warm-cache/incremental lines: {wt_stderr}"
+        );
+        assert!(
+            wt_stderr.contains("graph (full load):") && wt_stderr.contains("[load] Database::new"),
+            "the worktree's first scan must assemble the full store and run the in-process full load: {wt_stderr}"
         );
 
         // Same database rows — code nodes/edges and authored/transient records
@@ -1564,7 +1611,7 @@ mod e2e {
         assert_eq!(
             graph_records(&wt),
             full_scan_records,
-            "the branch database rows must equal a full scan of the commit"
+            "the worktree's store-assembled database rows must equal a full scan of the commit"
         );
 
         let _ = std::fs::remove_dir_all(&base);
@@ -8206,20 +8253,17 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// `apg project start` seeds the new worktree's
-    /// per-worktree fact-store rows (refs/manifest, scan record) from the main
-    /// checkout's. A cold main scan, then
-    /// start, then a one-file commit in the worktree, must make the worktree's
-    /// FIRST scan a delta over the copied database — the whole-language target
-    /// set promotes all three observed go files (a/a.go, b/b.go, c/c.go), so
-    /// the log shows `[scan] incremental: 3 target file(s), 3 reusable file(s)`,
-    /// spawning only the changed language's go frontend (go.mod and .gitignore
-    /// skipped, their facts reused) — instead of the cold
-    /// `no recorded scan/manifest — full scan` the absent per-worktree rows
-    /// produce. The database load itself is the one full-store assembly
-    /// (`graph (full load):` + the parquet load files, rebuilt on the session's
-    /// held connection), not a splice path. Fails without the start-time
-    /// seeding.
+    /// A freshly-scanned main checkout records every present stream's record
+    /// and fact set in the repo-shared store (`<git-common-dir>/apg/facts.db`);
+    /// `apg project start` seeds the branch `db.lbug` from main's scan and no
+    /// per-worktree fact rows — the store is repo-wide, one record per stream.
+    /// A one-file commit in the new worktree makes its first scan compare its
+    /// snapshot against those repo-shared per-stream records: only the go
+    /// stream's file map differs, so only the go frontend spawns (the matching
+    /// misc stream keeps its stored record and fact set, no toml/misc stream
+    /// spawns) and the graph is re-assembled in one full load (the seeded
+    /// `db.lbug` routes the full load through the live session) — with none of
+    /// the retired warm-cache/incremental log lines.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/worktree/spawned apg/db.lbug); run via cargo test-e2e"]
     fn project_start_seeds_fact_rows_so_the_worktree_first_scan_is_incremental() {
@@ -8229,28 +8273,56 @@ mod e2e {
         // and the backlog layout (`scaffold_backlog_layout`'s additive `durable`
         // mode key, the `.gitignore` entry and the tracked set — it adds no
         // scan-exclusion config). Commit both before the scan so start's
-        // self-heal commits nothing and the seeded scan record's content key
-        // still matches the branch HEAD — the seeded incremental path this test
-        // pins.
+        // self-heal commits nothing and the branch tree matches the scanned tree.
         std::fs::write(repo_dir.join(".gitattributes"), MERGE_DRIVER_ATTRIBUTES).unwrap();
         apg::install::scaffold_backlog_layout(&repo_dir).unwrap();
         warm_commit_all(&repo_dir, "add merge-driver binding");
         // The layout is healed above, so seed the item ignored: start commits
-        // nothing and the seeded scan's content key still matches the branch HEAD.
+        // nothing and the branch tree still matches the scanned tree.
         seed_start_item_ignored_at(&repo_dir, "demo");
 
-        // (1) Cold full scan of main: records main's refs/manifest and scan
-        // record — and lands the `db.lbug` the worktree's start copies.
+        // (1) Cold full scan of main: records every present stream's record
+        // and fact set in the repo-shared store — and lands the `db.lbug` the
+        // worktree's start copies.
         let main_scan = warm_run(&repo_dir, &home, &["scan", "."]);
         let main_err = String::from_utf8_lossy(&main_scan.stderr);
         assert!(main_scan.status.success(), "main scan: {main_err}");
+        let main_trans = repo_dir.join(specs::LAYOUT).join(specs::TRANS);
+        let main_log = std::fs::read_to_string(main_trans.join("apg-frontend.log")).unwrap();
         assert!(
-            !main_err.contains("[scan] incremental:"),
-            "the main checkout's cold scan must be a full scan: {main_err}"
+            main_log.contains("running go frontend"),
+            "the baseline full scan must spawn the go frontend: {main_log}"
         );
+        assert!(
+            !main_log.contains("[scan] warm cache:")
+                && !main_log.contains("[scan] incremental:")
+                && !main_err.contains("[scan] warm cache:")
+                && !main_err.contains("[scan] incremental:"),
+            "the main checkout's cold scan must not log the retired warm-cache/incremental lines: {main_log}"
+        );
+        let main_store = apg::cache::FactStore::resolve(&repo_dir.join(specs::LAYOUT))
+            .expect("resolve the repo-shared fact store");
+        let records_before: BTreeMap<String, apg::cache::LanguageRecord> = main_store
+            .language_record_metas()
+            .expect("read the stored per-stream records")
+            .into_iter()
+            .collect();
+        assert!(
+            records_before.contains_key("go") && records_before.contains_key("misc"),
+            "the cold scan records the present go and misc streams: {:?}",
+            records_before.keys().collect::<Vec<_>>()
+        );
+        for path in ["a/a.go", "b/b.go", "c/c.go"] {
+            assert!(
+                records_before["go"].file_map.contains_key(path),
+                "the stored go file map must cover {path}: {:?}",
+                records_before["go"].file_map.keys().collect::<Vec<_>>()
+            );
+        }
 
-        // (2) Project start: branch + worktree + the copied `.trans` scan, plus
-        // the seeded per-worktree store rows.
+        // (2) Project start: branch + worktree + the copied `.trans` scan, and
+        // NO per-worktree fact rows — every worktree resolves the one
+        // repo-shared store, whose per-stream records are unchanged by start.
         let start = warm_run(&repo_dir, &home, &["project", "start", "demo"]);
         assert!(
             start.status.success(),
@@ -8264,9 +8336,24 @@ mod e2e {
             wt_trans.join("db.lbug").exists(),
             "the branch db.lbug must be seeded from main's scan"
         );
+        let wt_store = apg::cache::FactStore::resolve(&wt.join(specs::LAYOUT))
+            .expect("resolve the worktree's fact store");
+        assert_eq!(
+            wt_store.root, main_store.root,
+            "every worktree resolves the one repo-shared fact store"
+        );
+        let records_after_start: BTreeMap<String, apg::cache::LanguageRecord> = wt_store
+            .language_record_metas()
+            .expect("read the stored per-stream records")
+            .into_iter()
+            .collect();
+        assert_eq!(
+            records_after_start, records_before,
+            "project start seeds no per-worktree fact rows: the shared records are unchanged"
+        );
 
         // (3) One tracked source file changes and is committed in the worktree:
-        // HEAD advances by exactly one file relative to the seeded manifest.
+        // only the go stream's snapshot file map now differs from its stored record.
         std::fs::write(
             wt.join("c/c.go"),
             "package c\n\nimport \"scratch/b\"\n\nfunc Bar() int { return b.Foo() + 1 }\n",
@@ -8274,41 +8361,83 @@ mod e2e {
         .unwrap();
         warm_commit_all(&wt, "edit one file");
 
-        // (4) The worktree's first scan must be the delta against the SEEDED
-        // rows — the whole-language target set of three observed go files
-        // (a/a.go, b/b.go, c/c.go), spawning only the changed language's go
-        // frontend (go.mod and .gitignore skipped, their facts reused) and
-        // assembling the whole graph in one full load — proving the
-        // per-worktree manifest/scan rows were seeded, not re-derived from a
-        // cold full scan.
+        // (4) The worktree's first scan compares its snapshot against the
+        // repo-shared per-stream records: only the go stream's file map differs,
+        // so only the go frontend spawns; the matching misc stream (go.mod,
+        // .gitignore, .gitattributes) is skipped and keeps its stored record.
+        // The graph is assembled in one full load, routed through the live
+        // session because the seeded `db.lbug` exists.
         let scan = warm_run(&wt, &home, &["scan", "."]);
         let stderr = String::from_utf8_lossy(&scan.stderr);
         assert!(scan.status.success(), "worktree scan: {stderr}");
         assert!(
-            stderr.contains("[scan] incremental: 3 target file(s),"),
-            "the worktree's first scan must target the whole go language (3 files): {stderr}"
-        );
-        assert!(
             stderr.contains("[scan] running go frontend"),
-            "the whole-language Go delta must spawn the go frontend: {stderr}"
+            "the differing go stream must spawn the go frontend: {stderr}"
         );
         assert!(
             !stderr.contains("[scan] running toml frontend")
                 && !stderr.contains("[scan] running misc frontend"),
-            "the skipped go.mod and .gitignore streams must not spawn: {stderr}"
+            "the streams whose files match the repo-shared records must not spawn: {stderr}"
+        );
+        assert!(
+            !stderr.contains("[scan] warm cache:") && !stderr.contains("[scan] incremental:"),
+            "the worktree scan must not log the retired warm-cache/incremental lines: {stderr}"
         );
         assert!(
             stderr.contains("graph (full load):")
-                && stderr.contains("[load] writing parquet load files..."),
-            "the worktree scan must assemble the whole graph in one full load: {stderr}"
+                && stderr.contains("[load] writing parquet load files...")
+                && stderr.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the worktree scan must re-assemble the whole graph in one full load through the live session: {stderr}"
         );
-        assert!(
-            stderr.contains("[load] db.lbug rebuilt on the session's held connection"),
-            "the full assembly must publish through the live session: {stderr}"
+
+        // Only the go stream's record was rewritten: the skipped streams keep
+        // their stored record metadata, and go picks up the edit's content OID
+        // and the worktree HEAD sha.
+        let records_after: BTreeMap<String, apg::cache::LanguageRecord> = wt_store
+            .language_record_metas()
+            .expect("read the stored per-stream records")
+            .into_iter()
+            .collect();
+        assert_eq!(
+            records_after
+                .keys()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>(),
+            records_before
+                .keys()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>(),
+            "targeting rewrites only the differing stream's record"
         );
-        assert!(
-            !stderr.contains("no recorded scan/manifest — full scan"),
-            "the worktree's per-worktree store rows were not seeded — the scan fell back to a cold full scan: {stderr}"
+        for (lang, record) in &records_before {
+            if lang != "go" {
+                assert_eq!(
+                    &records_after[lang], record,
+                    "the skipped {lang} stream's stored record stays untouched"
+                );
+            }
+        }
+        let new_c_oid = apg::cache::blob_oid_of_file(&wt.join("c/c.go")).expect("hash c/c.go");
+        assert_ne!(
+            Some(&new_c_oid),
+            records_before["go"].file_map.get("c/c.go"),
+            "the edit must change c/c.go's content OID"
+        );
+        assert_eq!(
+            records_after["go"].file_map.get("c/c.go"),
+            Some(&new_c_oid),
+            "the targeted go record picks up the edit's content OID"
+        );
+        let wt_head = git2::Repository::open(&wt)
+            .unwrap()
+            .head()
+            .unwrap()
+            .target()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            records_after["go"].git_sha, wt_head,
+            "the targeted go record carries the worktree HEAD sha"
         );
 
         let _ = std::fs::remove_dir_all(&base);

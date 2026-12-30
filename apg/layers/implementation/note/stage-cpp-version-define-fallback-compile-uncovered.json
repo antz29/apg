@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "stage-cpp-version-define-fallback-compile-uncovered",
+  "body": "`stage_cpp` passes `-DAPG_FRONTEND_VERSION=\\\"<CARGO_PKG_VERSION>\\\"` to its `g++` compile of `src/cpplib/main.cpp`, but the no-define fallback compile has no automated coverage: the build-implementer's shell grant does not admit `g++`, so the fallback path is observed only by a direct `g++` compile when the `#else \"\"` fallback is exercised. Upgrade by adding an automated no-define compile check if the fallback must be guarded.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.build_script_build.stage_cpp",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

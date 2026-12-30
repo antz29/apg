@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "trigger-map-store-format-bump-full-rescan",
+  "body": "The stored language record's shape (the per-stream trigger map beside the file map) is tied to the store-wide FACTS_FORMAT_VERSION marker: a store recording another format is discarded on open (Store::open → Store::rebuild) and the next scan rebuilds it from scratch, costing one full rescan per existing checkout. Upgrade to a per-table format marker only if preserving the derived fact store across an upgrade becomes a requirement.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.cache.store.Store.open",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

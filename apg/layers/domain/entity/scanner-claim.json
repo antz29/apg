@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "scanner-claim",
+  "body": "One stream's `--list-globs` claim declaration: its `language`, `globs`, `residual` flag, `triggers` paths, declared scanner package `version` and optional `direct-child` flag (default false), read from the installed scanner.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.claim-declaration",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.scanner-claim-resolution",
+      "properties": {}
+    }
+  ]
+}

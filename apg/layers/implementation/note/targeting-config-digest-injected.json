@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "targeting-config-digest-injected",
+  "body": "The scan driver (`rust.apg.scan.cmd_scan`) computes each stream's current `config_digest` from that stream's own effective frontend options (its `frontends.<id>` map, `{}` when absent) as `cache::digest_str(\"frontend=<lang>=<json>\")` — never the global `ignore` list, which reaches targeting through the filtered snapshot and file map — and injects the per-language digest map via `TargetView.config_digests`. Limit: targeting does not derive the current digest itself; the caller must supply that per-stream derivation. Upgrade: move the digest derivation into targeting if the scan driver and targeting must share it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.targeting.TargetView",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

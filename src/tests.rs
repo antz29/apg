@@ -12,7 +12,8 @@ mod unit {
     /// start, one held connection with one queue, idle close, the hidden
     /// `apg session serve --worktree <path>` process and the write-then-durable
     /// `--durable` request — the `--force` rebuild text against the
-    /// database-only artifact, and the per-language scan spawn rule.
+    /// database-only artifact, and the write-through per-stream scan
+    /// targeting.
     #[test]
     fn help_text_documents_strict_surface_and_preserves_review() {
         let help = help_text();
@@ -162,9 +163,8 @@ mod unit {
         );
         // scan-force phase-01 task-3: the SCAN OPTIONS block documents `--force`
         // as the from-scratch rebuild that discards the database (`db.lbug`)
-        // and re-runs the present-file languages' frontends (never a
-        // warm/incremental fact reuse); the retired `graph.jsonl` export is not
-        // named.
+        // and re-runs the present-file languages' frontends; the retired
+        // `graph.jsonl` export is not named.
         let scan_options = help
             .lines()
             .skip_while(|l| !l.contains("SCAN OPTIONS:"))
@@ -216,26 +216,36 @@ mod unit {
             !scan_options.contains("<blacklist"),
             "the retired positional blacklist is gone: {scan_options}"
         );
-        // phase-02 task-5: the scan help states the per-language spawn rule —
-        // a changed-tree scan spawns only the changed languages' frontends, a
-        // first or forced scan spawns the present-file languages, and a
-        // warm-complete hit spawns none — instead of every installed frontend
-        // running on every scan.
+        // phase-10 task-28: the scan help states the write-through per-stream
+        // model — a stream's frontend spawns when its stored record diverges
+        // (file-map diff, trigger baseline, scanner version or config digest)
+        // or it has no record, while unchanged current streams are served from
+        // their stored fact set with zero frontend spawn.
         assert!(
-            scan_options.contains("Each scan spawns per language")
-                && scan_options.contains("a changed-tree scan spawns only the installed")
-                && scan_options
-                    .contains("frontends whose language owns a changed, added or removed file"),
-            "the scan options document the changed-tree per-language spawn rule: {scan_options}"
+            scan_options.contains("Each scan is write-through per stream")
+                && scan_options.contains("a stream is targeted")
+                && scan_options.contains("when its per-stream stored record diverges"),
+            "the scan options document per-stream record-divergence targeting: {scan_options}"
+        );
+        for divergence in [
+            "file-map diff",
+            "trigger-baseline change",
+            "scanner-version",
+            "config-digest",
+        ] {
+            assert!(
+                scan_options.contains(divergence),
+                "the scan options name the {divergence:?} record divergence: {scan_options}"
+            );
+        }
+        assert!(
+            scan_options.contains("or it has no record"),
+            "the scan options name a missing record as a spawn reason: {scan_options}"
         );
         assert!(
-            scan_options.contains("a first or forced scan spawns")
-                && scan_options.contains("the present-file languages"),
-            "the scan options document the first/forced present-file spawn rule: {scan_options}"
-        );
-        assert!(
-            scan_options.contains("a warm-complete hit spawns none"),
-            "the scan options document the warm-complete skip: {scan_options}"
+            scan_options.contains("unchanged current streams are served")
+                && scan_options.contains("from their stored fact set with zero frontend spawn"),
+            "the scan options serve unchanged current streams from the stored fact set with zero frontend spawn: {scan_options}"
         );
         assert!(
             !scan_options.contains("Every installed frontend runs over the whole base tree"),

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "factstore-language-record-mirrors-store-row",
+  "body": "`rust.apg.cache.factstore.LanguageRecord` mirrors `cache::LanguageRecordRow` field-for-field with a manual field copy in `FactStore.replace_language`. Limit: the two shapes can drift if a field is added to one and not the other. Upgrade: add a single conversion (or share the row type) instead of duplicating fields if the two ever diverge.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.cache.factstore.LanguageRecord",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

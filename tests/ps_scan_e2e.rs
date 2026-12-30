@@ -430,15 +430,17 @@ mod e2e {
 
     /// ps-file-dependency-cached-assembly: main.ps1's dot-source and
     /// import-module Struct-to-File Uses (beside PROGA's COBOL copy edge) hold
-    /// with their kinds through every assembly of an auto-detected scan: the
-    /// cold full scan, the warm-cache path (db.lbug deleted, every file from
-    /// cached units, zero frontends), a COBOL-only edit beside a spec-only
-    /// durable delta (one hand-written node file) — the cobol frontend spawns,
-    /// the ps frontend is skipped and its facts reused, and the authored row is
+    /// with their kinds through every assembly of an auto-detected write-through
+    /// scan: the cold full scan, a rescan with the derived index gone (the fact
+    /// store's stored fact sets re-assemble the graph with zero frontends
+    /// spawned), a COBOL-only edit beside a spec-only durable delta (one
+    /// hand-written node file) — the cobol frontend spawns, the ps frontend is
+    /// skipped and its stored facts re-assembled, and the authored row is
     /// admitted into the one full-store assembly and full bulk load — and a
-    /// `--force` rebuild. The whole `apg/` layout is ignored and untracked so
-    /// every tracked path is a located File with a fact unit (the warm path
-    /// needs one per entry).
+    /// `--force` rebuild. No scan logs the retired `[scan] warm cache:` or
+    /// `[scan] incremental:` lines: the fact store is written through per
+    /// stream and re-assembled whole. The whole `apg/` layout is ignored and
+    /// untracked so every tracked path is a located File with a fact set.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend/cobolfrontend/structfrontend, db.lbug); run via cargo test-e2e"]
     fn file_dependency_edges_survive_the_cached_fact_assembly() {
@@ -469,9 +471,16 @@ mod e2e {
             args.extend_from_slice(extra);
             p.apg(root, &args)
         };
+        let assert_no_retired_log = |log: &str, when: &str| {
+            assert!(
+                !log.contains("[scan] warm cache:") && !log.contains("[scan] incremental:"),
+                "{when} must not log the retired warm-cache/incremental lines: {log}"
+            );
+        };
 
         // (1) Cold full scan.
         let log = scan(&[]);
+        assert_no_retired_log(&log, "(1) cold full scan");
         assert!(
             log.contains("[scan] running ps frontend")
                 && log.contains("[scan] running cobol frontend"),
@@ -496,33 +505,35 @@ mod e2e {
         expected.sort();
         assert_eq!(file_edge_rows(root), expected, "(1) cold full scan");
 
-        // (2) Warm cache: the derived index is gone, the recorded scan at
-        // HEAD assembles every file from cached units with zero frontends.
+        // (2) Stored-fact re-assembly: the derived index is gone and the tree
+        // is unchanged, so every stream's stored fact set matches the snapshot
+        // and re-assembles the graph with zero frontends spawned.
         let trans = p.repo.apg_root().join(".trans");
         for name in ["db.lbug", "db.lbug.wal", "db.lbug.shm"] {
             let _ = std::fs::remove_file(trans.join(name));
         }
         let log = scan(&[]);
+        assert_no_retired_log(&log, "(2) stored-fact re-assembly");
         assert!(
-            log.contains("[scan] warm cache: recorded scan at HEAD"),
-            "(2) must take the warm-cache path: {log}"
-        );
-        assert!(
-            !log.contains("[scan] running "),
-            "(2) the warm path runs zero frontends: {log}"
+            !log.contains("[scan] running ") && !log.contains("[scan] fast-path:"),
+            "(2) the re-assembly runs zero frontends and takes no fast path: {log}"
         );
         assert!(
             log.contains("graph (full load):") && log.contains("[load] Database::new"),
-            "(2) the warm-cache path must assemble the full store and run the in-process full load: {log}"
+            "(2) the re-assembly must assemble the full store and run the in-process full load: {log}"
         );
-        assert_eq!(file_edge_rows(root), expected, "(2) warm cache");
+        assert_eq!(
+            file_edge_rows(root),
+            expected,
+            "(2) stored-fact re-assembly"
+        );
 
         // (3) Full-store assembly: a COBOL-only edit beside a spec-only durable
-        // delta (one hand-written node file) re-assembles through
-        // ingest_with_reuse — the emitted records, the cached fact sets and the
-        // authored tail merge into the one full-store graph, published through
-        // the one full bulk load. Only the cobol frontend spawns on the
-        // changed-tree scan; the ps frontend is skipped and its facts reused.
+        // delta (one hand-written node file) re-assembles every stream's stored
+        // fact set plus the authored tail into the one full-store graph,
+        // published through the one full bulk load. Only the cobol frontend
+        // spawns on the changed-tree scan; the ps frontend is skipped and its
+        // stored facts re-assembled.
         std::fs::write(
             root.join("PROGA.cbl"),
             PROGA.replacen("\n", "\n      * edited\n", 1),
@@ -537,10 +548,7 @@ mod e2e {
         )
         .unwrap();
         let log = scan(&[]);
-        assert!(
-            log.contains("[scan] incremental: "),
-            "(3) log must show the incremental target set: {log}"
-        );
+        assert_no_retired_log(&log, "(3) full-store assembly");
         assert!(
             log.contains("[scan] running cobol frontend")
                 && !log.contains("[scan] running ps frontend"),
@@ -556,6 +564,7 @@ mod e2e {
 
         // (4) A --force rebuild.
         let log = scan(&["--force"]);
+        assert_no_retired_log(&log, "(4) --force rebuild");
         assert!(
             log.contains("graph (full load):") && log.contains("[load] Database::new"),
             "(4) --force must run the from-scratch in-process full load: {log}"

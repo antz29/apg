@@ -1,0 +1,46 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "scan-snapshot-diff",
+  "body": "The capability that captures the current filtered tree snapshot after the built-in prunes and the config `ignore` list and diffs each stream's stored file map against it by content identity.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.snapshot-applies-prunes-and-ignore-before-glob-matching",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.file-map-diff-compares-content-identities",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.language-record-carries-version-triple-and-file-map",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.record-config-digest-covers-frontend-options-only",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.language-record",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.scan-snapshot-diff",
+      "properties": {}
+    }
+  ]
+}

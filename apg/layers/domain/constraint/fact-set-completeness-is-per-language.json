@@ -1,9 +1,0 @@
-{
-  "layer": "domain",
-  "type": "constraint",
-  "name": "fact-set-completeness-is-per-language",
-  "body": "A language's stored fact set is complete only as a whole against its observed files and module scaffolding, and a language whose fact set is absent or incomplete is a scan target.",
-  "properties": {},
-  "out": [],
-  "in": []
-}

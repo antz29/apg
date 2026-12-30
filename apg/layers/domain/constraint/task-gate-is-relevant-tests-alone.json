@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "task-gate-is-relevant-tests-alone",
+  "body": "A plan task's done-gate is the targeted tests relevant to the task alone, the phase-end gate runs the hermetic gate, and the pre-merge gate runs the full e2e gate.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

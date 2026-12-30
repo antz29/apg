@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "targeting-removed-trigger-scan-cost",
+  "body": "The removed-trigger scan in `TargetView::targets` iterates every stored record's `file_map` keys per stream and filters them through `stored_trigger_oid`; the work is O(streams × stored paths) per scan. Limit: targeting cost grows with the size of stored file maps. Upgrade: use an indexed trigger-path lookup if targeting profiles show up.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.targeting.TargetView.targets",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -29,6 +29,16 @@
       "kind": "requires",
       "target": "requirements.requirement.agent-builder-env-shell-grant",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.staged-gate-discipline",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.task-verification-checks-relevant-tests-only",
+      "properties": {}
     }
   ],
   "in": []

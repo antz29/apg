@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "group",
   "name": "graph-materialization",
-  "body": "The program graph's single derived database: what a scan writes it from, how a scan replaces it, and when a database is discarded for a rebuild.",
+  "body": "The program graph's single derived database: what a scan loads it from — every language's stored fact set and the authored layer rows — and when the database is discarded for a rebuild.",
   "properties": {
     "attribute": "core",
     "root": "derived-database"

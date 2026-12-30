@@ -77,28 +77,6 @@ pub struct IngestOptions<'a> {
     pub stamps: Option<&'a BTreeMap<u32, String>>,
 }
 
-/// Reuse inputs for the full-store assembly: the
-/// cached facts for files whose bytes AND resolution inputs are unchanged,
-/// projected onto the current worktree. The emitted records are ingested
-/// first, then the cached units are merged in through [`splice_cached`].
-pub struct Reuse<'a> {
-    /// The store the cached units live in (already loaded).
-    pub store: &'a crate::cache::FactStore,
-    /// The cache key the units were stored under.
-    pub cache_key: &'a crate::cache::CacheKey,
-    /// Relative path (`/`-separated) -> `(lang, blob OID)` for units to reuse.
-    pub files: Vec<(String, String, String)>,
-    /// The scan root the cached units are re-based onto (absolute).
-    pub reader_root: String,
-    /// The languages whose frontend was **skipped entirely** this scan (an
-    /// empty target set on a partial/incremental scan). Their global module
-    /// scaffolding — the pure-intermediate modules and `Module -> Module`
-    /// hierarchy that no per-file fact unit carries — is replayed from the store
-    /// so the assembled graph — and, with it, the database rows it lands in —
-    /// matches a full rebuild.
-    pub skipped_langs: BTreeSet<String>,
-}
-
 pub struct IngestReport {
     /// Number of records skipped due to blacklist filtering.
     pub skipped: u64,
@@ -140,9 +118,9 @@ pub fn scanned_universe(graph: &Graph) -> ScannedUniverse {
         .collect()
 }
 
-/// A caller-supplied, deferred spec/plan record batch. [`ingest_with_reuse`]
-/// calls it exactly once, after the emitted records are ingested and the cached
-/// facts merged, with the [`ScannedUniverse`] derived from that merged graph;
+/// A caller-supplied, deferred spec/plan record batch. [`ingest_with_tail`]
+/// calls it exactly once, after the stored facts and passed records are
+/// assembled, with the [`ScannedUniverse`] derived from that graph;
 /// the returned records are admitted through a second [`ingest_records`] pass
 /// merged into the assembly before the single finalize. An error aborts the
 /// ingest (and the scan) before finalize, never finalizing a partial graph.
@@ -330,34 +308,48 @@ pub fn ingest(
     ingest_records(records, opts, Finalizer::Full, progress)
 }
 
-/// [`ingest`] with cached-fact reuse — the one full-store assembly.
-///
-/// The emitted `records` are ingested first; the unaffected files' cached fact
-/// units are then merged in through [`splice_cached`], so the result is the
-/// full fact-merged graph — exact node/edge/unresolved sets. When a deferred
-/// spec/plan `tail` is supplied, the [`ScannedUniverse`] is derived from that
-/// merged graph, the provider runs against it, and its records are admitted
-/// through a second [`ingest_records`] pass whose graph is merged into the
-/// assembly (a real node beats a `planned` placeholder). Unresolved edges are
-/// then re-resolved against the assembled graph, and the single
-/// [`finalize_graph`] runs once. A tail provider error is returned before any
-/// finalize.
-///
-/// `progress` streams one symbol per admitted code node from the emitted
-/// records, the cached-fact splice and the merged tail, so the whole assembly
-/// reports through one emitter.
-pub fn ingest_with_reuse(
+/// [`ingest`] with a deferred spec/plan tail and the shared fact store: the
+/// store-driven deferred-tail assembly entry. Every stored stream's standard
+/// fact set is read from `store` through [`crate::cache::FactStore::language_records`]
+/// and fed into the one [`ingest_records`] pass with a `lang_switch` per
+/// stream, ahead of the passed `records` iterator (the in-process test harness
+/// path). After the code graph is built, `tail` is called with the
+/// [`ScannedUniverse`] derived from that graph and its records are appended
+/// into the SAME graph (a real node beats a `planned` placeholder) before
+/// [`resolve_unresolved_edges`] and the single [`finalize_graph`]. A provider
+/// error is returned before finalize, so a failed tail never finalizes a
+/// partial graph.
+pub fn ingest_with_tail(
     records: impl IntoIterator<Item = Record>,
     opts: &IngestOptions,
-    reuse: Option<&Reuse>,
+    store: Option<&crate::cache::FactStore>,
     mut progress: Option<&mut Progress<'_>>,
     tail: Option<TailProvider<'_>>,
 ) -> anyhow::Result<(Graph, IngestReport)> {
-    let (mut graph, mut report) =
-        ingest_records(records, opts, Finalizer::Deferred, progress.as_deref_mut());
-    if let Some(reuse) = reuse {
-        splice_cached(&mut graph, reuse, progress.as_deref_mut());
+    // Every stored stream's record and standard fact set, with a `lang_switch`
+    // per stream so the ingestor classifies and roots each one under its own
+    // language. The passed iterator still enters the same assembly after them.
+    let mut stored = Vec::new();
+    if let Some(store) = store {
+        // Each stream's facts were scanned under its recorded identity base;
+        // re-anchor them to the current base so a store shared across worktrees
+        // renders the same checkout-independent identities.
+        let bases: HashMap<String, String> = store.language_identity_bases()?.into_iter().collect();
+        for (language, _record, mut facts) in store.language_records()? {
+            if let Some(current) = opts.base {
+                let recorded = bases.get(&language).map(String::as_str).unwrap_or("");
+                reanchor_facts(&mut facts, Path::new(recorded), current);
+            }
+            stored.push(Record::LangSwitch { language });
+            stored.extend(facts);
+        }
     }
+    let (mut graph, mut report) = ingest_records(
+        stored.into_iter().chain(records),
+        opts,
+        Finalizer::Deferred,
+        progress.as_deref_mut(),
+    );
     if let Some(provider) = tail {
         let universe = scanned_universe(&graph);
         let tail_records = provider(&universe)?;
@@ -442,294 +434,10 @@ pub fn ingest_with_reuse(
     // Convert unresolved edges whose target now resolves to a real node, and
     // GC the `UnresolvedTarget` rows no unresolved edge still references.
     resolve_unresolved_edges(&mut graph);
-    // One finalize after the cached facts and the tail land, so an edge to a
-    // cached or tail symbol is not pruned before its endpoint arrives.
+    // One finalize after the stored facts and the tail land, so an edge to a
+    // stored or tail symbol is not pruned before its endpoint arrives.
     report.diagnostics.extend(finalize_graph(&mut graph));
     Ok((graph, report))
-}
-
-/// [`ingest`] with a deferred spec/plan tail, routed through the one full-store
-/// assembly [`ingest_with_reuse`] with no stored reuse: after the scanner stream
-/// is consumed and the code graph built, `tail` is called with the
-/// [`ScannedUniverse`] derived from that graph and its records are appended
-/// into the SAME graph before the single finalize. A provider error is returned
-/// before finalize, so a failed tail never finalizes a partial graph.
-pub fn ingest_with_tail(
-    records: impl IntoIterator<Item = Record>,
-    opts: &IngestOptions,
-    progress: Option<&mut Progress<'_>>,
-    tail: Option<TailProvider<'_>>,
-) -> anyhow::Result<(Graph, IngestReport)> {
-    ingest_with_reuse(records, opts, None, progress, tail)
-}
-
-/// Merges cached per-file fact units into an assembled graph. A fresh node at
-/// an FQN wins; a cached node fills a gap and supersedes a `planned`
-/// placeholder — the plan store's placeholder never masks the real declaration
-/// the cache still holds, exactly as a scanned declaration supersedes one in
-/// [`insert_node`]; a cached Struct/Function shadows a fresh Module at its FQN
-/// (Pass B2's "type beats module"); and a Struct beats a Function at the same
-/// FQN whichever side is cached (Pass B's "struct beats function"): a cached
-/// Struct replaces a present Function and drops that Function's own edges
-/// (sourced at it, plus the contains into it), a cached Function never
-/// displaces a Struct, and pass 3 skips the edges a unit sources at (or
-/// contains into) an FQN it declared as a Function that a Struct now holds —
-/// incoming uses stay on the Struct, incoming calls fall to
-/// [`finalize_graph`]'s Function-target check. Cached edges are added only when both
-/// endpoints exist after the merge (the same dangling-edge rule the ingestor
-/// applies), and a cached edge already present is a no-op.
-///
-/// The merge is deliberately THREE passes — every unit's nodes first, then the
-/// module records, then every unit's edges — so a cross-file edge whose
-/// endpoints live in different units is never dropped by unit iteration order.
-/// (A single nodes-then-edges pass per unit would lose a `calls`/`uses` edge
-/// whose target unit had not been visited yet; the fact splice must
-/// preserve the exact full-scan edge set regardless of ordering.)
-fn splice_cached(graph: &mut Graph, reuse: &Reuse, mut progress: Option<&mut Progress<'_>>) {
-    // Module FQN -> declaring language, so each pass-2 insert selects the
-    // language the module was cached under (the FQN alone does not carry it).
-    let mut cached_modules: HashMap<String, String> = HashMap::new();
-    let mut loaded: Vec<(crate::cache::FileFragment, String, String)> = Vec::new();
-    let probe = reuse.store.probe_batch();
-    for (rel, lang, oid) in &reuse.files {
-        let Some((frag, stored_root)) = probe.candidate(lang, rel, oid, reuse.cache_key) else {
-            continue;
-        };
-        loaded.push((frag, stored_root, lang.clone()));
-    }
-
-    // Pass 1: every unit's nodes (a fresh node at an FQN wins; a cached node
-    // fills a gap or supersedes a `planned` placeholder; an UnresolvedTarget
-    // placeholder yields to a real node).
-    for (frag, stored_root, lang) in &loaded {
-        select_language(&mut progress, lang);
-        let (modules, nodes, _) = frag.project(stored_root, &reuse.reader_root);
-        for m in modules {
-            cached_modules.entry(m).or_insert_with(|| lang.clone());
-        }
-        for (fqn, node) in nodes {
-            let kind = node.kind;
-            match graph.nodes.get(&fqn) {
-                None => {
-                    graph.nodes.insert(fqn, node);
-                }
-                Some(existing) if existing.kind == NodeKind::UnresolvedTarget => {
-                    if node.kind == NodeKind::UnresolvedTarget {
-                        continue;
-                    }
-                    graph.nodes.insert(fqn, node);
-                }
-                // A cached declaration supersedes a `planned` placeholder exactly
-                // as a scanned declaration does in [`insert_node`]: the plan
-                // store's placeholder never masks real code the cache holds.
-                Some(existing)
-                    if existing.status.as_deref() == Some("planned") && node.status.is_none() =>
-                {
-                    graph.nodes.insert(fqn, node);
-                }
-                // Type beats module, exactly as Pass B2 on a full scan: the fresh
-                // Module is shadowed and dropped with its contains edges in and
-                // out; pass 3 re-adds the cached declaration's own edges.
-                Some(existing)
-                    if existing.kind == NodeKind::Module
-                        && matches!(kind, NodeKind::Struct | NodeKind::Function) =>
-                {
-                    graph.contains.retain(|(a, b)| *a != fqn && *b != fqn);
-                    graph.nodes.insert(fqn, node);
-                }
-                // Struct beats function, exactly as Pass B on a full scan: the
-                // shadowed Function loses its own edges (sourced at it, and the
-                // contains into it); incoming uses stay with the Struct, and
-                // incoming calls fall to finalize_graph's Function-target check.
-                Some(existing)
-                    if existing.kind == NodeKind::Function && kind == NodeKind::Struct =>
-                {
-                    graph.contains.retain(|(a, b)| *a != fqn && *b != fqn);
-                    graph.calls.retain(|(a, _)| *a != fqn);
-                    graph.uses.retain(|(a, _)| *a != fqn);
-                    graph.unresolved_calls.retain(|(a, _, _)| *a != fqn);
-                    graph.unresolved_uses.retain(|(a, _)| *a != fqn);
-                    graph.nodes.insert(fqn, node);
-                }
-                Some(_) => {
-                    // A freshly re-emitted node (or another cached unit's node)
-                    // already claims the FQN; keep it.
-                    continue;
-                }
-            }
-            if let Some(progress) = progress.as_deref_mut() {
-                progress.node(kind);
-            }
-        }
-    }
-
-    // A cached Module is admitted where the graph has no node, or where the
-    // node at its FQN is a `planned` placeholder the cached declaration
-    // supersedes (`insert_node` swaps the placeholder for the real Module); any
-    // other present node keeps its claim.
-    let module_needs_insert = |graph: &Graph, fqn: &str| {
-        graph
-            .nodes
-            .get(fqn)
-            .is_none_or(|n| n.status.as_deref() == Some("planned"))
-    };
-
-    // Pass 2: cached module records — a module declared by a reused unit must
-    // exist for its Module→File `contains` edges to survive. Inserted when the
-    // spool emitted no real Module at the FQN.
-    for (m, lang) in &cached_modules {
-        if module_needs_insert(graph, m) {
-            select_language(&mut progress, lang);
-            insert_node(
-                graph,
-                m.clone(),
-                Node {
-                    kind: NodeKind::Module,
-                    ..Node::default()
-                },
-                progress.as_deref_mut(),
-            );
-        }
-    }
-
-    // Pass 2b: the skipped languages' global module scaffolding.
-    //
-    // A language whose frontend was skipped re-emits nothing, so its
-    // pure-intermediate modules and every `Module -> Module` hierarchy edge —
-    // which no per-file fact unit can express — must be replayed from the store
-    // or the assembled graph — and, with it, the database rows it lands in — is
-    // structurally incomplete.
-    // Only a language the orchestrator actually skipped is replayed, so a
-    // spawned language's fresh scaffolding (emitted unconditionally, outside the
-    // emission filter) is never shadowed by stale cache rows.
-    //
-    // The record is addressed by the digest of the blob-identified file set the
-    // writing scan observed. A skipped language's files are all unchanged, so
-    // `reuse.files` carries that exact set: the pass reads the record keyed on
-    // precisely those inputs, never one written for a different tree.
-    //
-    // The skipped language's `Language` root and each replayed
-    // module's `Language -> Module` edge are DERIVED from the skipped language
-    // itself, never read back from the record — the record is stored per
-    // language, so its modules and the modules the reused per-file units
-    // contributed in pass 2 all belong to it. A complete record, a legacy one
-    // written before it carried `languages`/`language_edges`, and an absent
-    // record still derive the root the record or the reused units' modules
-    // attest. A language with an absent record and no replayed module
-    // contributes nothing — a full rebuild materialises no root for a language
-    // whose frontend emitted no record at all.
-    let observed: BTreeMap<String, String> = reuse
-        .files
-        .iter()
-        .map(|(rel, _, oid)| (rel.clone(), oid.clone()))
-        .collect();
-    for lang in &reuse.skipped_langs {
-        let digest = crate::cache::ModuleScaffolding::inputs_digest(lang, &observed);
-        let scaffolding = reuse.store.scaffolding(lang, reuse.cache_key, &digest);
-        let replayed: BTreeSet<&String> = cached_modules
-            .iter()
-            .filter(|(_, l)| *l == lang)
-            .map(|(m, _)| m)
-            .chain(scaffolding.iter().flat_map(|s| &s.modules))
-            .collect();
-        if scaffolding.is_none() && replayed.is_empty() {
-            continue;
-        }
-        select_language(&mut progress, lang);
-        for m in replayed {
-            if module_needs_insert(graph, m) {
-                insert_node(
-                    graph,
-                    m.clone(),
-                    Node {
-                        kind: NodeKind::Module,
-                        ..Node::default()
-                    },
-                    progress.as_deref_mut(),
-                );
-            }
-            graph.contains.insert((lang.clone(), m.clone()));
-        }
-        materialise_language(graph, lang, progress.as_deref_mut());
-        if let Some(scaffolding) = &scaffolding {
-            for (from, to) in &scaffolding.edges {
-                graph.contains.insert((from.clone(), to.clone()));
-            }
-        }
-    }
-
-    // Pass 3: every unit's edges, now that ALL endpoints exist.
-    for (frag, stored_root, _) in &loaded {
-        let (_, nodes, edges) = frag.project(stored_root, &reuse.reader_root);
-        // FQNs this unit declared as a Function that a Struct holds: the
-        // shadowed function's own edges never land (struct beats function).
-        let shadowed: HashSet<String> = nodes
-            .into_iter()
-            .filter(|(fqn, n)| {
-                n.kind == NodeKind::Function
-                    && graph
-                        .nodes
-                        .get(fqn)
-                        .is_some_and(|g| g.kind == NodeKind::Struct)
-            })
-            .map(|(fqn, _)| fqn)
-            .collect();
-        for e in edges {
-            if shadowed.contains(&e.from) || (e.kind == "contains" && shadowed.contains(&e.to)) {
-                continue;
-            }
-            // A cached Language→File edge (a namespace-less unit) carries its
-            // language root, which no Module record reintroduces; create the
-            // root exactly as pass 2b does before applying the edge.
-            if e.kind == "contains"
-                && !graph.nodes.contains_key(&e.from)
-                && crate::layers::LANGUAGE_ROOTS.contains(&e.from.as_str())
-                && graph
-                    .nodes
-                    .get(&e.to)
-                    .is_some_and(|n| n.kind == NodeKind::File)
-            {
-                select_language(&mut progress, &e.from);
-                materialise_language(graph, &e.from, progress.as_deref_mut());
-            }
-            if !graph.nodes.contains_key(&e.from) || !graph.nodes.contains_key(&e.to) {
-                continue;
-            }
-            match e.kind.as_str() {
-                "contains" => {
-                    graph.contains.insert((e.from, e.to));
-                }
-                "calls" => {
-                    graph.calls.insert((e.from, e.to));
-                }
-                "uses" => {
-                    // A freshly emitted record's properties win over the cached ones.
-                    if !e.properties.is_empty() {
-                        graph
-                            .edge_properties
-                            .entry(("uses", e.from.clone(), e.to.clone()))
-                            .or_insert(e.properties);
-                    }
-                    graph.uses.insert((e.from, e.to));
-                }
-                "unresolved_call" => {
-                    graph.unresolved_calls.insert((e.from, e.to, e.target_type));
-                }
-                "unresolved_use" => {
-                    graph.unresolved_uses.insert((e.from, e.to));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // Pass 4: re-resolve. Pass 1 replaced an UnresolvedTarget
-    // placeholder with a cached real node, but a spool-authored (or cached)
-    // unresolved edge still names that FQN, so the assembly would carry an
-    // unresolved edge to a real symbol — a shape a full scan never produces.
-    // Now that EVERY node is merged, convert those edges and drop the
-    // UnresolvedTarget rows no unresolved edge still references.
-    resolve_unresolved_edges(graph);
 }
 
 /// Converts unresolved edges whose target FQN resolves to a real project node in
@@ -820,7 +528,7 @@ fn admit_module(
 }
 
 /// The core single-pass ingestor: renders canonical FQNs, inserts nodes, and
-/// resolves edges. See [`ingest`] / [`ingest_with_reuse`].
+/// resolves edges. See [`ingest`] / [`ingest_with_tail`].
 ///
 /// `finalizer` selects the dangling-edge cleanup / edge validation run after
 /// the records land (see [`Finalizer`]). `progress` streams one symbol per

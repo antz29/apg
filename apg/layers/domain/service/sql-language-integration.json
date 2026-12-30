@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "sql-language-integration",
-  "body": "The capability that makes T-SQL one scanned language of apg, with its claim, language root, code types, build artefact, cache identity, dependency contract and release packaging.",
+  "body": "The capability that makes T-SQL one scanned language of apg, with its claim, language root, code types, build artefact, declared version, dependency contract and release packaging.",
   "properties": {},
   "out": [
     {
@@ -65,11 +65,6 @@
     {
       "kind": "contains",
       "source": "domain.group.sql-frontend",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.language-claim-map",
       "properties": {}
     },
     {

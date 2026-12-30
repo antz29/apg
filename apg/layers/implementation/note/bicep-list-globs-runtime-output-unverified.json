@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "bicep-list-globs-runtime-output-unverified",
+  "body": "The Bicep frontend's `--list-globs` claim is emitted with `concat!` and `env!(\"CARGO_PKG_VERSION\")`, but the built `bicepfrontend --list-globs` runtime output is not exercised — shell execution of the built binary is refused by the shell grant — so the emitted JSON is verified by compile/source inspection and the sibling py/cobol/ps/terraform pattern only. Upgrade by invoking `bicepfrontend --list-globs` in an e2e test or under an execution grant when the claim output must be guarded.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.bicepfrontend.scan.parse_args",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

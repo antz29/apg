@@ -230,9 +230,12 @@ mod e2e {
             assert!(bad.is_empty(), "{label} FQN starts with `.`: {bad:?}");
         }
 
-        // (5) target-filtered re-scan after editing only the caller file: the
+        // (5) changed-tree re-scan after editing only the caller file: the
         // caller's type holds a field of type Alpha and calls Alpha.M (public,
-        // so the call binds; the nested Inner is the regression's trigger).
+        // so the call binds; the nested Inner is the regression's trigger). The
+        // write-through fact store re-assembles the full-scan identities from
+        // the stored fact set, spawning only the csharp stream; no retired
+        // warm-cache/incremental line is logged, and `--force` agrees.
         let repo = Repo::new("cs-global-5");
         repo.write(
             "Alpha.cs",
@@ -242,13 +245,35 @@ mod e2e {
         repo.write("Caller.cs", caller);
         repo.commit_all("fixture");
         scan_csharp(&repo, "g5", &[]);
+        let full_structs = csharp_fqns(&repo, "Struct");
+        let full_funcs = csharp_fqns(&repo, "Function");
+        let full_modules = csharp_fqns(&repo, "Module");
         let calls = "MATCH (a:Function)-[:Calls]->(b:Function) WHERE b.fqn = 'csharp.Alpha.M' RETURN a.fqn ORDER BY a.fqn";
         let uses = "MATCH (a)-[:Uses]->(b:Struct) WHERE b.fqn = 'csharp.Alpha' RETURN a.fqn ORDER BY a.fqn";
         repo.write("Caller.cs", &caller.replace("}\n}", "}\n    // edited\n}"));
         let log = scan_csharp(&repo, "g5", &[]);
         assert!(
-            log.contains("[scan] incremental: 2 target file(s)"),
-            "re-scan not targeted to the whole csharp language: {log}"
+            !log.contains("[scan] warm cache:") && !log.contains("[scan] incremental:"),
+            "the changed-tree scan must not log the retired warm-cache/incremental lines: {log}"
+        );
+        assert!(
+            log.contains("[scan] running csharp frontend"),
+            "the changed-tree scan spawns the changed csharp stream: {log}"
+        );
+        assert_eq!(
+            csharp_fqns(&repo, "Struct"),
+            full_structs,
+            "the changed-tree scan re-assembles the full-scan Struct identities"
+        );
+        assert_eq!(
+            csharp_fqns(&repo, "Function"),
+            full_funcs,
+            "the changed-tree scan re-assembles the full-scan Function identities"
+        );
+        assert_eq!(
+            csharp_fqns(&repo, "Module"),
+            full_modules,
+            "the changed-tree scan re-assembles the full-scan Module identities"
         );
         let inc_calls = query_col(&repo, calls, "a.fqn");
         let inc_uses = query_col(&repo, uses, "a.fqn");

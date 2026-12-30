@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "close-response-arm-cannot-count-retries",
+  "body": "The close-response arm in `project_merge_closes_main_session_before_rebuild_and_branch_session_before_removal` calls `apg::session::request` against the live main session and asserts the `ok` response is observed with no retry exhaustion (never `session closed before the response completed`); it cannot directly count client retry attempts because the retry bound is internal to `session::request`, so a retry that happened to succeed on a freshly spawned session is not distinguished. Upgrade if `session::request` exposes an attempt count or `APG_SESSION_*` retry instrumentation.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.session_e2e.e2e.project_merge_closes_main_session_before_rebuild_and_branch_session_before_removal",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

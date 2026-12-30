@@ -1844,8 +1844,9 @@ mod e2e {
     /// REBUILD. It discards `db.lbug` (with its `.wal`/`.shm`
     /// sidecars) through the one shared discard and rebuilds it from freshly
     /// emitted facts, while every `apg/layers/**` node file and every source
-    /// file stays byte-identical and the shared fact store's per-worktree
-    /// `scans` row survives untouched. The database is the only derived
+    /// file stays byte-identical and the shared fact store's per-language
+    /// records and fact sets survive untouched (only the re-scan's `scanned_at`
+    /// is re-stamped). The database is the only derived
     /// artifact: a scan writes no `graph.jsonl`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/facts store); run via cargo test-e2e"]
@@ -1918,13 +1919,34 @@ mod e2e {
                 .iter()
                 .map(|rel| (rel.to_string(), std::fs::read(wt.join(rel)).unwrap()))
                 .collect();
-        let store = apg::cache::FactStore::resolve(&apg_root).unwrap().root;
-        let record_before = apg::delta::ScanRecord::load(&store, &wt)
-            .expect("the cold scan records this worktree's scan row");
+        // Every stored stream's record metadata and fact set, with the
+        // re-stamped `scanned_at` normalised: the store is read through a fresh
+        // open so no handle is held across the child scan.
+        let stored_streams = || -> Vec<(String, apg::cache::LanguageRecord, Vec<Record>)> {
+            let store =
+                apg::cache::FactStore::resolve(&apg_root).expect("resolve the shared fact store");
+            store
+                .language_records()
+                .expect("read the stored per-language streams")
+        };
+        let normalise = |streams: Vec<(String, apg::cache::LanguageRecord, Vec<Record>)>| {
+            streams
+                .into_iter()
+                .map(|(language, mut record, facts)| {
+                    record.scanned_at.clear();
+                    (language, record, facts)
+                })
+                .collect::<Vec<_>>()
+        };
+        let streams_before = normalise(stored_streams());
+        assert!(
+            !streams_before.is_empty(),
+            "the cold scan records at least one language stream"
+        );
         let inode_before = std::fs::metadata(&db).unwrap().ino();
 
         // The forced rebuild: the pre-force verdict is still printed, then the
-        // discard + full pipeline run (no fast path, no warm reuse).
+        // discard + full pipeline run (no fast-path reuse).
         let err = run(&["scan", ".", "--force"]);
         assert!(
             err.contains("[scan] forced rebuild (--force) — full scan"),
@@ -1935,8 +1957,8 @@ mod e2e {
             "the forced scan must re-run the frontend: {err}"
         );
         assert!(
-            !err.contains("fast-path") && !err.contains("warm cache"),
-            "the forced scan must bypass both reuse paths: {err}"
+            !err.contains("fast-path"),
+            "the forced scan must bypass the unchanged-tree fast path: {err}"
         );
 
         // The derived artifact is back, `db.lbug` as a NEW file — and the scan
@@ -1960,7 +1982,7 @@ mod e2e {
         }
 
         // The durable node files, every source file and the shared store's
-        // per-worktree scans row are untouched.
+        // per-language records are untouched.
         assert_eq!(
             snapshot(&apg_root.join(layers::LAYERS_DIR)),
             layers_before,
@@ -1975,11 +1997,11 @@ mod e2e {
             sources_after, sources_before,
             "the scanned sources must stay byte-identical"
         );
-        let record_after = apg::delta::ScanRecord::load(&store, &wt)
-            .expect("the forced scan re-records this worktree's scan row");
+        let streams_after = normalise(stored_streams());
         assert_eq!(
-            record_after, record_before,
-            "the shared fact store's per-worktree scans row must survive --force unchanged"
+            streams_after, streams_before,
+            "the shared fact store's per-language records and fact sets must survive --force \
+             unchanged"
         );
 
         testutil::remove(&repo);

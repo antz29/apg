@@ -1341,173 +1341,6 @@ fn has_edge_between(records: &[serde_json::Value], kind: &str, from: &str, to: &
     })
 }
 
-// -----------------------------------------------------------------------
-// Declared-globs <-> language_of co-witness support. Each installed frontend
-// declares its claim through `--list-globs`; these helpers drive that
-// declaration against the core's own `language_of` for one fixture table.
-// -----------------------------------------------------------------------
-
-/// The staged frontends dir the candidate runs from — the `frontends/` sibling
-/// of `testutil::apg_bin()` in `target/<profile>/`, the same artifacts
-/// `apg scan` spawns.
-fn frontends_dir() -> PathBuf {
-    apg::testutil::apg_bin()
-        .parent()
-        .expect("apg binary has a parent")
-        .join("frontends")
-}
-
-/// A staged frontend artifact and the argv prefix that runs it (before
-/// `--list-globs`). Java and TypeScript are not single-file binaries: Java
-/// runs the staged class tree and TypeScript the compiled `scanner.mjs`, the
-/// same command lines `apg::frontends::frontend_cmd` builds.
-struct StagedFrontend {
-    name: &'static str,
-    probe: PathBuf,
-    program: String,
-    args: Vec<String>,
-    structural: bool,
-}
-
-/// Every frontend the candidate can stage, resolved from [`frontends_dir`].
-/// An entry whose `probe` is absent is skipped by the caller — an uninstalled
-/// frontend is never a failure.
-fn staged_frontends() -> Vec<StagedFrontend> {
-    let dir = frontends_dir();
-    let mut out = Vec::new();
-    for (name, file, structural) in [
-        ("agentfrontend", "agentfrontend", false),
-        ("bicepfrontend", "bicepfrontend", false),
-        ("cobolfrontend", "cobolfrontend", false),
-        ("cppfrontend", "cppfrontend", false),
-        ("csharpfrontend", "csharpfrontend", false),
-        ("gofrontend", "gofrontend", false),
-        ("psfrontend", "psfrontend", false),
-        ("pyfrontend", "pyfrontend", false),
-        ("rustfrontend", "rustfrontend", false),
-        ("sqlfrontend", "sqlfrontend", false),
-        ("structfrontend", "structfrontend", true),
-        ("terraformfrontend", "terraformfrontend", false),
-    ] {
-        let plain = dir.join(file);
-        let probe = if plain.exists() {
-            plain
-        } else {
-            dir.join(format!("{file}.exe"))
-        };
-        out.push(StagedFrontend {
-            name,
-            program: probe.display().to_string(),
-            probe,
-            args: Vec::new(),
-            structural,
-        });
-    }
-    let classes = dir.join("java-classes");
-    out.push(StagedFrontend {
-        name: "javafrontend",
-        probe: classes.clone(),
-        program: "java".to_string(),
-        args: vec![
-            "-Xmx5g".to_string(),
-            "-cp".to_string(),
-            classes.display().to_string(),
-            "CallGraphBuilder".to_string(),
-        ],
-        structural: false,
-    });
-    let scanner = dir.join("tsfrontend").join("scanner.mjs");
-    out.push(StagedFrontend {
-        name: "tsfrontend",
-        probe: scanner.clone(),
-        program: "node".to_string(),
-        args: vec![scanner.display().to_string()],
-        structural: false,
-    });
-    out
-}
-
-/// The core glob dialect (`apg::classify::matches_glob`: `*` spans `/`, `?`
-/// one char) applied case-insensitively, as the frontends declare their globs.
-fn globs_match(globs: &[String], path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    globs
-        .iter()
-        .any(|glob| apg::classify::matches_glob(&glob.to_ascii_lowercase(), &path))
-}
-
-/// Representative repo-relative paths per claimed language: every path matches
-/// a declared glob and co-witnesses the same language through
-/// `apg::incremental::language_of`. The mixed/upper-case variants cover the
-/// "any letter case" claims (`.PS1`, `.SQL`, `.CBL`, `.CS`, `.TF`, `.TF.JSON`,
-/// `.terraform.lock.hcl`, ...).
-fn language_fixtures(language: &str) -> &'static [&'static str] {
-    match language {
-        "go" => &["a.go"],
-        "java" => &["a.java"],
-        "rust" => &["a.rs"],
-        "ts" => &[
-            "a.ts", "a.tsx", "a.mts", "a.cts", "a.js", "a.jsx", "a.mjs", "a.cjs",
-        ],
-        "csharp" => &["a.cs", "a.CS", "a.csx", "a.cshtml", "a.razor"],
-        "py" => &["a.py", "a.pyi"],
-        "cpp" => &[
-            "a.cpp", "a.cc", "a.cxx", "a.c++", "a.h", "a.hpp", "a.hh", "a.hxx", "a.tpp", "a.ipp",
-        ],
-        "cobol" => &["a.cob", "a.CBL", "a.cobol", "a.cpy"],
-        "sql" => &["a.sql", "a.SQL"],
-        "ps" => &["a.ps1", "a.PS1", "a.psm1", "a.psd1"],
-        "terraform" => &[
-            "a.tf",
-            "a.TF",
-            "a.tf.json",
-            "a.TF.JSON",
-            "a.tfvars",
-            "a.tfvars.json",
-            "a.tofu",
-            "a.tofu.json",
-            "a.tftest.hcl",
-            "a.tofutest.hcl",
-            "a.terraform.lock.hcl",
-        ],
-        "bicep" => &["a.bicep", "a.BICEP", "a.bicepparam"],
-        "agent" => &[".opencode/agents/foo.md"],
-        "md" => &["a.md", "a.markdown"],
-        "sh" => &["a.sh", "a.bash", "a.zsh", "a.ksh"],
-        "yaml" => &["a.yaml", "a.yml"],
-        "json" => &["a.json"],
-        "toml" => &["a.toml", "Cargo.lock"],
-        "xml" => &[
-            "a.xml",
-            "a.csproj",
-            "a.CSPROJ",
-            "a.vbproj",
-            "a.vcxproj",
-            "a.sqlproj",
-            "a.props",
-            "a.targets",
-            "a.config",
-            "a.resx",
-        ],
-        "dockerfile" => &["Dockerfile", "dockerfile.local", "a.dockerfile"],
-        "makefile" => &["Makefile", "GNUmakefile", "a.mk"],
-        "ini" => &[
-            ".editorconfig",
-            ".gitconfig",
-            ".env",
-            ".env.local",
-            "a.ini",
-            "a.cfg",
-            "a.conf",
-            "a.properties",
-            "a.env",
-        ],
-        "sln" => &["a.sln", "Legacy.SLN"],
-        "misc" => &["LICENSE", ".gitignore"],
-        other => panic!("no declared-glob fixture table entry for language `{other}`"),
-    }
-}
-
 /// The `[scan] warning:` lines a scan emitted — the claim-precedence leftovers
 /// of its resolved base set — sorted, so two scans' partitions compare exactly.
 fn claim_warning_lines(stderr: &str) -> Vec<String> {
@@ -8678,8 +8511,9 @@ mod e2e {
     /// plain re-scan, while the SAME tree scanned with `--force` closes the
     /// live session before the fence and so prints the closed-session
     /// contention refusal (unreadable: lock-order refusal, never `→ FRESH`)
-    /// as its pre-force verdict, logs neither the warm-cache nor the
-    /// frontend-skipped line, and rebuilds `db.lbug` from scratch.
+    /// as its pre-force verdict, logs neither the retired warm-cache/incremental
+    /// lines nor the frontend-skipped marker, and rebuilds `db.lbug` from
+    /// scratch by re-running the present-file frontends.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn forced_scan_bypasses_the_fast_path_and_the_warm_cache_on_an_unchanged_tree() {
@@ -8738,8 +8572,8 @@ mod e2e {
 
         // ---- (2) the SAME tree with --force: the guard closes the live session
         // before the fence, so the pre-force verdict is the unreadable
-        // lock-order refusal (never FRESH); both reuse paths bypassed, and
-        // db.lbug rebuilt from scratch ----
+        // lock-order refusal (never FRESH); the fast path and stored-fact
+        // reuse are bypassed, and db.lbug is rebuilt from scratch ----
         let forced = run(&["scan", ".", "--force"]);
         assert!(
             forced.contains("is unreadable: lock-order refusal") && !forced.contains("→ FRESH"),
@@ -8754,11 +8588,11 @@ mod e2e {
             "the forced scan must override the fast path: {forced}"
         );
         assert!(
-            !forced.contains("warm cache"),
-            "the forced scan must not consult the warm cache: {forced}"
+            !forced.contains("[scan] warm cache:") && !forced.contains("[scan] incremental:"),
+            "the forced scan must not log the retired warm-cache/incremental lines: {forced}"
         );
         assert!(
-            !forced.contains("frontend skipped"),
+            !forced.contains("frontend-skipped"),
             "the forced scan must skip no frontend: {forced}"
         );
         assert!(
@@ -8804,11 +8638,11 @@ mod e2e {
         );
     }
 
-    /// A targeted re-scan of each change class yields a
-    /// graph exactly equal to a fresh full scan of the same tree — same node
-    /// set, same edge set, same unresolved targets. The full-scan oracle runs
-    /// with the shared fact store cleared (no reuse). Scratch /tmp
-    /// repos, CANDIDATE binary only.
+    /// A changed-tree re-scan of each change class re-assembles from the
+    /// shared fact store and yields a graph exactly equal to a fresh full scan
+    /// of the same tree — same node set, same edge set, same unresolved
+    /// targets. The full-scan oracle runs with the shared fact store cleared
+    /// (no reuse). Scratch /tmp repos, CANDIDATE binary only.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     #[allow(clippy::type_complexity)]
@@ -8868,7 +8702,7 @@ mod e2e {
             // Mutate the tree (working-tree change at the same sha).
             mutate(&repo_dir);
 
-            // Incremental re-scan.
+            // Changed-tree re-scan.
             let inc = winb_run(&repo_dir, &home, &["scan", "."]);
             assert!(
                 inc.status.success(),
@@ -8892,29 +8726,46 @@ mod e2e {
 
             assert_eq!(
                 inc_nodes, full_nodes,
-                "{tag}: node sets must be exactly equal (incremental vs full)\n{inc_err}"
+                "{tag}: node sets must be exactly equal (changed-tree vs full)\n{inc_err}"
             );
             assert_eq!(
                 inc_edges, full_edges,
-                "{tag}: edge sets must be exactly equal (incremental vs full)\n{inc_err}"
+                "{tag}: edge sets must be exactly equal (changed-tree vs full)\n{inc_err}"
             );
             assert_eq!(
                 inc_unres, full_unres,
                 "{tag}: unresolved-target sets must be exactly equal\n{inc_err}"
             );
 
-            // The incremental path must have taken the target-set hand-off (not
-            // a silent full scan).
+            // The changed-tree scan spawns only the changed stream's frontend
+            // and re-assembles the full graph from the store.
+            let spawns: Vec<&str> = inc_err
+                .lines()
+                .filter_map(|l| {
+                    l.strip_prefix("[scan] running ")
+                        .and_then(|r| r.strip_suffix(" frontend..."))
+                })
+                .collect();
+            assert_eq!(
+                spawns,
+                vec!["go"],
+                "{tag}: the changed-tree scan must spawn only the go frontend: {inc_err}"
+            );
             assert!(
-                inc_err.contains("incremental:"),
-                "{tag}: the incremental verdict must be printed: {inc_err}"
+                inc_err.contains("graph (full load):")
+                    && inc_err.contains("[load] writing parquet load files"),
+                "{tag}: the changed-tree scan must re-assemble the full store: {inc_err}"
+            );
+            assert!(
+                !inc_err.contains("[scan] incremental:") && !inc_err.contains("[scan] warm cache:"),
+                "{tag}: the scan must not log the retired warm-cache/incremental lines: {inc_err}"
             );
 
             let _ = std::fs::remove_dir_all(&base);
         }
     }
 
-    /// Guard (reused-facts full-universe seam): a reused file whose cached
+    /// Guard (stored-facts full-universe seam): a skipped file whose stored
     /// facts are newer than THIS checkout's local database must still be in the
     /// code-FQN universe `ingest_tree` validates `implemented-by` against. A
     /// shared-store record ahead of the local database (the multi-worktree lag)
@@ -8978,41 +8829,53 @@ mod e2e {
         scratch_commit_all(&repo_dir, "authored component + note");
         std::fs::write(trans.join("db.lbug"), &db0).unwrap();
 
-        // The delta is non-code only, so `a/a.go` is REUSED from the store
-        // (it carries `New`); without the reused-facts union the universe
-        // would fall back to the L0 database and bail `spec drift`.
+        // The change is non-code only, so `a/a.go`'s stream is skipped and its
+        // stored fact set (carrying `New`) is re-assembled; without the
+        // stored-facts union the universe would fall back to the L0 database
+        // and bail `spec drift`.
         let inc = winb_run(&repo_dir, &home, &["scan", "."]);
         let err = String::from_utf8_lossy(&inc.stderr);
         assert!(
             inc.status.success(),
-            "the reused unit's new FQN must be in the universe: {err}"
+            "the skipped stream's stored facts must be re-assembled into the universe: {err}"
+        );
+        assert!(
+            err.contains("[scan] running misc frontend")
+                && !err.contains("[scan] running go frontend"),
+            "the non-code edit must spawn only the misc frontend and re-assemble the go stream from the store: {err}"
+        );
+        assert!(
+            err.contains("graph (full load):") && err.contains("[load] writing parquet load files"),
+            "the changed-tree scan must re-assemble the full store: {err}"
+        );
+        assert!(
+            !err.contains("[scan] incremental:") && !err.contains("[scan] warm cache:"),
+            "the scan must not log the retired warm-cache/incremental lines: {err}"
         );
         assert!(!err.contains("spec drift"), "no false spec drift: {err}");
 
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// A delta scan carries an authored `details` (Note) and `implemented-by`
-    /// (Component) edge whose code target lives only in the reused shared-store
-    /// facts: the full-store assembly merges the skipped Python language's cached
-    /// `app.py` unit into the same graph before the authored tail lands, so the
-    /// target is live, both authored edges land, and no `spec drift` refusal
-    /// fires. The scratch repo's Python function is scanned once with the real
-    /// Python frontend (recording its fact unit in the shared store), then the
-    /// repo is forced through a stubbed `pyfrontend` (a language-identical
-    /// artifact replacing the stub's stream with nothing) so the local seed and
-    /// shared manifest hold the untouched `app.py` (unit reusable) while the
-    /// local database lacks its code FQN — the seed database holds four `misc`
-    /// `File` rows (`notes.txt`, `go.mod`, `.gitignore`, `.gitattributes`) with
-    /// `app.py` absent because the stub Python frontend emits nothing. The
-    /// authored edges are added afterwards; scan 3's `notes.txt` misc edit plus
-    /// the two edited `apg/layers/**/*.json` node files map through `language_of`
-    /// to `misc` and `json`, so the per-language spawn rule spawns only the
-    /// `misc` and `json` frontends (`json` emits nothing because the `apg/`
-    /// layout is pruned from the walk/manifest; Python is the skipped language
-    /// and its `app.py` facts are spliced into the full-store assembly). The one
-    /// full bulk load publishes the assembled graph, the reused code target is
-    /// live, and both authored edges land in the resulting database.
+    /// A changed-tree scan carries an authored `details` (Note) and
+    /// `implemented-by` (Component) edge whose code target lives only in the
+    /// stored shared-store facts: the full-store assembly re-assembles the
+    /// skipped Python stream's stored `app.py` fact set into the same graph
+    /// before the authored tail lands, so the target is live, both authored
+    /// edges land, and no `spec drift` refusal fires. The scratch repo's Python
+    /// function is scanned once with the real Python frontend (recording its
+    /// record and fact set in the shared store), then the repo is forced
+    /// through a stubbed `pyfrontend` (a language-identical artifact replacing
+    /// the stub's stream with nothing): the stub emits no `app.py` facts, but
+    /// the full-store assembly re-assembles the stored `app.py` fact set, so the
+    /// target stays live. The authored edges are added afterwards; scan 3's
+    /// `notes.txt` misc edit selects the `misc` stream (the edited
+    /// `apg/layers/**/*.json` node files sit under the pruned `apg/` layout, so
+    /// they select no scan stream and land through the full-store authored
+    /// tail; Python is skipped and its stored `app.py` facts re-assembled into
+    /// the full-store assembly). The one full bulk load publishes the assembled
+    /// graph, the stored code target is live, and both authored edges land in
+    /// the resulting database.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fact store); run via cargo test-e2e"]
     fn delta_scan_reports_dropped_authored_details_and_implemented_by_edges() {
@@ -9053,10 +8916,10 @@ mod e2e {
             })
             .expect("the cold scan must carry the Python function FQN");
 
-        // An isolated frontend dir with the SAME language set (so the scan
-        // cache key is unchanged) but a `pyfrontend` stub that emits nothing:
-        // `app.py` stays a reuse candidate from the shared store while its code
-        // never enters this scan's graph.
+        // An isolated frontend dir with the SAME language set (so the stored
+        // stream records still match) but a `pyfrontend` stub that emits
+        // nothing: `app.py` stays stored in the shared store and is re-assembled
+        // from its stored fact set, never from a pyfrontend spawn.
         let real_frontends = testutil::apg_bin()
             .parent()
             .expect("apg binary parent")
@@ -9090,29 +8953,30 @@ mod e2e {
         };
 
         // Scan 2 (stub Python, forced): `app.py` is unchanged, so its stored
-        // unit survives in the shared store, and it is a reuse candidate; the
-        // forced full scan never emits its code, so the local seed database
-        // lacks the target FQN entirely.
+        // record and fact set survive in the shared store; the stub never emits
+        // its code, yet the full-store assembly re-assembles the stored py fact
+        // set, so the target FQN stays live.
         std::fs::write(repo_dir.join("notes.txt"), "v1\n").unwrap();
         scratch_commit_all(&repo_dir, "non-code change");
         let seed = stub_run(&["scan", ".", "--force"]);
         let seed_err = String::from_utf8_lossy(&seed.stderr).into_owned();
         assert!(seed.status.success(), "seed scan: {seed_err}");
-        assert!(
+        assert_eq!(
             db_query(
                 &repo_dir,
                 &format!("MATCH (n:Function {{fqn: '{target_fqn}'}}) RETURN n.fqn")
             )
-            .is_empty(),
-            "the seed database must lack the reused-only function FQN: {seed_err}"
+            .len(),
+            1,
+            "the forced stub scan must re-assemble the stored py fact set: {seed_err}"
         );
 
-        // Scan 3 (stub Python, delta): the authored `details` and
-        // `implemented-by` edges target the reused-only FQN. The `notes.txt`
-        // misc edit and the two edited `apg/layers/**/*.json` node files map
-        // through `language_of` to `misc` and `json`, so only those two
-        // frontends spawn (`json` emits nothing — the `apg/` layout is pruned —
-        // while Python is skipped and its `app.py` facts are reused).
+        // Scan 3 (stub Python, changed-tree): the authored `details` and
+        // `implemented-by` edges target the stored-only FQN. The `notes.txt`
+        // misc edit selects the `misc` stream (the edited `apg/layers/**/*.json`
+        // node files are under the pruned `apg/` layout, so they select no scan
+        // stream and land through the full-store authored tail; Python is
+        // skipped and its `app.py` stored facts re-assembled).
         std::fs::write(
             repo_dir.join("apg/layers/implementation/note/scratch-note.json"),
             format!(
@@ -9131,10 +8995,13 @@ mod e2e {
         scratch_commit_all(&repo_dir, "authored edges");
         let inc = stub_run(&["scan", "."]);
         let err = String::from_utf8_lossy(&inc.stderr).into_owned();
-        assert!(inc.status.success(), "the delta scan must succeed: {err}");
         assert!(
-            err.contains("[scan] incremental:"),
-            "the scan must take the incremental target path: {err}"
+            inc.status.success(),
+            "the changed-tree scan must succeed: {err}"
+        );
+        assert!(
+            !err.contains("[scan] incremental:") && !err.contains("[scan] warm cache:"),
+            "the scan must not log the retired warm-cache/incremental lines: {err}"
         );
         assert!(!err.contains("spec drift"), "no false spec drift: {err}");
         let mut spawns: Vec<&str> = err
@@ -9147,18 +9014,18 @@ mod e2e {
         spawns.sort_unstable();
         assert_eq!(
             spawns,
-            vec!["json", "misc"],
-            "the misc edit plus the two authored json node files must spawn only the misc and json frontends: {err}"
+            vec!["misc"],
+            "the misc edit must spawn only the misc frontend (the authored node files are under the pruned apg/ layout): {err}"
         );
         assert!(
             err.contains("graph (full load):")
                 && err.contains("[load] writing parquet load files")
                 && err.contains("[load] db.lbug rebuilt on the session's held connection"),
-            "the delta scan must run the one full-store assembly and bulk load: {err}"
+            "the changed-tree scan must run the one full-store assembly and bulk load: {err}"
         );
 
         // The authored nodes landed, and the full-store assembly keeps the
-        // reused code target, so both authored edges land beside it.
+        // stored code target, so both authored edges land beside it.
         assert_eq!(
             db_query(
                 &repo_dir,
@@ -9184,7 +9051,7 @@ mod e2e {
             )
             .len(),
             1,
-            "the full-store assembly must keep the reused code target"
+            "the full-store assembly must keep the stored code target"
         );
         let details_rows = db_query(
             &repo_dir,
@@ -9198,7 +9065,7 @@ mod e2e {
         assert_eq!(
             db_text(&details_rows[0], 0),
             target_fqn,
-            "the details edge must target the restored reused code FQN"
+            "the details edge must target the restored stored code FQN"
         );
         let implemented_rows = db_query(
             &repo_dir,
@@ -9212,19 +9079,19 @@ mod e2e {
         assert_eq!(
             db_text(&implemented_rows[0], 0),
             target_fqn,
-            "the implemented-by edge must target the restored reused code FQN"
+            "the implemented-by edge must target the restored stored code FQN"
         );
 
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Cross-worktree cache sharing — the reuse half AND
+    /// Cross-worktree fact-store sharing — the stored-fact assembly half AND
     /// the exactness half. A cold full scan of a scratch repo records the
-    /// reference graph; a SECOND clean near-identical worktree started from the
-    /// same repo must (a) reuse the shared `.git/apg/facts.db` store
-    /// (no cold full frontend run) AND (b) produce a graph exactly equal to the
-    /// full scan (same node set, edge set, unresolved targets). Candidate
-    /// binary only, scratch /tmp repo.
+    /// reference graph and the shared `.git/apg/facts.db` store; a SECOND clean
+    /// near-identical worktree started from the same repo must (a) re-assemble
+    /// from the shared store's stored fact sets with zero frontends spawned AND
+    /// (b) produce a graph exactly equal to the full scan (same node set, edge
+    /// set, unresolved targets). Candidate binary only, scratch /tmp repo.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn acceptance_cross_worktree_cache_sharing_exactness() {
@@ -9233,7 +9100,7 @@ mod e2e {
         let _ = winb_run(&repo_dir, &home, &["init", "."]);
         scratch_commit_all(&repo_dir, "apg init");
 
-        // The cold full scan records the reference database + the shared cache.
+        // The cold full scan records the reference database + the shared fact store.
         let cold = winb_run(&repo_dir, &home, &["scan", "."]);
         assert!(
             cold.status.success(),
@@ -9271,7 +9138,8 @@ mod e2e {
             "the committed layout config materializes in the worktree"
         );
 
-        // The fresh worktree's scan reuses the shared store's units.
+        // The fresh worktree's scan re-assembles the shared store's stored fact
+        // sets.
         let fresh = winb_run(&wt, &home, &["scan", "."]);
         assert!(
             fresh.status.success(),
@@ -9280,15 +9148,20 @@ mod e2e {
         );
         let fresh_err = String::from_utf8_lossy(&fresh.stderr);
 
-        // (a) REUSE: the fresh worktree took the incremental/reuse path against
-        // the shared store (not a cold, cacheless full scan). At an unchanged
-        // recorded HEAD the path is the strongest form — the warm-cache
-        // assembly with zero frontend spawns.
+        // (a) STORED-FACT ASSEMBLY: the fresh worktree re-assembles every
+        // stream's stored fact set from the shared store with zero frontends
+        // spawned and without taking the whole-tree fast path.
         assert!(
-            fresh_err.contains("incremental:")
-                || fresh_err.contains("reusable file")
-                || fresh_err.contains("warm cache"),
-            "the fresh worktree must reuse the shared cache: {fresh_err}"
+            !fresh_err.contains("[scan] running ") && !fresh_err.contains("[scan] fast-path:"),
+            "the fresh worktree must re-assemble the shared store with zero frontends: {fresh_err}"
+        );
+        assert!(
+            fresh_err.contains("graph (full load):") && fresh_err.contains("[load] Database::new"),
+            "the fresh worktree must run the in-process full load: {fresh_err}"
+        );
+        assert!(
+            !fresh_err.contains("[scan] warm cache:") && !fresh_err.contains("[scan] incremental:"),
+            "the fresh worktree must not log the retired warm-cache/incremental lines: {fresh_err}"
         );
 
         // (b) EXACTNESS: the fresh worktree's graph equals the full scan. File
@@ -9415,18 +9288,31 @@ mod e2e {
             "main and worktree must mint the same File identities"
         );
 
-        // (4) A SUBDIRECTORY scan mints the same identity for a shared file.
+        // (4) A changed-tree SUBDIRECTORY rescan spawns the go frontend and
+        // mints the same identity for a file under the scan root.
+        std::fs::write(
+            repo_dir.join("b/b.go"),
+            "package b\n\nimport \"scratch/a\"\n\n// B is a struct.\ntype B struct {\n\tA a.A\n}\n\n// Foo calls the leaf.\nfunc Foo() int { return a.Leaf() }\n\n// Extra proves the restricted rescan targeted the go stream.\nfunc Extra() int { return 2 }\n",
+        )
+        .unwrap();
         let sub_scan = winb_run(&repo_dir, &home, &["scan", "b"]);
+        let sub_stderr = String::from_utf8_lossy(&sub_scan.stderr).into_owned();
+        assert!(sub_scan.status.success(), "subdir scan: {sub_stderr}");
         assert!(
-            sub_scan.status.success(),
-            "subdir scan: {}",
-            String::from_utf8_lossy(&sub_scan.stderr)
+            sub_stderr.contains("[scan] running go frontend"),
+            "the restricted rescan must spawn the go frontend: {sub_stderr}"
         );
         let sub_files = file_fqns(&repo_dir);
         assert!(
             sub_files.contains("b/b.go"),
             "subdir scan keeps the repo-relative identity: {sub_files:?}"
         );
+        for f in &sub_files {
+            assert!(
+                !f.starts_with('/') && !f.contains(&repo_abs),
+                "subdir scan keeps repo-relative file identities: {f}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -9677,25 +9563,23 @@ mod e2e {
     /// `apg/layers/**` rows and the fact-store code assembly land in the
     /// database through the one full bulk load.
     ///
-    /// (a) A spec-only durable delta — a node file written between scans beside
-    /// a one-file Go body edit — promotes the whole-language target set: the
-    /// one-file Go edit promotes every observed Go file (a/a.go, b/b.go, c/c.go)
-    /// plus the spec-only json node file (4 targets, 3 reused — go.mod toml and
-    /// the misc `.gitignore`/`.gitattributes` are skipped and reused), and
-    /// spawns only the `go` and `json` frontends (`json` emits nothing because
-    /// the `apg/` layout is pruned from the walk/manifest). The scan then
-    /// assembles the full graph and runs the one full bulk load
-    /// (`graph (full load):`, the parquet load files, the session's held
-    /// connection), so the authored Constraint row lands in the database, and
-    /// the published `db.lbug` equals a `--force` full rebuild of the same tree
-    /// on every table.
+    /// (a) A spec-only durable change — a node file written between scans beside
+    /// a one-file Go body edit — selects only the changed scan stream: the
+    /// one-file Go edit selects the go stream (go.mod toml and the misc
+    /// `.gitignore`/`.gitattributes` are skipped and their stored fact sets
+    /// re-assembled; the spec-only json node file sits under the pruned `apg/`
+    /// layout and selects no scan stream), so only the `go` frontend spawns. The
+    /// scan then assembles the full graph from the store and the authored tail
+    /// and runs the one full bulk load (`graph (full load):`, the parquet load
+    /// files, the session's held connection), so the authored Constraint row
+    /// lands in the database, and the published `db.lbug` equals a `--force`
+    /// full rebuild of the same tree on every table.
     ///
-    /// (b) Pending state is pre-empted by `incremental::prepare`, which returns
-    /// the full-scan `Prepared(NoPreviousDatabase)` BEFORE any reuse plan is
-    /// built. That is an ELIGIBILITY full scan: no `[scan] incremental:` line,
-    /// `run_pipeline_impl`'s pending probe still discards the derived index, the
-    /// one full bulk load runs, and the published `db.lbug` equals a `--force`
-    /// full rebuild on every table.
+    /// (b) Pending state is discarded by `run_pipeline_impl`'s pending probe
+    /// (the derived index is rebuilt from `apg/layers/**` and the assembled
+    /// graph): the one full bulk load runs, no retired warm-cache/incremental
+    /// line is logged, and the published `db.lbug` equals a `--force` full
+    /// rebuild on every table.
     ///
     /// Scratch `/tmp` repos only; CANDIDATE binary only
     /// (`global.constraint.no-real-project-test`).
@@ -9779,22 +9663,20 @@ mod e2e {
             "the cold scan must run the go frontend"
         );
 
-        // A one-fact (body-only) edit of the leaf: the edited Go file promotes
-        // the whole go language into the target set, so the spawned go
-        // frontend re-emits a/a.go, b/b.go and c/c.go (go.mod and the misc
-        // files stay in the reuse plan).
+        // A one-fact (body-only) edit of the leaf selects the go stream, so the
+        // spawned go frontend re-emits a/a.go, b/b.go and c/c.go (go.mod and the
+        // misc files are skipped and their stored fact sets re-assembled).
         std::fs::write(
             stale_repo.join("a/a.go"),
             "package a\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf is the leaf function.\nfunc Leaf() int { return 7 }\n",
         )
         .unwrap();
-        // A spec-only durable delta written between scans beside the one-file
-        // Go edit: the targets are the whole go language plus the spec-only
-        // json node file (4 target files, 3 reusable), and only the go and
-        // json frontends spawn (json emits nothing — the apg/ layout is
-        // pruned). The scan assembles the full graph from the fact store and
-        // the authored layers, and the one full bulk load must project the
-        // authored row.
+        // A spec-only durable change written between scans beside the one-file
+        // Go edit: only the go stream changes (the spec-only json node file is
+        // under the pruned apg/ layout and selects no scan stream), so only the
+        // go frontend spawns. The scan re-assembles the full graph from the
+        // stored fact sets and the authored layers, and the one full bulk load
+        // must project the authored row.
         let stale_layers = stale_repo.join("apg/layers/global/constraint");
         std::fs::create_dir_all(&stale_layers).unwrap();
         std::fs::write(
@@ -9805,12 +9687,8 @@ mod e2e {
 
         let inc_err = stale_run(&["scan", "."]);
         assert!(
-            inc_err.contains("[scan] incremental: 4 target file(s),"),
-            "the one-file edit plus the spec-only node file must take the incremental target path: {inc_err}"
-        );
-        assert!(
-            !inc_err.contains("0 reusable file(s)"),
-            "unchanged files' facts must be in the reuse plan: {inc_err}"
+            !inc_err.contains("[scan] incremental:") && !inc_err.contains("[scan] warm cache:"),
+            "the scan must not log the retired warm-cache/incremental lines: {inc_err}"
         );
         let mut spawns: Vec<&str> = inc_err
             .lines()
@@ -9822,14 +9700,14 @@ mod e2e {
         spawns.sort_unstable();
         assert_eq!(
             spawns,
-            vec!["go", "json"],
-            "a one-file Go edit plus a spec-only node file must spawn only the go and json frontends: {inc_err}"
+            vec!["go"],
+            "a one-file Go edit plus a spec-only node file must spawn only the go frontend: {inc_err}"
         );
         assert!(
             inc_err.contains("graph (full load):")
                 && inc_err.contains("[load] writing parquet load files...")
                 && inc_err.contains("[load] db.lbug rebuilt on the session's held connection"),
-            "the spec-only delta must take the one full-store assembly and bulk load: {inc_err}"
+            "the spec-only change must take the one full-store assembly and bulk load: {inc_err}"
         );
         let stale_db = stale_repo
             .join(specs::LAYOUT)
@@ -9866,7 +9744,7 @@ mod e2e {
         );
 
         // The same one-file edit, but the database carries an admitted-but-
-        // unsaved durable row: `prepare` must pre-empt the incremental path.
+        // unsaved durable row: the pending probe must discard and rebuild it.
         std::fs::write(
             pending_repo.join("a/a.go"),
             "package a\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf is the leaf function.\nfunc Leaf() int { return 9 }\n",
@@ -9889,12 +9767,13 @@ mod e2e {
 
         let pending_err = pending_run(&["scan", "."]);
         assert!(
-            pending_err.contains("[scan] no usable previous worktree database"),
-            "pending state must be pre-empted by prepare's full-scan reason: {pending_err}"
+            !pending_err.contains("fast-path"),
+            "pending state must defeat the freshness fast path: {pending_err}"
         );
         assert!(
-            !pending_err.contains("[scan] incremental:"),
-            "the pending cause must never choose the incremental path: {pending_err}"
+            !pending_err.contains("[scan] incremental:")
+                && !pending_err.contains("[scan] warm cache:"),
+            "pending state must not log the retired warm-cache/incremental lines: {pending_err}"
         );
         assert!(
             pending_err.contains("graph (full load):")
@@ -9960,7 +9839,11 @@ mod e2e {
             |dir: &Path, args: &[&str], envs: &[(&str, &str)]| -> std::process::Output {
                 let mut cmd = testutil::ApgCommand::new(args)
                     .cwd(dir)
-                    .env("HOME", &home_s);
+                    .env("HOME", &home_s)
+                    // Pin the frontend pool serial so the phase wall covers
+                    // every spawn end to end, independent of the runner's
+                    // concurrent-binary load.
+                    .env("APG_FRONTEND_POOL", "1");
                 for &(key, value) in envs {
                     cmd = cmd.env(key, value);
                 }
@@ -10062,27 +9945,16 @@ mod e2e {
                 wall_ns, sum_ns,
                 "{label}: the wall is distinct from the aggregate (wall={wall_ns} sum={sum_ns}): {json}"
             );
-            // Pick the truthful ordering from the real pool bound and the
-            // recorded entry count: a bound above one with more than one entry
-            // spawns them concurrently in batches, so the phase wall lands
-            // below the per-spawn aggregate (each spawn's own elapsed time
-            // overlaps the others'). A single entry or a bound of one is a
-            // serial pass covering every spawn end to end, so its wall is at
-            // or above the aggregate.
-            let bound = apg::frontends::frontend_pool_bound_from_env();
-            if bound > 1 && entries.len() > 1 {
-                assert!(
-                    wall_ns < sum_ns,
-                    "{label}: the pooled batch overlaps spawns, so the wall {wall_ns} is below the aggregate {sum_ns} (bound={bound}, entries={}): {json}",
-                    entries.len()
-                );
-            } else {
-                assert!(
-                    wall_ns >= sum_ns,
-                    "{label}: a serial pass's wall {wall_ns} covers the aggregate {sum_ns} (bound={bound}, entries={}): {json}",
-                    entries.len()
-                );
-            }
+            // Every scan in this test runs with the frontend pool pinned
+            // serial (`APG_FRONTEND_POOL=1`), so the phase wall covers every
+            // spawn end to end and is at or above the per-spawn aggregate — a
+            // machine-stable ordering independent of the runner's concurrent
+            // load.
+            assert!(
+                wall_ns >= sum_ns,
+                "{label}: a serial pass's wall {wall_ns} covers the aggregate {sum_ns} (entries={}): {json}",
+                entries.len()
+            );
             (entries.len(), sum_ns, wall_ns)
         };
         let assert_four_phases = |stderr: &str| {
@@ -11827,18 +11699,17 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// The Python incremental contract (the environment
-    /// model is the sibling
-    /// `acceptance_python_environment_model_and_external_resolution`). Each
-    /// scenario runs on its OWN fresh scratch repo so the delta contains
-    /// exactly the one file it mutates, mirroring the Go acceptance
-    /// scenarios. A targeted re-scan of an edited CALLER whose call target
-    /// lives in an unchanged, un-emitted module must NOT drop the caller:
-    /// the changed file and its resolved `Calls` edge survive. Editing the
-    /// TARGET (a signature change) is handled in the same single round, with
-    /// no cascade to its dependents. In every case the incremental Python
-    /// graph equals a fresh full scan exactly (node set, edge set,
-    /// unresolved-target set).
+    /// The Python changed-tree re-scan contract (the environment model is the
+    /// sibling `acceptance_python_environment_model_and_external_resolution`).
+    /// Each scenario runs on its OWN fresh scratch repo so the changed set
+    /// contains exactly the one file it mutates, mirroring the Go acceptance
+    /// scenarios. A re-scan of an edited CALLER whose call target lives in an
+    /// unchanged, un-emitted module must NOT drop the caller: the changed file
+    /// and its resolved `Calls` edge survive (the unchanged stream's stored
+    /// facts are re-assembled). Editing the TARGET (a signature change) is
+    /// handled in the same single round, with no cascade to its dependents. In
+    /// every case the re-assembled Python graph equals a fresh full scan
+    /// exactly (node set, edge set, unresolved-target set).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary); run via cargo test-e2e"]
     #[allow(clippy::type_complexity)]
@@ -11883,10 +11754,16 @@ mod e2e {
 
             let inc = winb_run(&repo_dir, &home, &["scan", "."]);
             let inc_err = String::from_utf8_lossy(&inc.stderr).to_string();
-            assert!(inc.status.success(), "{tag}: incremental scan: {inc_err}");
+            assert!(inc.status.success(), "{tag}: changed-tree scan: {inc_err}");
             assert!(
-                inc_err.contains("incremental:"),
-                "{tag}: the incremental verdict must be printed: {inc_err}"
+                inc_err.contains("[scan] running py frontend")
+                    && inc_err.contains("graph (full load):")
+                    && inc_err.contains("[load] writing parquet load files"),
+                "{tag}: the changed-tree scan must spawn the py frontend and re-assemble the full store: {inc_err}"
+            );
+            assert!(
+                !inc_err.contains("[scan] incremental:") && !inc_err.contains("[scan] warm cache:"),
+                "{tag}: the scan must not log the retired warm-cache/incremental lines: {inc_err}"
             );
 
             // The changed caller must not vanish: its resolved `Calls` edge
@@ -11912,11 +11789,11 @@ mod e2e {
             let (full_nodes, full_edges, full_unres) = winb_graph(&repo_dir);
             assert_eq!(
                 inc_nodes, full_nodes,
-                "{tag}: node sets must be exactly equal (incremental vs full)\n{inc_err}"
+                "{tag}: node sets must be exactly equal (changed-tree vs full)\n{inc_err}"
             );
             assert_eq!(
                 inc_edges, full_edges,
-                "{tag}: edge sets must be exactly equal (incremental vs full)\n{inc_err}"
+                "{tag}: edge sets must be exactly equal (changed-tree vs full)\n{inc_err}"
             );
             assert_eq!(
                 inc_unres, full_unres,
@@ -12324,20 +12201,18 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// An incremental scan on a scratch /tmp repo (real `apg init` + real
+    /// A changed-tree scan on a scratch /tmp repo (real `apg init` + real
     /// `apg scan`, CANDIDATE binary only — `global.constraint.no-real-project-test`)
     /// keeps the Agent roster and the Task→Agent `AssignedTo` rows without
     /// double-emitting the roster. Under the content-key freshness model an
     /// empty commit no longer stales the graph (its tree is unchanged, so the
     /// content key matches); staleness is driven here by a real non-source
-    /// content change (an untracked file). The whole-language target set
-    /// promotes every observed misc file (`.gitattributes`, `.gitignore`,
-    /// `go.mod`, `notes.txt`) — four targets — so the per-language spawn rule
-    /// spawns only the `misc` stream frontend (the promoted `go.mod` does not
-    /// map to `go`: the manifest claim applies only to changed/removed paths)
-    /// — the agent frontend is skipped and the cached roster re-emits exactly
-    /// one Agent row (the single-emitter invariant the `run_pipeline_impl` guard
-    /// preserves, pinned here alongside the plan task's `--assigned-to` row).
+    /// content change (an untracked file). The change selects only the `misc`
+    /// stream (its claim owns `notes.txt` beyond the stored file map), so the
+    /// write-through scan spawns the `misc` frontend and skips the `agent`
+    /// frontend: the skipped agent stream's stored fact set supplies the roster
+    /// as exactly one Agent row (never duplicated), pinned here alongside the
+    /// plan task's `--assigned-to` row.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary); run via cargo test-e2e"]
     fn zero_target_incremental_scan_keeps_the_agent_roster_without_duplicates() {
@@ -12440,11 +12315,11 @@ mod e2e {
         );
 
         // Advance HEAD with an empty commit so the recorded scan (the branch's
-        // seeded main scan) is an ANCESTOR of HEAD — the incremental (not the
-        // recorded-AT-HEAD warm) verdict. The empty commit alone no longer
-        // stales the graph under the content-key model, so a real non-source
-        // content change drives staleness: an untracked file moves the content
-        // key (and the git status delta) without touching any source symbol.
+        // seeded main scan) is an ANCESTOR of HEAD. The empty commit alone no
+        // longer stales the graph under the content-key model, so a real
+        // non-source content change drives staleness: an untracked file moves
+        // the content key (and the git status delta) without touching any
+        // source symbol.
         let repo = git2::Repository::open(&wt).unwrap();
         let head = repo.head().unwrap().peel_to_commit().unwrap();
         let sig = repo.signature().unwrap();
@@ -12461,26 +12336,27 @@ mod e2e {
 
         let scan_stderr = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
-            scan_stderr.contains("[scan] incremental: 4 target file(s),"),
-            "the non-source content change must promote the four whole-language misc targets: {scan_stderr}"
-        );
-        assert!(
             scan_stderr.contains("[scan] running misc frontend"),
-            "the misc-only target must spawn the misc stream frontend: {scan_stderr}"
+            "the non-source content change must spawn the misc stream frontend: {scan_stderr}"
         );
         assert!(
             !scan_stderr.contains("[scan] running agent frontend"),
-            "the agent frontend must be skipped for a misc-only target (the cached roster re-emits): {scan_stderr}"
+            "the agent frontend must be skipped for a misc-only change (its stored fact set is served as-is): {scan_stderr}"
+        );
+        assert!(
+            !scan_stderr.contains("[scan] incremental:")
+                && !scan_stderr.contains("[scan] warm cache:"),
+            "the scan must not log the retired warm-cache/incremental lines: {scan_stderr}"
         );
 
-        // The roster is emitted exactly once — the skipped agent frontend's
-        // cached-roster re-emit, never doubled for the same identity.
+        // The roster is emitted exactly once — the skipped agent stream's
+        // stored fact set supplies it, never doubled for the same identity.
         assert_eq!(
             db_query(&wt, "MATCH (a:Agent) RETURN a.fqn"),
             vec![vec!["agent.implementer".to_string()]],
-            "the incremental scan must keep exactly one Agent row, not double-emit it"
+            "the changed-tree scan must keep exactly one Agent row, not duplicate it"
         );
-        // The plan task's assignment survives the incremental scan.
+        // The plan task's assignment survives the changed-tree scan.
         assert_eq!(
             db_query(
                 &wt,
@@ -12490,7 +12366,7 @@ mod e2e {
                 "demo/plan.phase-01.task-1".to_string(),
                 "agent.implementer".to_string(),
             ]],
-            "the Task→Agent AssignedTo row must survive the incremental scan"
+            "the Task→Agent AssignedTo row must survive the changed-tree scan"
         );
 
         let _ = std::fs::remove_dir_all(&base);
@@ -12583,7 +12459,8 @@ mod e2e {
 
     /// The scan-time toolchain preflight on the spawn path.
     /// A scratch `/tmp` git repo with an isolated frontends dir carrying a
-    /// stub `gofrontend` (so `go` is selectable) and a stripped `PATH` (so
+    /// stub `gofrontend` that declares the full Go claim in `--list-globs`
+    /// (so `go` is selected as a target stream) and a stripped `PATH` (so
     /// the `go` tool is absent) must fail `apg scan` with the named,
     /// actionable error — no panic, and no silently-empty graph
     /// (`global.constraint.no-real-project-test`).
@@ -12607,13 +12484,18 @@ mod e2e {
         repo.write("main.go", "package main\n\nfunc main() {}\n");
         repo.commit_all("go source");
 
-        // An isolated frontends dir holding ONLY a stub `gofrontend`: `go`
-        // is selectable, but the real Go toolchain is not on the stripped
+        // An isolated frontends dir holding ONLY a stub `gofrontend`: its
+        // `--list-globs` declares the full Go claim so `go` is selected as a
+        // target stream, but the real Go toolchain is not on the stripped
         // PATH below.
         let fe = base.join("frontends");
         std::fs::create_dir_all(&fe).unwrap();
         let go_stub = fe.join("gofrontend");
-        std::fs::write(&go_stub, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(
+            &go_stub,
+            "#!/bin/sh\nif [ \"$1\" = \"--list-globs\" ]; then\n  printf '%s\\n' '{\"streams\":[{\"language\":\"go\",\"globs\":[\"*.go\"],\"residual\":false,\"triggers\":[\"go.mod\",\"go.work\"],\"version\":\"1.2.3\",\"direct-child\":false}]}'\n  exit 0\nfi\nexit 0\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&go_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         // An empty directory as PATH: every required scan-time tool misses.
@@ -12663,7 +12545,8 @@ mod e2e {
     /// child to that frontend's own `frontends.<id>` JSON (`{}` when absent),
     /// and must not forward `--std`, `-std=`, `--copy-path` or
     /// `--no-build-scripts` when no such flag was passed. A stub `gofrontend`
-    /// records exactly what the core hands it.
+    /// declares the full Go claim in `--list-globs` (so `go` is selected as a
+    /// target stream) and records exactly what the core hands it on the run path.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo + stub frontend + spawned apg); run via cargo test-e2e"]
     #[cfg(unix)]
@@ -12680,8 +12563,10 @@ mod e2e {
         std::fs::create_dir_all(&home).unwrap();
 
         // An isolated frontends dir holding ONLY a stub `gofrontend` (so `go`
-        // is the sole selectable language). The stub records the `APG_CONFIG`
-        // the core sets and every argv token it receives, then exits clean.
+        // is the sole selectable language). Its `--list-globs` declares the
+        // full Go claim so `go` is selected as a target stream; on the run
+        // path the stub records the `APG_CONFIG` the core sets and every argv
+        // token it receives, then exits clean.
         let fe = base.join("frontends");
         std::fs::create_dir_all(&fe).unwrap();
         let config_out = base.join("apg_config.txt");
@@ -12689,7 +12574,7 @@ mod e2e {
         std::fs::write(
             fe.join("gofrontend"),
             format!(
-                "#!/bin/sh\nprintf '%s' \"$APG_CONFIG\" > \"{}\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"{}\"\nexit 0\n",
+                "#!/bin/sh\nif [ \"$1\" = \"--list-globs\" ]; then\n  printf '%s\\n' '{{\"streams\":[{{\"language\":\"go\",\"globs\":[\"*.go\"],\"residual\":false,\"triggers\":[\"go.mod\",\"go.work\"],\"version\":\"1.2.3\",\"direct-child\":false}}]}}'\n  exit 0\nfi\nprintf '%s' \"$APG_CONFIG\" > \"{}\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"{}\"\nexit 0\n",
                 config_out.display(),
                 argv_out.display(),
             ),
@@ -14001,9 +13886,10 @@ mod e2e {
     /// `Struct` and `Function` authored at a SEPARATE, non-root cargo
     /// package's identities realize exactly like a root-crate planned
     /// `Function` — status cleared, location filled (except the location-less
-    /// `Module`), FQN kept — on BOTH build paths (an incremental Rust-only
-    /// scan spawning only the rust frontend — `Cargo.toml` toml and the misc
-    /// `.gitignore` skipped and reused from the fact store — then a full load).
+    /// `Module`), FQN kept — on BOTH build paths (a changed-tree Rust-only scan
+    /// spawning only the rust frontend — `Cargo.toml` toml and the misc
+    /// `.gitignore` skipped and their stored fact sets re-assembled — then a
+    /// full load).
     ///
     /// The fixture is agentfrontend-shaped: root crate `rootcrate` plus a
     /// nested non-root package at `src/agentlib` whose cargo `[package] name`
@@ -14017,13 +13903,14 @@ mod e2e {
     ///
     /// Evidence order: declare the planned nodes while only `rootcrate` has a
     /// body, scan to record the planned placeholders (`status:
-    /// planned`, no location), land the code, then (a) the incremental scan —
+    /// planned`, no location), land the code, then (a) the changed-tree scan —
     /// the Rust-only edit spawns only the rust frontend (`Cargo.toml` toml and
-    /// the misc `.gitignore` skipped and their facts reused), so the re-emitted
-    /// scope is the Rust stream (not the whole base); the full-store assembly
-    /// merges the cached skipped-language facts and publishes the full graph
-    /// through the one full bulk load — and (b) a FULL load with
-    /// the artifacts and the shared fact store dropped. Scratch /tmp repo +
+    /// the misc `.gitignore` skipped and their stored fact sets re-assembled),
+    /// so the re-emitted scope is the Rust stream (not the whole base); the
+    /// full-store assembly re-assembles the skipped-language stored facts and
+    /// publishes the full graph through the one full bulk load — and (b) a FULL
+    /// load with the artifacts and the shared fact store dropped. Scratch /tmp
+    /// repo +
     /// candidate binary only (`global.constraint.no-real-project-test`); a real
     /// rust-frontend build + scan is real I/O, so this is `#[ignore]`d e2e
     /// (`global.constraint.test-tier-boundaries`).
@@ -14281,17 +14168,17 @@ mod e2e {
         let mut matrix: Vec<String> = Vec::new();
         let mut failures: Vec<String> = Vec::new();
 
-        // (a) The incremental scan: the previous DB holds the planned rows,
-        // the delta holds the declarations. The Rust-only edit spawns only the
-        // rust frontend (`Cargo.toml` toml and the misc `.gitignore` are
-        // skipped and reused), so the re-emitted scope is the Rust stream (not
-        // the whole base); the full-store assembly merges the cached
-        // skipped-language facts and publishes the full graph through the one
-        // full bulk load.
+        // (a) The changed-tree scan: the previous DB holds the planned rows,
+        // the declaration change selects the rust stream. The Rust-only edit
+        // spawns only the rust frontend (`Cargo.toml` toml and the misc
+        // `.gitignore` are skipped and their stored fact sets re-assembled), so
+        // the re-emitted scope is the Rust stream (not the whole base); the
+        // full-store assembly re-assembles the skipped-language stored facts
+        // and publishes the full graph through the one full bulk load.
         let inc_err = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
-            inc_err.contains("[scan] incremental:"),
-            "the post-code scan must take the incremental target path: {inc_err}"
+            !inc_err.contains("[scan] incremental:") && !inc_err.contains("[scan] warm cache:"),
+            "the post-code scan must not log the retired warm-cache/incremental lines: {inc_err}"
         );
         let mut spawns: Vec<&str> = inc_err
             .lines()
@@ -14317,7 +14204,7 @@ mod e2e {
             "function",
             ROOT_FQN,
             ROOT_PATH,
-            "incremental/root",
+            "changed-tree/root",
             &mut failures,
         );
         let (module_row, module_shape) = realized_row(
@@ -14325,7 +14212,7 @@ mod e2e {
             "module",
             MODULE_FQN,
             "",
-            "incremental/module",
+            "changed-tree/module",
             &mut failures,
         );
         let (file_row, file_shape) = realized_row(
@@ -14333,7 +14220,7 @@ mod e2e {
             "file",
             FILE_FQN,
             FILE_FQN,
-            "incremental/file",
+            "changed-tree/file",
             &mut failures,
         );
         let (struct_row, struct_shape) = realized_row(
@@ -14341,7 +14228,7 @@ mod e2e {
             "struct",
             STRUCT_FQN,
             SEPARATE_PATH,
-            "incremental/struct",
+            "changed-tree/struct",
             &mut failures,
         );
         let (sep_row, sep_shape) = realized_row(
@@ -14349,18 +14236,18 @@ mod e2e {
             "function",
             SEPARATE_FQN,
             SEPARATE_PATH,
-            "incremental/separate",
+            "changed-tree/separate",
             &mut failures,
         );
         matrix.push(format!(
-            "incremental path:\n  {module_row}\n  {file_row}\n  {struct_row}\n  {sep_row}\n  {root_row}"
+            "changed-tree path:\n  {module_row}\n  {file_row}\n  {struct_row}\n  {sep_row}\n  {root_row}"
         ));
         assert_eq!(
             root_shape, sep_shape,
-            "incremental: the separate crate's Function must realize exactly as the root crate's \
+            "changed-tree: the separate crate's Function must realize exactly as the root crate's \
              does (root `{ROOT_FQN}` vs separate `{SEPARATE_FQN}`)"
         );
-        let incremental_shapes = vec![
+        let assembled_shapes = vec![
             module_shape,
             file_shape,
             struct_shape,
@@ -14439,8 +14326,8 @@ mod e2e {
             full_root_shape,
         ];
         assert_eq!(
-            incremental_shapes, full_shapes,
-            "the incremental assembly and the full load must realize the same shape per kind"
+            assembled_shapes, full_shapes,
+            "the changed-tree assembly and the full load must realize the same shape per kind"
         );
 
         assert!(
@@ -14452,338 +14339,6 @@ mod e2e {
         println!(
             "separate-crate planned-node realization:\n{}",
             matrix.join("\n")
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// The CLI regression shape for the cached-fact
-    /// assembly. A planned `Function` authored at its rooted FQN realizes on
-    /// the scan that lands its code; a later UNRELATED commit (a different
-    /// source file) leaves `src/lib.rs` byte-identical, but the follow-on scan's
-    /// prepared target set is the whole rust language's observed files
-    /// (`src/lib.rs` + `src/other.rs`, `[scan] incremental: 2 target file(s)`),
-    /// not `src/other.rs` alone. The
-    /// per-language spawn rule spawns only the rust frontend (`Cargo.toml` and
-    /// the misc `.gitignore` are skipped and reused from the fact store); the
-    /// spawned rust frontend self-walks and re-emits both `src/lib.rs` and
-    /// `src/other.rs`, and the full-store assembly merges the cached
-    /// skipped-language facts and publishes the full graph through the one full
-    /// bulk load. The plan store still declares the FQN planned, so the assembly
-    /// re-admits that placeholder before the re-emitted `src/lib.rs` declaration
-    /// supersedes it — and the published `db.lbug` must still carry the REAL row
-    /// (`status` cleared, location filled, FQN kept). A still-planned row is the
-    /// divergence check: an assembly that let the placeholder win would publish
-    /// it.
-    ///
-    /// A full-load variant then drops the database while keeping the shared
-    /// fact store warm: the warm-cache assembly (zero frontends) still takes the
-    /// cached declaration, the missing database makes the DB build take the
-    /// full-load branch, and the database must agree with the incremental scan.
-    /// The unchanged-tree follow-on then takes the freshness fast path and must
-    /// leave the database untouched.
-    ///
-    /// Scratch /tmp repo + candidate binary only
-    /// (`global.constraint.no-real-project-test`); a real rust-frontend build +
-    /// scan is real I/O, so this is `#[ignore]`d e2e
-    /// (`global.constraint.test-tier-boundaries`).
-    #[test]
-    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/rust frontend/db.lbug); run via cargo test-e2e"]
-    fn planned_node_realizes_when_its_file_is_reused() {
-        const FUNCTION_FQN: &str = "rust.reuse-demo.compute";
-        const FUNCTION_PATH: &str = "src/lib.rs";
-
-        /// Asserts the database row at `FUNCTION_FQN` is the realized
-        /// `Function` — status cleared, location filled, FQN kept, path and
-        /// span right. Returns the `(start_line, end_line)`; appends one
-        /// evidence row.
-        fn assert_real_db(
-            wt: &Path,
-            label: &str,
-            evidence: &mut Vec<String>,
-            failures: &mut Vec<String>,
-        ) -> (u64, u64) {
-            let rows: Vec<serde_json::Value> = db_records(wt)
-                .into_iter()
-                .filter(|r| r.get("fqn").and_then(|v| v.as_str()) == Some(FUNCTION_FQN))
-                .collect();
-            let rec = rows.first();
-            let ty = rec
-                .and_then(|r| r.get("type"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let status = rec.and_then(|r| r.get("status")).and_then(|v| v.as_str());
-            let path = rec
-                .and_then(|r| r.get("path"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let start_line = rec
-                .and_then(|r| r.get("start_line"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            let end_line = rec
-                .and_then(|r| r.get("end_line"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            evidence.push(format!(
-                "{label}: database rows={} type={ty:?} status={status:?} path={path:?} \
-                 lines={start_line}..{end_line}",
-                rows.len()
-            ));
-
-            if rows.len() != 1 {
-                failures.push(format!(
-                    "{label}: the database must carry exactly ONE row at `{FUNCTION_FQN}` (got {})",
-                    rows.len()
-                ));
-            }
-            match rec {
-                None => failures.push(format!(
-                    "{label}: `{FUNCTION_FQN}` absent from the database — FQN not kept"
-                )),
-                Some(_) => {
-                    if ty != "function" {
-                        failures.push(format!(
-                            "{label}: `{FUNCTION_FQN}` realized as `{ty}`, not `function`"
-                        ));
-                    }
-                    if status.is_some() {
-                        failures.push(format!(
-                            "{label}: the row still carries a `status` ({status:?}) — \
-                             the planned placeholder won the cached declaration"
-                        ));
-                    }
-                    if path != FUNCTION_PATH {
-                        failures.push(format!(
-                            "{label}: database path `{path}`, want `{FUNCTION_PATH}`"
-                        ));
-                    }
-                    if start_line == 0 || end_line < start_line {
-                        failures.push(format!(
-                            "{label}: database location not filled ({start_line}..{end_line})"
-                        ));
-                    }
-                }
-            }
-            (start_line, end_line)
-        }
-
-        let base = std::env::temp_dir().join(format!("apg-planned-reuse-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let repo_dir = base.join("repo");
-        let home = base.join("home");
-        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
-            .unwrap();
-        let home_s = home.to_str().unwrap().to_string();
-
-        // A ROOT cargo crate. `src/other.rs` is the later UNRELATED change;
-        // `src/lib.rs` stays byte-identical across it, so its fact unit is
-        // REUSED on the follow-on scan. `Cargo.lock`/`target` stay ignored so
-        // the checkout remains clean for `project start`'s clean-default gate.
-        scratch_repo_init(&repo_dir);
-        std::fs::write(
-            repo_dir.join(".gitignore"),
-            "Cargo.lock\n/target\napg/.trans/\napg/.worktrees/\napg/.scratch/\n",
-        )
-        .unwrap();
-        std::fs::write(
-            repo_dir.join("Cargo.toml"),
-            "[package]\nname = \"reuse-demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        )
-        .unwrap();
-        std::fs::create_dir_all(repo_dir.join("src")).unwrap();
-        std::fs::write(
-            repo_dir.join("src/lib.rs"),
-            "pub mod other;\n\npub fn placeholder() -> i32 { 0 }\n",
-        )
-        .unwrap();
-        std::fs::write(
-            repo_dir.join("src/other.rs"),
-            "pub fn unrelated() -> i32 { 7 }\n",
-        )
-        .unwrap();
-        scratch_commit_all(&repo_dir, "init source");
-
-        let run = |dir: &Path, args: &[&str]| -> std::process::Output {
-            let out = testutil::ApgCommand::new(args)
-                .cwd(dir)
-                .env("HOME", &home_s)
-                .output();
-            assert!(
-                out.status.success(),
-                "{args:?} in {}: {}{}",
-                dir.display(),
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            out
-        };
-        let stderr_of = |out: &std::process::Output| -> String {
-            String::from_utf8_lossy(&out.stderr).into_owned()
-        };
-
-        run(&repo_dir, &["init", "."]);
-        scratch_commit_all(&repo_dir, "apg init");
-        // Main's cold full scan records the fact baseline (units + scan.json)
-        // the branch scan diffs against and the branch DB is seeded from.
-        let main_scan = stderr_of(&run(&repo_dir, &["scan", "."]));
-        assert!(
-            main_scan.contains("[load] writing parquet load files"),
-            "main's cold scan must full-load: {main_scan}"
-        );
-        seed_start_item(&repo_dir, "demo");
-        run(&repo_dir, &["project", "start", "demo"]);
-        let wt = repo_dir.join("apg").join(".worktrees").join("demo");
-        assert!(wt.is_dir(), "the project worktree must exist");
-        let facts = shared_store_root(&repo_dir).join("facts.db");
-        assert!(
-            facts.is_file(),
-            "the shared fact store must exist at {}",
-            facts.display()
-        );
-
-        // Author the planned Function at its ROOTED FQN while no code exists
-        // there (the branch DB is main's seed), so this is a plan of the delta.
-        // The `plan planned add` below creates the implicit store on first use.
-        run(
-            &wt,
-            &[
-                "plan",
-                "planned",
-                "add",
-                "demo",
-                "function",
-                FUNCTION_FQN,
-                "--name",
-                "compute",
-            ],
-        );
-
-        // The declaration lands at exactly the authored FQN: the file is the
-        // re-emission TARGET of this scan, so both artifacts must be real.
-        std::fs::write(
-            wt.join(FUNCTION_PATH),
-            "pub mod other;\n\npub fn placeholder() -> i32 { 0 }\n\n\
-             pub fn compute(value: i32) -> i32 {\n    value + 1\n}\n",
-        )
-        .unwrap();
-        scratch_commit_all(&wt, "implement the planned function");
-        let landing = stderr_of(&run(&wt, &["scan", "."]));
-        assert!(
-            !landing.contains("fast-path") && landing.contains("[scan] incremental:"),
-            "the landing scan must take the incremental path: {landing}"
-        );
-        let mut evidence = Vec::new();
-        let mut failures = Vec::new();
-        let landing_span = assert_real_db(&wt, "landing/incremental", &mut evidence, &mut failures);
-
-        // The UNRELATED commit: only `src/other.rs` changes (its body), but the
-        // prepared target set is the whole rust language's observed files
-        // (`src/lib.rs` + `src/other.rs`). The spawn rule spawns only the rust
-        // frontend (`Cargo.toml` and the misc `.gitignore` are skipped and
-        // reused), and the spawned rust frontend self-walks and re-emits BOTH
-        // `src/lib.rs` and `src/other.rs`; the full-store assembly merges the
-        // cached skipped-language facts and publishes the full graph through
-        // the one full bulk load, the re-emitted `src/lib.rs` declaration
-        // superseding the still-declared planned placeholder.
-        std::fs::write(
-            wt.join("src/other.rs"),
-            "pub fn unrelated() -> i32 { 7 + 1 }\n",
-        )
-        .unwrap();
-        scratch_commit_all(&wt, "unrelated change warming src/lib.rs's facts");
-        let reused = stderr_of(&run(&wt, &["scan", "."]));
-        assert!(
-            reused.contains("[scan] incremental: 2 target file(s)"),
-            "the prepared target set must hold the rust language's observed files: {reused}"
-        );
-        let spawns: Vec<&str> = reused
-            .lines()
-            .filter_map(|l| {
-                l.strip_prefix("[scan] running ")
-                    .and_then(|r| r.strip_suffix(" frontend..."))
-            })
-            .collect();
-        assert_eq!(
-            spawns,
-            vec!["rust"],
-            "the unrelated Rust edit must spawn only the rust frontend: {reused}"
-        );
-        assert!(
-            reused.contains("graph (full load):")
-                && reused.contains("[load] writing parquet load files"),
-            "the reuse scan must run the one full-store assembly and bulk load: {reused}"
-        );
-        let reused_span = assert_real_db(&wt, "reuse/incremental", &mut evidence, &mut failures);
-        assert_eq!(
-            landing_span, reused_span,
-            "the reused declaration must keep the realized node's span"
-        );
-
-        // Force-full-load variant: drop the database but KEEP the warm fact
-        // store. The warm-cache assembly (zero frontends) still exercises the
-        // reused cached declaration and the missing database makes the DB build
-        // full-load — both paths must agree with the incremental scan.
-        let _ = std::fs::remove_file(wt.join("apg/.trans/db.lbug"));
-        let warm_full = stderr_of(&run(&wt, &["scan", "."]));
-        assert!(
-            warm_full.contains("[scan] warm cache:")
-                || warm_full.contains("[scan] incremental: 0 target file(s)"),
-            "the full-load variant must still assemble from the warm fact store \
-             (warm cache or a zero-target reuse plan): {warm_full}"
-        );
-        assert!(
-            !warm_full.lines().any(|l| l.starts_with("[scan] running ")),
-            "the warm-cache variant must spawn zero frontends: {warm_full}"
-        );
-        assert!(
-            warm_full.contains("graph (full load):"),
-            "the variant must run the one full-store assembly: {warm_full}"
-        );
-        assert!(
-            warm_full.contains("[load] writing parquet load files"),
-            "the variant must take the full-load branch: {warm_full}"
-        );
-        let warm_span = assert_real_db(&wt, "warm/full", &mut evidence, &mut failures);
-        assert_eq!(
-            reused_span, warm_span,
-            "the full load must realize the same span as the incremental scan"
-        );
-
-        // Unchanged-tree follow-on: the freshness fast path returns before any
-        // rebuild, so the database row stays exactly as it is.
-        let db_before = std::fs::metadata(wt.join("apg/.trans/db.lbug"))
-            .unwrap()
-            .modified()
-            .unwrap();
-        let fast = stderr_of(&run(&wt, &["scan", "."]));
-        assert!(
-            fast.contains("fast-path"),
-            "an unchanged tree must take the freshness fast path: {fast}"
-        );
-        assert_eq!(
-            db_before,
-            std::fs::metadata(wt.join("apg/.trans/db.lbug"))
-                .unwrap()
-                .modified()
-                .unwrap(),
-            "the fast path must not rewrite db.lbug"
-        );
-        let fast_span = assert_real_db(&wt, "unchanged/fast-path", &mut evidence, &mut failures);
-        assert_eq!(
-            reused_span, fast_span,
-            "the fast path must leave the realized row untouched"
-        );
-
-        assert!(
-            failures.is_empty(),
-            "planned-node realization through reused facts:\n{}\nfailures:\n{}",
-            evidence.join("\n"),
-            failures.join("\n")
-        );
-        println!(
-            "planned-node realization through reused facts:\n{}",
-            evidence.join("\n")
         );
 
         let _ = std::fs::remove_dir_all(&base);
@@ -15161,45 +14716,47 @@ mod e2e {
     /// per-language frontend binaries), sharded over 501 directories. The
     /// acceptance measures the ONE-FILE RESCAN, not the cold baseline.
     ///
-    /// Pinned in one scenario:
+    /// Pinned in one scenario (write-through scan model: a changed-tree scan
+    /// spawns only the target streams, each clean stream's record and fact set
+    /// are written through the shared fact store, and every scan past the
+    /// fast path runs the one store-driven full assembly and full bulk load):
     /// 1. a cold full scan establishes the baseline and records the cold
     ///    `ingest_assembly_ns` from the machine-readable `[timing-json]` line;
-    /// 2. ONE `.txt` edit rescans via the incremental target path — the
-    ///    one-file misc edit spawns only the misc stream, whose frontend
-    ///    self-walks and re-emits the whole misc base, and the full-store
-    ///    assembly merges the cached skipped-language facts and publishes the
-    ///    full graph through the one full bulk load — and completes in
-    ///    under the pinned **120 s** wall clock — this uncommitted arm is the
-    ///    sole named evidence for the one-file-rescan requirement;
+    /// 2. ONE `.txt` edit rescans write-through — the one-file misc edit
+    ///    spawns only the misc stream (the only stream whose snapshot/file
+    ///    map changed), whose frontend self-walks and re-emits the whole misc
+    ///    base; the stream's record and facts are written through and the
+    ///    store-driven assembly publishes the full graph through the one full
+    ///    bulk load — and completes under the pinned **120 s** wall clock —
+    ///    this uncommitted arm is the sole named evidence for the
+    ///    one-file-rescan requirement;
     /// 3. committing that same one-file edit leaves the tree CLEAN at the new
-    ///    content, and the committed rescan (again spawning only the misc
-    ///    stream, whose whole-language re-emission makes the whole misc base
-    ///    the target set — the log's `[scan] incremental:` target count is the
-    ///    whole misc base) runs the one full-store assembly and bulk load —
-    ///    under the same **120 s** bound, with its measured
+    ///    content; the commit moves the freshness key (the tracked HEAD) but
+    ///    not any stream's snapshot/file map, so the committed rescan targets
+    ///    no stream — zero frontends — and runs the one full-store assembly and
+    ///    bulk load — under the same **120 s** bound, with its measured
     ///    `committed delta: wall=… ms` printed. This is where the rescan term
     ///    lives: the full assembly's DB-build, not ingest assembly (below);
-    /// 4. the incremental `ingest_assembly_ns` is under a fixed ceiling
+    /// 4. the rescan's `ingest_assembly_ns` is under a fixed ceiling
     ///    (`INCREMENTAL_ASSEMBLY_CEILING_NS`, 10 s), generous to a warm
     ///    object-store cache. It is NOT compared as a fraction of the cold
-    ///    full assembly: under the per-language spawn rule a changed-tree scan
-    ///    spawns only the changed languages' frontends, and a spawned frontend
-    ///    self-walks and re-emits its whole language stream, so the full-store
-    ///    assembly applies the whole emitted stream for correctness and
-    ///    incremental assembly tracks the emitted file count by design. The
-    ///    discriminating guard is this fixed ceiling together with the
-    ///    every-table `--force` equivalence below, not a cold-fraction;
+    ///    full assembly: a spawned frontend self-walks and re-emits its whole
+    ///    language stream and the store-driven assembly applies every stored
+    ///    stream's facts for correctness, so assembly tracks the emitted file
+    ///    count by design. The discriminating guard is this fixed ceiling
+    ///    together with the every-table `--force` equivalence below, not a
+    ///    cold-fraction;
     /// 5. the published `db.lbug` equals a `--force` full
     ///    rebuild of the SAME tree on EVERY table (row-for-row, multiplicity
     ///    included; only the `Scan.scanned_at` wall clock is normalised), so
     ///    the assembly cannot silently diverge at scale;
     /// 6. adding ONE durable `apg/layers/global/constraint` node file (a
-    ///    spec-only delta) selects only its language (`json`, which emits
-    ///    nothing because the `apg/` layout is pruned from the walk/manifest)
-    ///    instead of re-emitting the whole base, so the scan takes the
-    ///    incremental target path; the one full-store assembly admits the
-    ///    authored tail and the full bulk load projects the new authored
-    ///    `Constraint` row.
+    ///    spec-only delta) moves the freshness key (a tracked non-backlog
+    ///    file) but no stream's snapshot/file map changes, so the fast path is
+    ///    not taken and the scan proceeds with an empty target set — no
+    ///    frontend spawns — and the one full-store assembly admits the authored
+    ///    tail and the full bulk load projects the new authored `Constraint`
+    ///    row.
     /// 7. an unchanged-tree re-scan takes the freshness fast path — zero
     ///    frontends and `db.lbug` byte-identical — inside the
     ///    `WARM_NOOP_WALL_LIMIT` human-gate ceiling, with its measured wall
@@ -15387,18 +14944,19 @@ mod e2e {
         );
         let cold_assembly_ns = timing_ns(&cold, "ingest_assembly_ns");
 
-        // ---- (2) ONE-file edit → incremental rescan, under 120 s ----------
+        // ---- (2) ONE-file edit → write-through rescan, under 120 s --------
         // Body-only edit of one tiny source. It stays uncommitted; the misc
-        // frontend re-emits its whole language, so the target set becomes the
-        // whole misc base; the warm fast path misses on the recorded content
-        // key and the incremental target path is chosen.
+        // stream's snapshot/file map is the only one that changed, so only the
+        // misc frontend spawns and re-emits its whole language; the freshness
+        // key misses on the recorded content key and the fast path is not
+        // taken.
         std::fs::write(repo_dir.join("d000/f00000.txt"), "note 0 edited\n").unwrap();
         let inc_start = std::time::Instant::now();
         let inc = stderr_of(&run_in(&repo_dir, &["scan", "."]));
         let inc_wall = inc_start.elapsed();
         assert!(
-            inc.contains("[scan] incremental:"),
-            "the one-file edit must take the incremental target path: {inc}"
+            !inc.contains("[scan] fast-path:"),
+            "the one-file edit must not take the fast path: {inc}"
         );
         assert!(
             inc.contains("[scan] running misc frontend")
@@ -15422,22 +14980,20 @@ mod e2e {
 
         assert!(
             inc_wall < WALL_CLOCK_LIMIT,
-            "the one-file rescan must finish under the pinned 120 s threshold; took {:?} (cold assembly {} ns, incremental assembly {} ns)",
+            "the one-file rescan must finish under the pinned 120 s threshold; took {:?} (cold assembly {} ns, rescan assembly {} ns)",
             inc_wall,
             cold_assembly_ns,
             inc_assembly_ns
         );
-        // Fixed-ceiling assembly bound. Under the per-language spawn rule a
-        // changed-tree scan spawns only the changed languages' frontends (here
-        // the one-file misc edit spawns only the misc stream), and a spawned
-        // frontend self-walks and re-emits its whole language stream (the
-        // frontends receive no target list, so cross-file resolution,
-        // FQN-collision re-render and unchanged-file old-label deletion can
-        // only be applied by re-ingesting it). The full-store assembly applies
-        // that whole emitted stream, so incremental assembly tracks the emitted
+        // Fixed-ceiling assembly bound. A changed-tree scan spawns only the
+        // target streams (here the one-file misc edit spawns only the misc
+        // stream), and a spawned frontend self-walks and re-emits its whole
+        // language stream (the frontends receive no target list, so cross-file
+        // resolution, FQN-collision re-render and unchanged-file old-label
+        // deletion can only be applied by re-ingesting it). The store-driven
+        // assembly applies every stored stream, so assembly tracks the emitted
         // file count BY DESIGN; a cold-fraction ratio cannot distinguish
-        // incremental-target-bounded assembly and no smaller divisor is
-        // machine-stable.
+        // target-bounded assembly and no smaller divisor is machine-stable.
         // The guard is this fixed ceiling — with the every-table `--force`
         // equivalence below — not a fraction of the cold full assembly.
         assert!(
@@ -15447,10 +15003,10 @@ mod e2e {
 
         // ---- (2b) warm no-op: the unchanged tree takes the fast path ------
         // The scan above recorded this edited, uncommitted tree, so a re-scan
-        // of the same bytes is FRESH: it must reuse `db.lbug` with zero
-        // frontends and rebuild nothing, costing only the freshness walk. The
-        // measured wall is printed for the human gate and bounded by a fixed
-        // warm ceiling.
+        // of the same bytes is FRESH with no stream targeting: it must reuse
+        // `db.lbug` with zero frontends and rebuild nothing, costing only the
+        // freshness walk. The measured wall is printed for the human gate and
+        // bounded by a fixed warm ceiling.
         let warm_db = repo_dir.join("apg/.trans/db.lbug");
         let db_before_warm = std::fs::read(&warm_db).unwrap();
         let warm_start = std::time::Instant::now();
@@ -15481,9 +15037,9 @@ mod e2e {
             warm_wall
         );
 
-        // ---- (3) whole-table equivalence: incremental == --force ----------
+        // ---- (3) whole-table equivalence: write-through == --force --------
         let db_path = repo_dir.join("apg/.trans/db.lbug");
-        let incremental_db = every_table_snapshot(&db_path);
+        let scanned_db = every_table_snapshot(&db_path);
         let forced = stderr_of(&run_in(&repo_dir, &["scan", ".", "--force"]));
         assert!(
             forced.contains("[load] writing parquet load files"),
@@ -15497,13 +15053,13 @@ mod e2e {
         // Bounded discrepancy report: a full assert_eq of two 50k-row maps would
         // dump every row, so collect only the first few differences.
         let mut discrepancies: Vec<String> = Vec::new();
-        for (row, count) in &incremental_db {
+        for (row, count) in &scanned_db {
             match forced_db.get(row) {
                 Some(other) if other == count => {}
-                Some(other) => {
-                    discrepancies.push(format!("count {row}: incremental {count}, forced {other}"))
-                }
-                None => discrepancies.push(format!("only incremental: {row} x{count}")),
+                Some(other) => discrepancies.push(format!(
+                    "count {row}: write-through {count}, forced {other}"
+                )),
+                None => discrepancies.push(format!("only write-through: {row} x{count}")),
             }
             if discrepancies.len() >= 40 {
                 break;
@@ -15511,7 +15067,7 @@ mod e2e {
         }
         if discrepancies.len() < 40 {
             for (row, count) in &forced_db {
-                if !incremental_db.contains_key(row) {
+                if !scanned_db.contains_key(row) {
                     discrepancies.push(format!("only forced: {row} x{count}"));
                 }
                 if discrepancies.len() >= 40 {
@@ -15521,7 +15077,7 @@ mod e2e {
         }
         assert!(
             discrepancies.is_empty(),
-            "the incrementally published db.lbug must equal a --force full rebuild on every table; \
+            "the write-through published db.lbug must equal a --force full rebuild on every table; \
              first {} discrepanc(ies) (cold_assembly_ns={cold_assembly_ns}, inc_wall_ms={}, \
              inc_assembly_ns={inc_assembly_ns}):\n{}",
             discrepancies.len(),
@@ -15531,12 +15087,12 @@ mod e2e {
 
         // ---- (3b) committed one-file delta: the full-store assembly -------
         // Commit the same one-file edit so the tracked tree is CLEAN at the
-        // new content — the shape a user's own commit leaves. The committed
-        // rescan must still take the incremental target path (the recorded
-        // scan predates the new HEAD); the structural frontend re-emits the
-        // whole base and the scan runs the one full-store assembly and full
-        // bulk load. The measured wall is printed for the human gate and
-        // held to the same 120 s bound.
+        // new content — the shape a user's own commit leaves. The commit
+        // moves the freshness key (the tracked HEAD) but the snapshot and the
+        // stored file map are unchanged from the scan above, so no stream
+        // targets: the committed rescan spawns no frontend and runs the one
+        // full-store assembly and full bulk load. The measured wall is
+        // printed for the human gate and held to the same 120 s bound.
         let edited = "note 0 edited\n";
         scratch_commit_all(&repo_dir, "fixture: edit one misc file");
         let repo = git2::Repository::open(&repo_dir).unwrap();
@@ -15577,16 +15133,12 @@ mod e2e {
         let committed = stderr_of(&run_in(&repo_dir, &["scan", "."]));
         let committed_wall = committed_start.elapsed();
         assert!(
-            committed.contains("[scan] incremental:"),
-            "the committed one-file edit must take the incremental target path: {committed}"
+            !committed.contains("[scan] fast-path:"),
+            "the committed one-file edit must not take the fast path: {committed}"
         );
         assert!(
-            committed.contains("[scan] running misc frontend")
-                && committed
-                    .lines()
-                    .filter(|l| l.starts_with("[scan] running "))
-                    .all(|l| l == "[scan] running misc frontend..."),
-            "the committed one-file misc edit must spawn the misc frontend only: {committed}"
+            !committed.contains("[scan] running"),
+            "the commit-only delta changes no file map and must spawn no frontend: {committed}"
         );
         assert!(
             committed.contains("graph (full load):")
@@ -15604,11 +15156,13 @@ mod e2e {
 
         // ---- (4) spec-only delta: the full-store assembly projects it -----
         // ONE durable node file (a global constraint — prose, no spine edges)
-        // is a spec-only delta: the added `apg/layers/...json` node file
-        // selects only its language (`json`, which emits nothing because the
-        // `apg/` layout is pruned from the walk/manifest), so the scan takes
-        // the incremental target path. The one full-store assembly admits the
-        // authored tail and the full bulk load must project the authored row.
+        // is a spec-only delta: the added `apg/layers/...json` node file moves
+        // the freshness key (a tracked non-backlog file), but the `apg/` layout
+        // is pruned from the filtered snapshot, so no stream's file map changes
+        // and no stream targets. The fast path is not taken; the scan proceeds
+        // with an empty target set (no frontend spawns), and the one full-store
+        // assembly admits the authored tail and the full bulk load projects
+        // the authored row.
         let layers_dir = repo_dir.join("apg/layers/global/constraint");
         std::fs::create_dir_all(&layers_dir).unwrap();
         std::fs::write(
@@ -15618,8 +15172,12 @@ mod e2e {
         .unwrap();
         let spec = stderr_of(&run_in(&repo_dir, &["scan", "."]));
         assert!(
-            spec.contains("[scan] incremental:"),
-            "the spec-only change must still take the incremental target path: {spec}"
+            !spec.contains("[scan] fast-path:"),
+            "the spec-only change moves the freshness key and must not take the fast path: {spec}"
+        );
+        assert!(
+            !spec.contains("[scan] running"),
+            "the spec-only delta targets no stream and must spawn no frontend: {spec}"
         );
         assert!(
             spec.contains("graph (full load):")
@@ -15641,15 +15199,20 @@ mod e2e {
     }
 
     /// The COLD-BUDGET acceptance beside the pinned-scale one-file rescan: a
-    /// `--force` (true rebuild) scan of the SAME >50k-file scratch tree — no
-    /// fast path, no recorded-fact reuse, no target selection — completes
-    /// within the accepted **30 s** cold ceiling, and its measured wall clock
-    /// is printed for the gate report.
+    /// `--force` (true rebuild) scan of the SAME >50k-file scratch tree completes
+    /// within the accepted **30 s** cold ceiling, and its measured wall clock is
+    /// printed for the gate report.
     ///
-    /// This is the cold arm the incremental and warm/no-op arms are judged
-    /// against: a cold forced scan is the most a rebuild can cost, so nothing
-    /// downstream of it may exceed it. The fixture is the LIGHTEST shape that
-    /// crosses the pinned scale (identical to
+    /// Under the write-through model `--force` suffixes the scan version
+    /// (`+force`), so every in-play stream targets through an `apg_version`
+    /// mismatch: the present-file language frontends spawn (here only the
+    /// structural residual `misc` stream), each clean stream's record and facts
+    /// are written through the shared fact store, and the one full-store
+    /// assembly and bulk load rebuild `db.lbug` over the whole base. No stream is
+    /// skipped and the unchanged-tree fast path is never taken. A cold forced
+    /// scan is the most a rebuild can cost, so nothing downstream of it may
+    /// exceed it. The fixture is the LIGHTEST shape that crosses the pinned
+    /// scale (identical to
     /// `acceptance_one_file_rescan_stays_under_the_value_threshold`): >50k
     /// tracked files, all tiny residual `misc` sources, sharded over 501
     /// directories, so only the bundled structural scanner does real work.
@@ -15730,9 +15293,9 @@ mod e2e {
         let cold_wall = cold_start.elapsed();
         let cold = String::from_utf8_lossy(&out.stderr);
 
-        // A true rebuild: the one full-store assembly and full bulk load, no
-        // incremental target selection, and the frontend phase actually ran
-        // (never the fast path).
+        // A true rebuild under the write-through model: the one full-store
+        // assembly and full bulk load, the present-file stream spawned through
+        // the forced version mismatch, and never the fast path.
         assert!(
             cold.contains("[load] writing parquet load files"),
             "the cold forced scan must be a full load: {cold}"
@@ -15742,8 +15305,16 @@ mod e2e {
             "the cold forced scan must run the one full-store assembly: {cold}"
         );
         assert!(
-            !cold.contains("[scan] incremental:"),
-            "a --force rebuild must never take the delta/target-selection path: {cold}"
+            cold.contains("[scan] running misc frontend")
+                && cold
+                    .lines()
+                    .filter(|l| l.starts_with("[scan] running "))
+                    .all(|l| l == "[scan] running misc frontend..."),
+            "the forced rebuild must spawn the present-file misc stream only: {cold}"
+        );
+        assert!(
+            !cold.contains("[scan] fast-path:"),
+            "a --force rebuild must never take the fast path: {cold}"
         );
         assert!(
             !cold.contains("frontend-skipped"),
@@ -15844,10 +15415,16 @@ mod e2e {
         scratch_commit_all(&repo_dir, "rename Leaf to Leaf2");
         let inc = winb_run(&repo_dir, &home, &["scan", "."]);
         let inc_err = String::from_utf8_lossy(&inc.stderr).into_owned();
-        assert!(inc.status.success(), "incremental scan: {inc_err}");
+        assert!(inc.status.success(), "changed-tree scan: {inc_err}");
         assert!(
-            inc_err.contains("[scan] incremental:"),
-            "the rename must take the delta dispatch: {inc_err}"
+            inc_err.contains("[scan] running go frontend")
+                && inc_err.contains("graph (full load):")
+                && inc_err.contains("[load] writing parquet load files"),
+            "the rename must spawn the go frontend and re-assemble the full store: {inc_err}"
+        );
+        assert!(
+            !inc_err.contains("[scan] incremental:") && !inc_err.contains("[scan] warm cache:"),
+            "the rename must not log the retired warm-cache/incremental lines: {inc_err}"
         );
 
         // The vanished FQN names no node and is an endpoint of no edge.
@@ -16161,10 +15738,10 @@ mod e2e {
     }
 
     /// `global.constraint.feedback-follows-its-target` on the FORCED full-scan
-    /// path: `apg scan --force` bypasses the delta and the warm cache, so the
+    /// path: `apg scan --force` bypasses the stored fact sets' reuse, so the
     /// departure set can only come from the recorded baseline the forced full
-    /// scan derives (the recorded manifest and signature map minus the current
-    /// manifest — never the delta). A scratch git repo's `a.go` declares
+    /// scan derives (the stored stream records' file maps minus the current
+    /// snapshot). A scratch git repo's `a.go` declares
     /// `Alpha` and `b.go` declares `Beta`; one open Feedback reviews each code
     /// FQN, and the baseline is recorded by a scan before `a.go` is deleted.
     /// The forced whole-tree scan deletes exactly the departed item and its
@@ -16285,12 +15862,16 @@ mod e2e {
         )
         .unwrap();
 
-        // A whole-tree FORCED scan: the delta and the warm cache are bypassed,
-        // so the departure set is the forced full scan's recorded-baseline
+        // A whole-tree FORCED scan: the stored fact sets' reuse is bypassed, so
+        // the departure set is the forced full scan's recorded-baseline
         // derivation alone.
         let forced = winb_run(&wt, &home, &["scan", ".", "--force"]);
         let stderr = String::from_utf8_lossy(&forced.stderr).into_owned();
         assert!(forced.status.success(), "forced rescan: {stderr}");
+        assert!(
+            !stderr.contains("[scan] incremental:") && !stderr.contains("[scan] warm cache:"),
+            "the forced scan must not log the retired warm-cache/incremental lines: {stderr}"
+        );
         assert!(
             stderr.contains("[scan] forced rebuild (--force) — full scan"),
             "the rescan must take the forced full path: {stderr}"
@@ -16563,21 +16144,20 @@ mod e2e {
 
     /// `requirements.requirement.restricted-scan-prunes-a-departed-target`: a
     /// scan rooted at a repository subdirectory prunes each feedback item whose
-    /// reviewed target its delta records as gone, with the item's `Reviews`
-    /// edge, and keeps every other item. A scratch git repo's Go source declares
-    /// `Alpha` in `a/drop.go` and `Keep` in `a/keep.go`; one open Feedback
-    /// reviews each Struct FQN. A restricted baseline scan of the `a`
-    /// subdirectory records a scan-root-relative delta baseline; `a/drop.go` is
-    /// deleted and committed, and the restricted rescan deletes exactly the
-    /// departed code node's item and `Reviews` edge, keeps the survivor's item
-    /// and edge, and reports the removed count.
+    /// reviewed target its stored baseline records as gone, with the item's
+    /// `Reviews` edge, and keeps every other item. A scratch git repo's Go
+    /// source declares `Alpha` in `a/drop.go` and `Keep` in `a/keep.go`; one
+    /// open Feedback reviews each Struct FQN. A restricted baseline scan of the
+    /// `a` subdirectory records a scan-root-relative stored baseline;
+    /// `a/drop.go` is deleted and committed, and the restricted rescan deletes
+    /// exactly the departed code node's item and `Reviews` edge, keeps the
+    /// survivor's item and edge, and reports the removed count.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn restricted_scan_prunes_feedback_for_a_deleted_target() {
         let (base, repo_dir) = winb_scratch(
             "restricted-prune-feedback",
             &[
-                ("a/go.mod", "module scratch/a\n\ngo 1.21\n"),
                 ("a/drop.go", "package a\n\ntype Alpha struct{}\n"),
                 ("a/keep.go", "package a\n\ntype Keep struct{}\n"),
             ],
@@ -16608,8 +16188,9 @@ mod e2e {
         let wt = repo_dir.join("apg").join(".worktrees").join("restricted");
 
         // A RESTRICTED baseline scan rooted at the `a` subdirectory: --force
-        // bypasses the seeded whole-root warm cache so the scan really runs
-        // over only `a` and records a scan-root-relative delta baseline.
+        // bypasses the seeded whole-root fast path and stored fact reuse so the
+        // scan really runs over only `a` and records a scan-root-relative
+        // baseline.
         let baseline = winb_run(&wt, &home, &["scan", "a", "--force"]);
         let baseline_err = String::from_utf8_lossy(&baseline.stderr).into_owned();
         assert!(
@@ -16674,7 +16255,7 @@ mod e2e {
         }
         let (drop_fb, keep_fb) = (&attached[0], &attached[1]);
 
-        // Delete `a/drop.go` and commit: the restricted delta sees its file
+        // Delete `a/drop.go` and commit: the restricted snapshot sees its file
         // depart, leaving `a/keep.go` a valid `a` package.
         std::fs::remove_file(wt.join("a/drop.go")).unwrap();
         apg::git::commit_files(
@@ -16685,14 +16266,20 @@ mod e2e {
         )
         .unwrap();
 
-        // The restricted rescan: the delta records the departed code target, so
-        // the item and its `Reviews` edge are pruned and the count reported.
+        // The restricted rescan: the snapshot records the departed code target,
+        // so the item and its `Reviews` edge are pruned and the count reported.
         let rescan = winb_run(&wt, &home, &["scan", "a"]);
         let stderr = String::from_utf8_lossy(&rescan.stderr).into_owned();
         assert!(rescan.status.success(), "restricted rescan: {stderr}");
         assert!(
-            stderr.contains("[scan] incremental:"),
-            "the restricted rescan must take the delta path: {stderr}"
+            stderr.contains("[scan] running go frontend")
+                && stderr.contains("graph (full load):")
+                && stderr.contains("[load] writing parquet load files"),
+            "the restricted rescan must spawn the go frontend and re-assemble the full store: {stderr}"
+        );
+        assert!(
+            !stderr.contains("[scan] incremental:") && !stderr.contains("[scan] warm cache:"),
+            "the restricted rescan must not log the retired warm-cache/incremental lines: {stderr}"
         );
         assert!(
             stderr.contains("[scan] pruned 1 feedback record(s) whose target departed the scan"),
@@ -16965,185 +16552,6 @@ mod e2e {
         );
 
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// The declared-globs <-> `language_of` co-witness: every installed
-    /// frontend serves its claim through `--list-globs`, and each declared
-    /// stream's representative paths classify through the core's own
-    /// `language_of` to that same language. A frontend whose artifact is
-    /// absent is skipped, never failed. `program` spawns real processes, so
-    /// this is e2e by the tier law.
-    #[test]
-    #[ignore = "e2e tier: spawns every staged frontend binary; run via cargo test-e2e"]
-    fn declared_globs_cowitness_language_of_for_every_installed_frontend() {
-        let dir = frontends_dir();
-        assert!(
-            dir.is_dir(),
-            "frontends dir not found at {} — run `cargo build` first",
-            dir.display()
-        );
-
-        let mut checked = 0usize;
-        for frontend in staged_frontends() {
-            if !frontend.probe.exists() {
-                eprintln!(
-                    "skip {}: not staged at {}",
-                    frontend.name,
-                    frontend.probe.display()
-                );
-                continue;
-            }
-            let mut cmd = Command::new(&frontend.program);
-            cmd.args(&frontend.args).arg("--list-globs");
-            let out = match cmd.output() {
-                Ok(out) => out,
-                Err(e) => {
-                    eprintln!(
-                        "skip {}: cannot spawn `{}`: {e}",
-                        frontend.name, frontend.program
-                    );
-                    continue;
-                }
-            };
-            assert!(
-                out.status.success(),
-                "{} --list-globs exited {}: {}",
-                frontend.name,
-                out.status,
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let trimmed = stdout.trim();
-            let json: serde_json::Value = serde_json::from_str(trimmed).unwrap_or_else(|e| {
-                panic!("{}: bad --list-globs JSON `{trimmed}`: {e}", frontend.name)
-            });
-            let streams = json
-                .get("streams")
-                .and_then(|v| v.as_array())
-                .unwrap_or_else(|| panic!("{}: no `streams` array in `{trimmed}`", frontend.name));
-            assert!(
-                !streams.is_empty(),
-                "{}: `streams` must be non-empty",
-                frontend.name
-            );
-            checked += 1;
-
-            let mut residuals = 0usize;
-            for stream in streams {
-                let language = stream
-                    .get("language")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "{}: stream without a string `language`: {stream}",
-                            frontend.name
-                        )
-                    });
-                let residual = stream
-                    .get("residual")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "{}: stream `{language}` without a bool `residual`: {stream}",
-                            frontend.name
-                        )
-                    });
-                let globs: Vec<String> = stream
-                    .get("globs")
-                    .and_then(|v| v.as_array())
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "{}: stream `{language}` without a `globs` array: {stream}",
-                            frontend.name
-                        )
-                    })
-                    .iter()
-                    .map(|glob| {
-                        glob.as_str()
-                            .unwrap_or_else(|| {
-                                panic!(
-                                    "{}: stream `{language}` has a non-string glob: {stream}",
-                                    frontend.name
-                                )
-                            })
-                            .to_string()
-                    })
-                    .collect();
-                assert!(
-                    !globs.is_empty(),
-                    "{}: stream `{language}` declares no globs",
-                    frontend.name
-                );
-
-                if residual {
-                    assert!(
-                        frontend.structural,
-                        "{}: only the structural frontend may declare residual:true (stream `{language}`)",
-                        frontend.name
-                    );
-                    assert_eq!(
-                        language, "misc",
-                        "{}: the residual stream must be `misc`, not `{language}`",
-                        frontend.name
-                    );
-                    assert_eq!(
-                        globs,
-                        vec!["*".to_string()],
-                        "{}: the residual `misc` stream must declare exactly [\"*\"]",
-                        frontend.name
-                    );
-                    residuals += 1;
-                }
-
-                for &path in language_fixtures(language) {
-                    assert!(
-                        globs_match(&globs, path),
-                        "{}: declared globs {globs:?} do not match representative path `{path}` for stream `{language}`",
-                        frontend.name
-                    );
-                    assert_eq!(
-                        apg::incremental::language::language_of(path),
-                        language,
-                        "{}: `language_of({path:?})` must co-witness the declared stream `{language}` (globs {globs:?})",
-                        frontend.name
-                    );
-                }
-            }
-            if frontend.structural {
-                assert_eq!(
-                    residuals, 1,
-                    "{}: the structural scanner must declare exactly one residual `misc` stream",
-                    frontend.name
-                );
-            }
-        }
-
-        // A code extension must map to its code language, never to a
-        // structural stream — the structural residual wildcard must not
-        // swallow code.
-        for language in [
-            "go",
-            "java",
-            "rust",
-            "ts",
-            "csharp",
-            "py",
-            "cpp",
-            "cobol",
-            "sql",
-            "ps",
-            "terraform",
-            "bicep",
-        ] {
-            let path = language_fixtures(language)[0];
-            assert_eq!(
-                apg::incremental::language::language_of(path),
-                language,
-                "code extension `{path}` must map to `{language}`, not a structural stream"
-            );
-        }
-
-        eprintln!("co-witnessed {checked} installed frontend(s)");
     }
 
     /// The base-set claim partition follows the code > agent > explicit
@@ -19439,21 +18847,21 @@ mod e2e {
 
     /// The apg-shape Rust-edit spawn acceptance: a one-file Rust edit in an
     /// apg-shaped scratch repo spawns only the rust frontend, and the
-    /// incremental graph equals a `--force` rebuild on every table.
+    /// write-through graph equals a `--force` rebuild on every table.
     ///
     /// The fixture is shaped like the apg repo itself: an `apg/` layout
-    /// (`apg/config.json`, pruned from the scan), `Cargo.toml` (its toml stream
-    /// plus the rust manifest claim), `src/lib.rs`, a `.gitignore` and
-    /// `.gitattributes` (misc), and an unchanged `.opencode/agents/`
-    /// definition (agent). The cold scan's present-file languages are
-    /// `rust`, `toml`, `misc` and `agent`, so each spawns once and each
-    /// records its fact units and module scaffolding.
+    /// (`apg/config.json`, pruned from the scan), `Cargo.toml` (the toml
+    /// stream's claim plus the rust manifest trigger), `src/lib.rs`, a
+    /// `.gitignore` and `.gitattributes` (misc), and an unchanged
+    /// `.opencode/agents/` definition (agent). The cold scan's present-file
+    /// languages are `rust`, `toml`, `misc` and `agent`, so each spawns once
+    /// and each writes its record and standard fact set to the per-stream
+    /// store.
     ///
     /// A committed one-file body edit to `src/lib.rs` changes only the rust
-    /// language: the toml manifests, misc `.gitignore`/`.gitattributes` and
-    /// unchanged agent definition are skipped and their facts reused from the
-    /// fact store. The full-store assembly merges the cached skipped-language
-    /// facts and publishes the full graph through the one full bulk load, and
+    /// stream's file map: the toml, misc and agent streams are skipped and
+    /// their stored record and fact set survive untouched. The store-driven
+    /// assembly publishes the full graph through the one full bulk load, and
     /// the published database equals a `--force` rebuild of the same tree on
     /// every table (every node and rel table, row for row with multiplicity).
     ///
@@ -19462,8 +18870,8 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/rust+struct+agent frontends/fact store/db.lbug/git); run via cargo test-e2e"]
     fn rust_edit_spawns_only_the_rust_frontend() {
-        use apg::cache::{FactStore, Manifest, ModuleScaffolding, worktree_id};
-        use apg::delta::ScanRecord;
+        use apg::cache::{FactStore, LanguageRecord};
+        use apg::schema::Record;
         use apg::testutil::{ApgCommand, Repo};
 
         /// Every row of every table in a DB file, keyed by
@@ -19596,29 +19004,24 @@ mod e2e {
                 .filter_map(|row| row.into_iter().next())
                 .collect()
         };
-        let scaffolding_of = |lang: &str| -> Option<ModuleScaffolding> {
-            let store = FactStore::resolve(&repo.apg_root()).ok()?;
-            let bytes = store.scan(worktree_id(&repo.root))?;
-            let record: ScanRecord = postcard::from_bytes(&bytes).ok()?;
-            let manifest = Manifest::build(&repo.root);
-            let digest = ModuleScaffolding::inputs_digest(lang, &manifest.entries);
-            store.scaffolding(lang, &record.cache_key, &digest)
+        let stored_streams = || -> BTreeMap<String, (LanguageRecord, Vec<Record>)> {
+            let store =
+                FactStore::resolve(&repo.apg_root()).expect("resolve the shared fact store");
+            store
+                .language_records()
+                .expect("read the stored per-stream records and fact sets")
+                .into_iter()
+                .map(|(language, record, facts)| (language, (record, facts)))
+                .collect()
         };
-        let fact_unit_present = |lang: &str, rel: &str| -> bool {
-            let Ok(store) = FactStore::resolve(&repo.apg_root()) else {
-                return false;
-            };
-            let Some(bytes) = store.scan(worktree_id(&repo.root)) else {
-                return false;
-            };
-            let Ok(record) = postcard::from_bytes::<ScanRecord>(&bytes) else {
-                return false;
-            };
-            let manifest = Manifest::build(&repo.root);
-            let Some(oid) = manifest.entries.get(rel) else {
-                return false;
-            };
-            store.has_unit(lang, rel, oid, &record.cache_key)
+        let file_map_keys =
+            |streams: &BTreeMap<String, (LanguageRecord, Vec<Record>)>,
+             lang: &str|
+             -> BTreeSet<String> { streams[lang].0.file_map.keys().cloned().collect() };
+        let has_function = |facts: &[Record], name: &str| -> bool {
+            facts
+                .iter()
+                .any(|record| matches!(record, Record::Function { name: n, .. } if n == name))
         };
         // The targeted scan currently in `db.lbug` must equal a `--force`
         // rebuild of the same tree on every table, row for row with
@@ -19650,9 +19053,9 @@ mod e2e {
             );
         };
 
-        // The cold full scan: the present-file languages spawn (rust from the
-        // crate plus the Cargo.toml manifest claim, toml from Cargo.toml, misc
-        // from `.gitignore`/`.gitattributes`, agent from the definition).
+        // The cold full scan: the present-file languages spawn (rust from
+        // src/lib.rs, toml from Cargo.toml, misc from
+        // `.gitignore`/`.gitattributes`, agent from the definition).
         let cold_log = scan(&["scan", "."]);
         let cold_spawns = spawns(&cold_log);
         for lang in ["rust", "toml", "misc", "agent"] {
@@ -19695,18 +19098,52 @@ mod e2e {
             "the structural/agent streams must publish their modules: toml={cold_toml_modules:?} \
              misc={cold_misc_modules:?} agent={cold_agent_modules:?}"
         );
-        let toml_scaffold =
-            scaffolding_of("toml").expect("the cold scan records the toml module scaffolding");
-        let misc_scaffold =
-            scaffolding_of("misc").expect("the cold scan records the misc module scaffolding");
-        let agent_scaffold =
-            scaffolding_of("agent").expect("the cold scan records the agent module scaffolding");
+        let cold_streams = stored_streams();
+        assert_eq!(
+            cold_streams.keys().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "agent".to_string(),
+                "misc".to_string(),
+                "rust".to_string(),
+                "toml".to_string(),
+            ]),
+            "the cold scan records exactly one record and fact set per present stream"
+        );
+        let single = |path: &str| BTreeSet::from([path.to_string()]);
+        assert_eq!(
+            file_map_keys(&cold_streams, "rust"),
+            single("src/lib.rs"),
+            "the rust stream owns only src/lib.rs"
+        );
+        assert_eq!(
+            cold_streams["rust"]
+                .0
+                .trigger_map
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            single("Cargo.toml"),
+            "the rust stream records its manifest trigger baseline"
+        );
+        assert_eq!(file_map_keys(&cold_streams, "toml"), single("Cargo.toml"));
+        assert_eq!(
+            file_map_keys(&cold_streams, "misc"),
+            BTreeSet::from([".gitattributes".to_string(), ".gitignore".to_string()])
+        );
+        assert_eq!(
+            file_map_keys(&cold_streams, "agent"),
+            single(".opencode/agents/implementer.md")
+        );
+        for lang in ["rust", "toml", "misc", "agent"] {
+            assert!(
+                !cold_streams[lang].1.is_empty(),
+                "the cold {lang} stream records a non-empty fact set"
+            );
+        }
         assert!(
-            fact_unit_present("toml", "Cargo.toml")
-                && fact_unit_present("misc", ".gitignore")
-                && fact_unit_present("misc", ".gitattributes")
-                && fact_unit_present("agent", ".opencode/agents/implementer.md"),
-            "the cold scan must record the skipped languages' fact units"
+            has_function(&cold_streams["rust"].1, "greet")
+                && !has_function(&cold_streams["rust"].1, "farewell"),
+            "the rust stream's stored fact set holds greet before the edit"
         );
 
         // ---- A one-file Rust edit: only the rust frontend spawns -----------
@@ -19716,10 +19153,6 @@ mod e2e {
         );
         repo.commit_all("edit src/lib.rs");
         let log = scan(&["scan", "."]);
-        assert!(
-            log.contains("[scan] incremental:"),
-            "the Rust edit must take the incremental target path: {log}"
-        );
         assert_eq!(
             spawns(&log),
             vec!["rust".to_string()],
@@ -19737,8 +19170,8 @@ mod e2e {
             "the re-emitted rust scope must run the one full-store assembly and bulk load: {log}"
         );
 
-        // The edit's new declaration lands; the skipped languages' facts and
-        // module scaffolding survive from the fact store.
+        // The edit's new declaration lands; the skipped streams' stored record
+        // and fact set survive untouched.
         let rust_functions =
             db_fqns("MATCH (f:Function) WHERE f.fqn STARTS WITH 'rust.' RETURN f.fqn");
         assert!(
@@ -19756,39 +19189,43 @@ mod e2e {
         assert_eq!(
             db_fqns("MATCH (m:Module) WHERE m.fqn STARTS WITH 'toml.' RETURN m.fqn"),
             cold_toml_modules,
-            "the skipped toml module scaffolding must survive from the fact store: {log}"
+            "the skipped toml stream's stored facts must survive in the graph: {log}"
         );
         assert_eq!(
             db_fqns("MATCH (m:Module) WHERE m.fqn STARTS WITH 'misc.' RETURN m.fqn"),
             cold_misc_modules,
-            "the skipped misc module scaffolding must survive from the fact store: {log}"
+            "the skipped misc stream's stored facts must survive in the graph: {log}"
         );
         assert_eq!(
             db_fqns("MATCH (m:Module) WHERE m.fqn STARTS WITH 'agent.' RETURN m.fqn"),
             cold_agent_modules,
-            "the skipped agent module scaffolding must survive from the fact store: {log}"
+            "the skipped agent stream's stored facts must survive in the graph: {log}"
+        );
+        let edited_streams = stored_streams();
+        assert_eq!(
+            edited_streams.keys().cloned().collect::<BTreeSet<_>>(),
+            cold_streams.keys().cloned().collect::<BTreeSet<_>>(),
+            "the edit adds no stream and drops none"
+        );
+        for skipped in ["toml", "misc", "agent"] {
+            assert_eq!(
+                edited_streams[skipped], cold_streams[skipped],
+                "the skipped {skipped} stream's record and fact set must survive in the store"
+            );
+        }
+        assert_ne!(
+            edited_streams["rust"].0.file_map, cold_streams["rust"].0.file_map,
+            "the edited rust stream's record must carry the new src/lib.rs content OID"
         );
         assert_eq!(
-            scaffolding_of("toml").as_ref(),
-            Some(&toml_scaffold),
-            "the skipped toml scaffolding record must survive in the store"
-        );
-        assert_eq!(
-            scaffolding_of("misc").as_ref(),
-            Some(&misc_scaffold),
-            "the skipped misc scaffolding record must survive in the store"
-        );
-        assert_eq!(
-            scaffolding_of("agent").as_ref(),
-            Some(&agent_scaffold),
-            "the skipped agent scaffolding record must survive in the store"
+            file_map_keys(&edited_streams, "rust"),
+            single("src/lib.rs"),
+            "the rust stream still owns only src/lib.rs"
         );
         assert!(
-            fact_unit_present("toml", "Cargo.toml")
-                && fact_unit_present("misc", ".gitignore")
-                && fact_unit_present("misc", ".gitattributes")
-                && fact_unit_present("agent", ".opencode/agents/implementer.md"),
-            "the skipped languages' fact units must survive in the store"
+            has_function(&edited_streams["rust"].1, "greet")
+                && has_function(&edited_streams["rust"].1, "farewell"),
+            "the rust stream's replaced fact set must hold the edited declarations"
         );
         assert_force_equal("one-file Rust edit");
 

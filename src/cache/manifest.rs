@@ -1,167 +1,15 @@
-//! The content-addressed manifest and the global cache key.
-//! `crate::cache::<name>` resolves through the re-exports in
-//! [`crate::cache`].
+//! The snapshot file-map builder: a `path -> git blob OID` manifest of a
+//! checkout's working tree (`Manifest`, built by `Manifest::build` or
+//! `Manifest::from_status`), plus the content-identity helpers the fact store
+//! compares scans with (`blob_oid_of_bytes`, `blob_oid_of_file`, `walk_files`,
+//! `digest_str`). Re-exported by [`crate::cache`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::cache::{FactStore, WorktreeId};
-use crate::classify::ApgConfig;
 use crate::git::StatusCollection;
-
-/// The scanner JSONL schema/format version folded into [`CacheKey`]. Bump when
-/// the wire format changes in a way that invalidates stored facts.
-pub const JSONL_SCHEMA_VERSION: &str = "1";
-
-/// The ingestor projection-rule version folded into [`CacheKey`]. Bump when the
-/// ingestor's FQN rendering / node projection changes so cached units produced
-/// by an older projection are discarded.
-///
-/// `2`: the cache additionally carries each language's global
-/// **module scaffolding** ([`crate::cache::ModuleScaffolding`]) — the
-/// pure-intermediate `Module` nodes and every `Module -> Module` `contains` edge
-/// that no per-file fact unit can express. A store written by the `1` projection
-/// has no scaffolding recorded, so an incremental scan that skips a language
-/// would assemble (and export) a graph missing that scaffolding. Bumping the
-/// projection version changes the cache-key token, every `1` unit and its
-/// missing scaffolding miss, and the drift forces one correctness full scan
-/// that records the scaffolding before any reuse can happen. v3: Struct→File
-/// kind=copy `uses` edges are admitted, so `2` projections lack them. v4: a
-/// stored `FragEdge` carries the `uses` edge properties, so a `3` unit, whose
-/// `uses` edges load property-less, never composes. v5: Struct→File `uses`
-/// edges of kind dot-source and import-module are admitted and
-/// .ps1/.psm1/.psd1 files are claimed by the ps stream rather than the
-/// structural misc stream, so a `4` projection lacks the ps file edges and
-/// holds misc units for PowerShell files (the cache-key token changes, older
-/// units miss and one correctness full scan re-records them). v6: the
-/// Terraform and Bicep language roots plus their Struct→File `uses` kinds are
-/// admitted (`terraform` module-source/override; `bicep`
-/// module/using/extends/import) and their files are claimed by the ia/code
-/// streams rather than the structural misc/json streams, so a `5` projection
-/// lacks those roots/edges and holds misc/json units for Terraform/Bicep files
-/// (the cache-key token changes, older units miss and one correctness full
-/// scan re-records them).
-pub const PROJECTION_RULES_VERSION: &str = "6";
-
-/// The built-in classification identity folded into the cache key: a version
-/// token that MUST change when [`crate::classify::builtin_code_type`]'s rules
-/// change, so a scan whose classification behaviour drifts reruns its frontends
-/// rather than reusing units classified under the old rules.
-pub const BUILTIN_CLASSIFICATION_IDENTITY: &str = "builtin-v1";
-
-/// The scan config identity folded into the global cache key: the exact set of
-/// languages, path excludes, and module restrictions a scan ran with, plus the
-/// **classification-config identity** of whatever loaded `apg/config.json` was
-/// present. A change to any of them invalidates the whole cache (the projection
-/// or the per-record `code_type` column could differ).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ScanConfigKey {
-    pub languages: Vec<String>,
-    pub excludes: Vec<String>,
-    pub modules: Vec<String>,
-    /// The digest of the built-in classification identity ([`BUILTIN_CLASSIFICATION_IDENTITY`])
-    /// folded with the config `ignore` list — see [`classification_digest`].
-    /// Classification itself is built-in-only; only the ignore list can vary,
-    /// and the identity constant forces a rerun when the built-in rules change.
-    pub classification: String,
-    /// Each selected frontend's opaque option map (frontend id → canonical
-    /// JSON text of its `frontends.<id>` object). Eq-safe, opaque to the core.
-    pub frontends: BTreeMap<String, String>,
-}
-
-/// The classification identity digest folded into the cache key: the built-in
-/// classification identity ([`BUILTIN_CLASSIFICATION_IDENTITY`]) folded with the
-/// loaded config's `ignore` list, or the same identity with an empty ignore list
-/// when no config is present. Equal inputs always digest equal (deterministic
-/// across processes); only a change to the built-in rules (the identity
-/// constant) or the ignore list moves it. A config carrying a legacy
-/// `default`/`types`/`structural` section digests the same as one without — the
-/// classifier ignores them. No mtime, no raw whitespace, no binary-managed
-/// `version`.
-pub fn classification_digest(config: Option<&ApgConfig>) -> String {
-    let rendering = match config {
-        Some(cfg) => classification_render(cfg),
-        None => classification_render(&ApgConfig::default()),
-    };
-    digest_str(&rendering)
-}
-
-/// The canonical rendering of the graph-affecting inputs: the built-in
-/// classification identity plus the `ignore` list in declared order. Values are
-/// `\0`-separated so a value can never alias a field boundary. The list order is
-/// preserved for a byte-stable rendering (it does not change classification).
-fn classification_render(cfg: &ApgConfig) -> String {
-    let mut out = String::from("builtin\0");
-    out.push_str(BUILTIN_CLASSIFICATION_IDENTITY);
-    out.push_str("\0ignore\0");
-    out.push_str(&cfg.ignore.join("\0"));
-    out
-}
-
-/// The format/config identity that invalidates the whole cache when it drifts
-/// (`domain.value.cache-key`): the store's explicit facts format version
-/// ([`crate::cache::FACTS_FORMAT_VERSION`]) + JSONL schema/format + ingestor
-/// projection rules + the scan config (languages/excludes/modules) + the
-/// classification config. A mismatch forces a full scan for correctness, never
-/// as a heuristic. The running binary's package version is deliberately not an
-/// input: a binary version bump alone never invalidates the cache, only a facts
-/// format change does.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CacheKey {
-    pub format: u32,
-    pub jsonl_schema: String,
-    pub projection: String,
-    pub config: String,
-}
-
-impl CacheKey {
-    /// Builds the key for a scan config: the store's explicit facts format
-    /// version plus the pinned schema/projection versions plus a stable digest
-    /// of the scan config (a sorted, `\0`-joined rendering so ordering never
-    /// matters). The classification identity is already canonical, so it folds
-    /// in as one opaque part.
-    pub fn compute(config: &ScanConfigKey) -> CacheKey {
-        let mut parts: Vec<String> = Vec::new();
-        for (tag, vals) in [
-            ("lang", &config.languages),
-            ("exclude", &config.excludes),
-            ("module", &config.modules),
-        ] {
-            let mut sorted = vals.clone();
-            sorted.sort();
-            for v in sorted {
-                parts.push(format!("{tag}={v}"));
-            }
-        }
-        parts.push(format!("classify={}", config.classification));
-        for (id, json) in &config.frontends {
-            parts.push(format!("frontend={id}={json}"));
-        }
-        CacheKey {
-            format: crate::cache::FACTS_FORMAT_VERSION,
-            jsonl_schema: JSONL_SCHEMA_VERSION.to_string(),
-            projection: PROJECTION_RULES_VERSION.to_string(),
-            config: digest_str(&parts.join("\0")),
-        }
-    }
-
-    /// The key rendered as one filesystem-safe, collision-resistant token used
-    /// as the per-key directory name in the store.
-    pub fn token(&self) -> String {
-        digest_str(&format!(
-            "{}|{}|{}|{}",
-            self.format, self.jsonl_schema, self.projection, self.config
-        ))
-    }
-
-    /// True when this key is compatible with `other` (identical in every
-    /// component) — the cache-key drift predicate the fallback uses.
-    pub fn matches(&self, other: &CacheKey) -> bool {
-        self == other
-    }
-}
 
 /// A `path -> git blob OID` manifest of a checkout's working tree. Paths are
 /// **checkout-relative** with `/` separators so the manifest is portable across
@@ -173,32 +21,6 @@ pub struct Manifest {
     #[serde(default)]
     pub root: String,
     pub entries: BTreeMap<String, String>,
-}
-
-/// The three-way delta between two manifests: paths present only in the newer
-/// manifest, paths whose OID changed, and paths that disappeared.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ManifestDelta {
-    pub added: BTreeSet<String>,
-    pub modified: BTreeSet<String>,
-    pub removed: BTreeSet<String>,
-}
-
-impl ManifestDelta {
-    /// True when nothing changed between the two manifests.
-    pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.modified.is_empty() && self.removed.is_empty()
-    }
-
-    /// Every changed path (added ∪ modified ∪ removed).
-    pub fn changed(&self) -> BTreeSet<String> {
-        self.added
-            .iter()
-            .chain(&self.modified)
-            .chain(&self.removed)
-            .cloned()
-            .collect()
-    }
 }
 
 /// The git blob OID of a byte slice — git's own content hash
@@ -317,31 +139,6 @@ fn apply_worktree_entry(entries: &mut BTreeMap<String, String>, rel: String, byt
 /// content.
 const SKIP_DIRS: &[&str] = &[".git", ".worktrees", "target", "node_modules"];
 
-/// The canonical checkout root a path belongs to: the git workdir when `root`
-/// is inside a repository (so a linked worktree hashes its own workdir), else
-/// the canonicalized path. The base [`worktree_id`] hashes and
-/// [`Manifest::load`] reports.
-fn canonical_root(root: &Path) -> PathBuf {
-    git2::Repository::discover(root)
-        .ok()
-        .and_then(|repo| {
-            repo.workdir()
-                .map(|w| std::fs::canonicalize(w).unwrap_or_else(|_| w.to_path_buf()))
-        })
-        .unwrap_or_else(|| std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
-}
-
-/// The per-worktree identity every worktree-scoped store row is keyed by: the
-/// first 16 bytes of BLAKE3 over the canonical checkout root's path. Stable
-/// across processes for one checkout and distinct for every linked worktree.
-pub fn worktree_id(root: &Path) -> WorktreeId {
-    let canonical = canonical_root(root);
-    let hash = blake3::hash(canonical.to_string_lossy().as_bytes());
-    let mut id = [0u8; 16];
-    id.copy_from_slice(&hash.as_bytes()[..16]);
-    id
-}
-
 impl Manifest {
     /// Builds the manifest for the scan root `root` (the scanned directory, an
     /// absolute path). In a git checkout the identity is read, not walked: each
@@ -353,8 +150,8 @@ impl Manifest {
     /// their working-tree bytes — a deleted path simply does not appear.
     /// Every workdir-relative path is re-based onto the canonical scan root
     /// (dropping paths outside it) with the same `/`-separated, scan-root-
-    /// relative keys the walk produced, so [`Manifest::diff`] and a reading
-    /// worktree keep seeing them. Outside a repository — or when git cannot
+    /// relative keys the walk produced, so a reading worktree keeps seeing
+    /// them. Outside a repository — or when git cannot
     /// read the index/status — the whole tree is walked and hashed via
     /// [`walk_files`], so the manifest is never silently empty. The root itself
     /// is recorded (`root`) so a reading worktree can re-base stored paths.
@@ -455,73 +252,6 @@ impl Manifest {
             root: base.to_string_lossy().into_owned(),
             entries,
         }
-    }
-
-    /// This manifest's worktree identity: the store row key every refs/scan/
-    /// delta write for it is scoped by.
-    pub fn worktree_id(&self) -> WorktreeId {
-        worktree_id(Path::new(&self.root))
-    }
-
-    /// Persists the manifest's `path -> blob OID` rows for this worktree in the
-    /// shared redb store, registering its canonical root beside them.
-    pub fn save(&self, store_root: &Path) -> anyhow::Result<()> {
-        let store = FactStore::at(store_root.to_path_buf()).load();
-        let id = self.worktree_id();
-        store.put_refs(id, &self.entries)?;
-        store.register_worktree(id, &self.root)?;
-        store.save_index()
-    }
-
-    /// Loads this worktree's manifest rows from the shared store, or `None`
-    /// when the worktree was never registered (no prior scan).
-    pub fn load(store_root: &Path, root: &Path) -> Option<Manifest> {
-        let store = FactStore::at(store_root.to_path_buf()).load();
-        let id = worktree_id(root);
-        if !store
-            .worktrees()
-            .iter()
-            .any(|(worktree, _)| *worktree == id)
-        {
-            return None;
-        }
-        Some(Manifest {
-            root: canonical_root(root).to_string_lossy().into_owned(),
-            entries: store.refs(id),
-        })
-    }
-
-    /// The OID recorded for `rel`, if any.
-    pub fn oid(&self, rel: &str) -> Option<&str> {
-        self.entries.get(rel).map(String::as_str)
-    }
-
-    /// Re-bases a relative path recorded under this manifest's root onto
-    /// `reader_root` (`/`-joined).
-    pub fn rebase_root(&self, reader_root: &str) -> String {
-        reader_root.to_string()
-    }
-
-    /// The three-way delta from `self` (older) to `other` (newer).
-    pub fn diff(&self, other: &Manifest) -> ManifestDelta {
-        let mut delta = ManifestDelta::default();
-        for (rel, oid) in &other.entries {
-            match self.entries.get(rel) {
-                None => {
-                    delta.added.insert(rel.clone());
-                }
-                Some(old) if old != oid => {
-                    delta.modified.insert(rel.clone());
-                }
-                Some(_) => {}
-            }
-        }
-        for rel in self.entries.keys() {
-            if !other.entries.contains_key(rel) {
-                delta.removed.insert(rel.clone());
-            }
-        }
-        delta
     }
 }
 

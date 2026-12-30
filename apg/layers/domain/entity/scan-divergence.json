@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "scan-divergence",
+  "body": "A language whose stored record differs from the current snapshot: its recorded version triple, current values and differing-file count, reported as a stale-language warning.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.divergence-summary",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.stale-language-reporting",
+      "properties": {}
+    }
+  ]
+}

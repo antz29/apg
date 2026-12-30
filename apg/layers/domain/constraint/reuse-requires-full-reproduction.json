@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "constraint",
   "name": "reuse-requires-full-reproduction",
-  "body": "A stream is reused only when every node it produced — its Language root, its Module rows and its declarations — is reproducible from stored units and recorded scaffolding, so no scan publishes or records a structurally incomplete graph.",
+  "body": "A stream's stored fact set is used as-is only when its stored file map equals the current filtered file map and its record matches the running apg version, declared scanner version and config digest.",
   "properties": {},
   "out": [],
   "in": []

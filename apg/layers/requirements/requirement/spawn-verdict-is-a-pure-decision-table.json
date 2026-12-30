@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "spawn-verdict-is-a-pure-decision-table",
-  "body": "The per-language spawn verdict runs as a pure unit decision table over the language's target set and the warm-complete flag, so warm, changed, unchanged and present-file cases test with no files, git or database.",
+  "body": "The per-language target decision runs as a pure unit decision table over the current file map, the stored record and the declared globs and triggers, so targeting cases test with no files, git or database.",
   "properties": {
     "feature": "scan-spawn-changed-languages"
   },

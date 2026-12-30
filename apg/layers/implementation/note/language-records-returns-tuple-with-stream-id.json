@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "language-records-returns-tuple-with-stream-id",
+  "body": "`FactStore.language_records` returns `Result<Vec<(String, LanguageRecord, Vec<Record>)>>` with the stream id alongside the record and facts (the `LanguageRecord` carries no id), and surfaces a store read failure rather than degrading to empty. Limit: callers must destructure the stream id separately; the facade's record-plus-fact-set pairing has no dedicated unit or int test, its coverage coming from the write-through e2e tier. Upgrade: revisit only if a caller prefers a cache-miss `None`/empty.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.cache.factstore.FactStore.language_records",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

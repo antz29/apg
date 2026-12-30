@@ -1,0 +1,46 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "stale-language-reporting",
+  "body": "The capability that reports each language whose stored record differs from the current snapshot as stale, naming its recorded triple and differing-file count, and exits non-zero for a failed scanner while the other streams land.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.failed-scanner-exits-non-zero-and-other-languages-land",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stale-language-warning-names-record-and-differing-files",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.failed-scan-rebuilds-db-from-store",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.language-record",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.scan-divergence",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.stale-language-reporting",
+      "properties": {}
+    }
+  ]
+}

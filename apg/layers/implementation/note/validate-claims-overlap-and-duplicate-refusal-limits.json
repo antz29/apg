@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "validate-claims-overlap-and-duplicate-refusal-limits",
+  "body": "validate_claims reports the installed agent stream's direct-child `.opencode/agents/*` glob as overlapping the structural `*.md` stream, because both match `.opencode/agents/a.md`; precedence still resolves the owner, so the report is a visible conflict line printed on every scan of a repo with agent files. Also, DeclaredStream carries no scanner artifact name, so a duplicate-language-id refusal names the id plus both declarations (`globs`/`version`), not the scanner binary. Upgrade by exempting the agent tree from the structural overlap report if that line should be silent, and by adding a scanner identity field to DeclaredStream if the refusal must name the binary.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.frontends.validate_claims",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

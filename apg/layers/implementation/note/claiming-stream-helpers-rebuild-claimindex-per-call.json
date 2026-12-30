@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "claiming-stream-helpers-rebuild-claimindex-per-call",
+  "body": "The free claiming_stream and claim_owner helpers still build a lowercase-glob ClaimIndex per call (single-path and test callers only); production scan paths share one Snapshot::stream_maps resolution. Upgrade by exposing ClaimIndex publicly if another per-path loop calls them.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.frontends.claiming_stream",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

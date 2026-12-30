@@ -15,18 +15,14 @@ mod unit {
         let mut declared = table_names();
         declared.sort_unstable();
         let expected = vec![
-            "bodies",
-            "intents",
-            "language_refs",
+            "language_facts",
+            "language_identity_bases",
+            "language_records",
             "meta",
-            "refs",
-            "scaffolding",
-            "scans",
-            "units",
-            "worktrees",
+            "scan_history",
         ];
         assert_eq!(declared, expected);
-        assert_eq!(declared.len(), 9);
+        assert_eq!(declared.len(), 5);
     }
 
     #[test]
@@ -119,151 +115,5 @@ mod unit {
             !is_contention(&anyhow::anyhow!("an ordinary store failure")),
             "an ordinary failure must not read as contention"
         );
-    }
-
-    #[test]
-    fn the_seven_part_unit_key_carries_no_inputs_or_root() {
-        let key = UnitKey {
-            format: FACTS_FORMAT_VERSION,
-            jsonl_schema: "jsonl-schema".into(),
-            projection: "projection".into(),
-            config_digest: "cfg-digest".into(),
-            lang: "rust".into(),
-            rel: "src/lib.rs".into(),
-            oid: "deadbeef".into(),
-        };
-        let encoded = unit_key(&key).expect("encode the unit key");
-        let decoded: UnitKey = from_bytes(&encoded).expect("decode the unit key");
-        assert_eq!(decoded, key);
-        // The diagnostic and the writing root live in the row, not the key.
-        let row = UnitRow {
-            body: [7u8; 32],
-            inputs: "diagnostic".into(),
-            writer_root: "/checkout".into(),
-        };
-        let row_bytes = to_bytes(&row).expect("encode the unit row");
-        assert_eq!(from_bytes::<UnitRow>(&row_bytes).expect("decode"), row);
-        assert!(
-            !encoded
-                .windows(row.inputs.len())
-                .any(|window| window == row.inputs.as_bytes()),
-            "the key must not embed the diagnostic inputs"
-        );
-    }
-
-    #[test]
-    fn the_scaffolding_key_round_trips() {
-        let key = ScaffoldingKey {
-            format: FACTS_FORMAT_VERSION,
-            jsonl_schema: "jsonl-schema".into(),
-            projection: "projection".into(),
-            config_digest: "cfg-digest".into(),
-            lang: "go".into(),
-            inputs_digest: "files-digest".into(),
-        };
-        let encoded = scaffolding_key(&key).expect("encode the scaffolding key");
-        assert_eq!(from_bytes::<ScaffoldingKey>(&encoded).expect("decode"), key);
-    }
-
-    /// A JSONL-schema, projection or config-digest change moves both the unit
-    /// key and its language's scaffolding key, while identical inputs keep one.
-    #[test]
-    fn a_schema_projection_or_config_change_readdresses_a_unit_and_its_scaffolding() {
-        let unit = |jsonl_schema: &str, projection: &str, config_digest: &str| {
-            unit_key(&UnitKey {
-                format: FACTS_FORMAT_VERSION,
-                jsonl_schema: jsonl_schema.into(),
-                projection: projection.into(),
-                config_digest: config_digest.into(),
-                lang: "rust".into(),
-                rel: "src/lib.rs".into(),
-                oid: "deadbeef".into(),
-            })
-            .expect("encode the unit key")
-        };
-        let scaffolding = |jsonl_schema: &str, projection: &str, config_digest: &str| {
-            scaffolding_key(&ScaffoldingKey {
-                format: FACTS_FORMAT_VERSION,
-                jsonl_schema: jsonl_schema.into(),
-                projection: projection.into(),
-                config_digest: config_digest.into(),
-                lang: "rust".into(),
-                inputs_digest: "files-digest".into(),
-            })
-            .expect("encode the scaffolding key")
-        };
-        let base = ("jsonl-a", "projection-a", "cfg-a");
-
-        // Identical inputs address one record, not two.
-        assert_eq!(unit(base.0, base.1, base.2), unit(base.0, base.1, base.2));
-        assert_eq!(
-            scaffolding(base.0, base.1, base.2),
-            scaffolding(base.0, base.1, base.2)
-        );
-
-        // Any one of the three versions moving re-addresses the unit and its
-        // scaffolding row alike.
-        for (jsonl_schema, projection, config_digest) in [
-            ("jsonl-b", "projection-a", "cfg-a"),
-            ("jsonl-a", "projection-b", "cfg-a"),
-            ("jsonl-a", "projection-a", "cfg-b"),
-        ] {
-            assert_ne!(
-                unit(jsonl_schema, projection, config_digest),
-                unit(base.0, base.1, base.2),
-                "a unit must move when `{jsonl_schema}`/`{projection}`/`{config_digest}` does"
-            );
-            assert_ne!(
-                scaffolding(jsonl_schema, projection, config_digest),
-                scaffolding(base.0, base.1, base.2),
-                "a scaffolding row must move when `{jsonl_schema}`/`{projection}`/`{config_digest}` does"
-            );
-        }
-    }
-
-    #[test]
-    fn a_refs_key_is_the_worktree_prefix_then_the_path() {
-        let mut worktree = [0u8; 16];
-        worktree[0] = 1;
-        worktree[15] = 9;
-        let key = ref_key(worktree, "src/main.rs");
-        assert_eq!(&key[..16], &worktree);
-        assert_eq!(&key[16..], b"src/main.rs");
-    }
-
-    #[test]
-    fn a_language_ref_key_round_trips() {
-        let key = |lang: &str| LanguageRefKey {
-            format: FACTS_FORMAT_VERSION,
-            jsonl_schema: "jsonl-schema".into(),
-            projection: "projection".into(),
-            config_digest: "cfg-digest".into(),
-            lang: lang.into(),
-        };
-        let rust = to_bytes(&key("rust")).expect("encode the language-ref key");
-        assert_eq!(
-            from_bytes::<LanguageRefKey>(&rust).expect("decode the language-ref key"),
-            key("rust")
-        );
-
-        // A row key is the encoded key bytes then the repo-relative path, so
-        // paths under one key share its prefix and the split recovers each.
-        let row_key = |prefix: &[u8], rel: &str| {
-            let mut bytes = prefix.to_vec();
-            bytes.extend_from_slice(rel.as_bytes());
-            bytes
-        };
-        let lib = row_key(&rust, "src/lib.rs");
-        let main = row_key(&rust, "src/main.rs");
-        assert!(lib.starts_with(&rust));
-        assert!(main.starts_with(&rust));
-        assert_eq!(&lib[rust.len()..], b"src/lib.rs");
-        assert_eq!(&main[rust.len()..], b"src/main.rs");
-
-        // A key differing in one field (here the language) has a distinct
-        // prefix, so another language's rows never fall under this one.
-        let go = to_bytes(&key("go")).expect("encode the language-ref key");
-        assert_ne!(go, rust);
-        assert!(!row_key(&go, "src/lib.rs").starts_with(&rust));
     }
 }

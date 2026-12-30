@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "failed-scanner-writes-nothing",
+  "body": "A scanner that fails — non-zero exit, spawn error or unparseable output — writes nothing to the fact store, so no partial fact set replaces a language's last successful facts.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

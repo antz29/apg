@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "fact-store-contents",
+  "body": "The per-stream record and current standard fact set the shared fact store holds in its one redb database at `<git-common-dir>/apg/facts.db`.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.shared-fact-store",
+      "properties": {}
+    }
+  ]
+}

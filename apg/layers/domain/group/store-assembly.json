@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "group",
   "name": "store-assembly",
-  "body": "The fact-store graph assembly: the full graph a scan assembles from every language's current fact set and the authored layer rows, and the full bulk load that publishes it.",
+  "body": "The write-through per-language fact store: each stream's record and standard fact set, the declared scanner claims and file-map diff that select targets, and the transaction a successful scanner run lands.",
   "properties": {
     "attribute": "core",
     "root": "shared-fact-store"
@@ -51,6 +51,36 @@
     {
       "kind": "contains",
       "target": "domain.service.skipped-language-reuse",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.scan-divergence",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.scanner-claim-resolution",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.scan-snapshot-diff",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.stale-language-reporting",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.language-record",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.scanner-claim",
       "properties": {}
     }
   ],

@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "scanner-claims-route-every-path",
+  "body": "Every solution component that routes a path to a stream reads the installed scanner's `--list-globs` declaration, and no component holds a per-language file table.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

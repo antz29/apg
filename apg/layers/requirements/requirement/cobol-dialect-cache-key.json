@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cobol-dialect-cache-key",
-  "body": "The COBOL dialect is an entry in the `frontends.cobol` option map passed to the frontend in `APG_CONFIG`, and the scan's reuse identity folds the per-frontend option maps opaquely, so a dialect change invalidates the cached COBOL facts.",
+  "body": "The COBOL dialect is an entry in the `frontends.cobol` option map passed to the frontend in `APG_CONFIG`, and the record's `config_digest` covers that option map, so a dialect change targets the COBOL stream.",
   "properties": {
     "feature": "cobol-frontend"
   },
@@ -16,6 +16,11 @@
     {
       "kind": "driven-by",
       "source": "domain.service.cobol-dialect-selection",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.cobol-codebase-owner",
       "properties": {}
     }
   ]

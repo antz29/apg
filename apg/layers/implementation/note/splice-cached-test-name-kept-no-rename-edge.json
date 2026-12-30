@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "splice-cached-test-name-kept-no-rename-edge",
+  "body": "The store-backed test cached_ps_file_dependency_edges_keep_their_kind_through_splice_cached keeps its old splice_cached name because no plan task carries a FunctionRename edge for it; rename only if a later plan task adds that rename edge.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.ingest_e2e.e2e.cached_ps_file_dependency_edges_keep_their_kind_through_splice_cached",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

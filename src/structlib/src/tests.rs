@@ -663,8 +663,11 @@ mod unit {
     }
 
     /// The `--list-globs` declaration covers every structural stream, has one
-    /// residual `misc` catch-all, and leaves code extensions to the code
-    /// frontends. (Never calls `parse_args(["--list-globs"])` — it exits.)
+    /// residual `misc` catch-all, leaves code extensions to the code frontends,
+    /// and every stream carries the full claim: `triggers: []`,
+    /// `direct-child: false` and the crate package version. (Never calls
+    /// `parse_args(["--list-globs"])` — it exits; the pure claim renderer is
+    /// pinned directly.)
     #[test]
     fn declared_globs_cover_structural_streams_and_leave_code_to_frontends() {
         let table = crate::cli::DECLARED_GLOBS;
@@ -717,6 +720,36 @@ mod unit {
                 );
             }
         }
+
+        // (e) the emitted claim carries the full per-stream claim: no
+        // triggers, direct-child false, the crate package version, and the
+        // residual `misc` stream last.
+        let claim: serde_json::Value =
+            serde_json::from_str(&crate::cli::list_globs_json()).expect("--list-globs JSON");
+        let streams = claim["streams"].as_array().expect("streams array");
+        assert_eq!(streams.len(), table.len());
+        for (stream, (id, globs, residual)) in streams.iter().zip(table) {
+            assert_eq!(stream["language"], *id);
+            assert_eq!(stream["residual"], *residual);
+            let globs_json: Vec<&str> = stream["globs"]
+                .as_array()
+                .expect("globs array")
+                .iter()
+                .map(|g| g.as_str().expect("glob string"))
+                .collect();
+            assert_eq!(globs_json, *globs, "globs for {id}");
+            assert_eq!(
+                stream["triggers"].as_array().map(Vec::len),
+                Some(0),
+                "stream {id} must declare no triggers"
+            );
+            assert_eq!(stream["version"], env!("CARGO_PKG_VERSION"));
+            assert_eq!(stream["direct-child"], false, "stream {id} direct-child");
+        }
+        assert_eq!(
+            streams.last().expect("a residual stream")["language"],
+            "misc"
+        );
     }
 }
 

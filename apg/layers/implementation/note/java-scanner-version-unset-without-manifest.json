@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "java-scanner-version-unset-without-manifest",
+  "body": "`--list-globs` reports the Java frontend's version from `CallGraphBuilder.class.getPackage().getImplementationVersion()`, which is unset when the frontend is compiled to a class directory (no jar manifest), so the claim's `version` is `\"\"` today. Limit: the Java stream's `scanner_version` never changes across releases and the version arm never re-targets it. Upgrade by injecting a manifest `Implementation-Version` (or a version constant from `build.rs`) when `scanner_version` must bump per release and re-target the Java stream on the version arm.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "java.CallGraphBuilder.main",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

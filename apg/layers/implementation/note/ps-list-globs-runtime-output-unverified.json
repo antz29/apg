@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "ps-list-globs-runtime-output-unverified",
+  "body": "The PowerShell frontend's `--list-globs` claim is emitted with `concat!` and `env!(\"CARGO_PKG_VERSION\")`, but the built `psfrontend --list-globs` runtime output is not exercised — direct binary invocation and `cargo run` are denied by the shell grant — so the emitted JSON is verified by source inspection and the sibling py/cobol pattern only. Limit: no pslib e2e test asserts the `--list-globs` claim. Upgrade by adding a pslib e2e `--list-globs` assertion or a runtime execution check when the claim output must be guarded.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.psfrontend.scan.parse_args",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

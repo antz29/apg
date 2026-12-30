@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "task-verification-checks-relevant-tests-only",
+  "body": "An individual plan task validates only the tests relevant to the task, never the full gate or the full e2e tier, commits once and hands back.",
+  "properties": {
+    "feature": "verification-discipline"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.code-writer-agent",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.staged-gate-discipline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.staged-gate-discipline",
+      "properties": {}
+    }
+  ]
+}

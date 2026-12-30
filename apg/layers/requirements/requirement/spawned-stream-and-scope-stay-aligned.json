@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "spawned-stream-and-scope-stay-aligned",
-  "body": "The emitted stream and the fact-set replacement cover the files of the spawned languages alone, so the files and scaffolding of a skipped language survive untouched in the assembled graph.",
+  "body": "The emitted stream and the record-and-fact-set replacement cover the spawned languages alone, so a skipped language's stored facts survive untouched in the assembled graph.",
   "properties": {
     "feature": "scan-spawn-changed-languages"
   },

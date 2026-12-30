@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "constraint",
   "name": "language-fact-set-is-replaced-wholesale",
-  "body": "A language's fact set is one replaceable set: a scanner run for that language replaces its file units, scaffolding and refs wholesale, drops its superseded entries, and leaves every other language's fact set untouched.",
+  "body": "A language's record and fact set are one replaceable set: a scanner run for that language replaces them wholesale in one store transaction, drops superseded facts, and leaves every other language's set untouched.",
   "properties": {},
   "out": [],
   "in": []

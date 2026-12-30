@@ -2,22 +2,12 @@
   "layer": "domain",
   "type": "service",
   "name": "language-spawn-selection",
-  "body": "The capability that selects a scan's spawn set: the changed-language set from the manifest diff union git delta plus the removed files, and the present-file languages on a first or forced scan, in one spawn round with no cascade.",
+  "body": "The capability that selects a scan's target streams from the declared claims and stored records: a missing record, a mismatched apg version, scanner version or config digest, a file-map difference, or a changed trigger path.",
   "properties": {},
   "out": [
     {
       "kind": "driven-by",
       "target": "requirements.requirement.changed-language-scan-spawns-only-targeted-frontends",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.changed-language-set-is-manifest-diff-union-git-delta",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.frontend-manifest-claim-selects-its-language",
       "properties": {}
     },
     {
@@ -39,6 +29,31 @@
       "kind": "writes",
       "target": "domain.entity.language-spawn-set",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.language-targets-on-file-map-difference",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.language-targets-on-record-mismatch-or-trigger",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.apg-version-mismatch-rescans-every-language",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.failed-language-retries-on-the-next-scan",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stream-version-is-the-scanners-package-version",
+      "properties": {}
     }
   ],
   "in": [
@@ -55,11 +70,6 @@
     {
       "kind": "realises",
       "source": "solution.component.scan-driver",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.language-claim-map",
       "properties": {}
     }
   ]

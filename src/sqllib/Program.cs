@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 
 namespace Apg.SqlFrontend
 {
@@ -14,7 +15,16 @@ namespace Apg.SqlFrontend
             // Stream declaration query: print and exit without scanning.
             if (args.Length == 1 && args[0] == "--list-globs")
             {
-                Console.Out.WriteLine("{\"streams\":[{\"language\":\"sql\",\"globs\":[\"*.sql\"],\"residual\":false}]}");
+                string version = typeof(Program).Assembly
+                    .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+                // The SDK appends "+<source revision>" build metadata; report the package version only.
+                int plus = version.IndexOf('+');
+                if (plus >= 0) version = version.Substring(0, plus);
+                Console.Out.WriteLine(
+                    "{\"streams\":[{\"language\":\"sql\",\"globs\":[\"*.sql\"],\"residual\":false,"
+                    + "\"triggers\":[\"*.sqlproj\"],\"version\":"
+                    + System.Text.Json.JsonSerializer.Serialize(version)
+                    + ",\"direct-child\":false}]}");
                 return 0;
             }
             if (args.Length == 0 || args[0] == "-h" || args[0] == "--help")

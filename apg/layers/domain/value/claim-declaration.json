@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "claim-declaration",
+  "body": "One `--list-globs` claim entry: the stream's `language`, `globs`, `residual` flag, `triggers` paths, declared scanner package `version` and optional `direct-child` flag (default false).",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.scanner-claim",
+      "properties": {}
+    }
+  ]
+}

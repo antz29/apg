@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "ts-list-globs-staged-artifact-unexercised",
+  "body": "The TypeScript frontend's `--list-globs` claim (the top-level scanner arm) is not exercised by a real `build.rs` staging run in the TS implementer's session — `cargo build` is outside its shell grants, so the staged `tsfrontend` artifact (scanner.mjs + copied package.json + sidecars) is exercised only by the coordinator's build/verify step. Limit: the staged path is verified by a scratch tsc emit and source-run rather than the real `stage_ts` output. Upgrade by adding a runtime check of the staged `tsfrontend` (or an execution grant for `cargo build`/the staged artifact) when the staged claim path must be guarded.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "src/tslib/scanner.ts",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "record-config-digest-covers-frontend-options-only",
+  "body": "A record's `config_digest` digests the scanner's own effective options and excludes the global `ignore` list, which reaches targeting through the filtered snapshot and file map.",
+  "properties": {
+    "feature": "scan-write-through-fact-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-snapshot-diff",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "residual-stream-claims-unmatched-paths",
+  "body": "The residual stream (`residual: true`, `misc`) claims every path no explicit stream's globs match, and an explicit claim outranks the residual.",
+  "properties": {
+    "feature": "scan-write-through-fact-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scanner-claim-resolution",
+      "properties": {}
+    }
+  ]
+}

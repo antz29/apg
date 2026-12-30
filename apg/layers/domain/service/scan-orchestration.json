@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "scan-orchestration",
-  "body": "The capability that reuses a warm-complete scan with zero frontend spawns or spawns the languages its target set selects, each frontend exposing globs via `--list-globs` and self-walking the ignore-scoped tree, with no runtime source filters.",
+  "body": "The capability that runs a scan from the installed scanners' claims: captures the filtered snapshot, selects target streams, runs each target scanner through the parallel pool for its whole stream, and ingests every stored fact set.",
   "properties": {},
   "out": [
     {
@@ -28,6 +28,36 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.changed-language-scan-spawns-only-targeted-frontends",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.one-file-edit-runs-only-matching-streams",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-runs-no-warm-prelude-or-completeness-probe",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.target-stream-runs-whole-language-facts",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.failed-scanner-exits-non-zero-and-other-languages-land",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-pipeline-drops-retired-cache-machinery",
       "properties": {}
     }
   ],

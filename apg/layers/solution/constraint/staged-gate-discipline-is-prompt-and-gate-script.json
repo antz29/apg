@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "staged-gate-discipline-is-prompt-and-gate-script",
+  "body": "The staged verification cadence lives in the shipped agent prompts and the gate script: a task validates its relevant tests, the phase-end gate task runs the hermetic gate, and the pre-merge gate task runs the full e2e gate.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

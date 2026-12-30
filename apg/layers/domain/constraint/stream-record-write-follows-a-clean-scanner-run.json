@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "stream-record-write-follows-a-clean-scanner-run",
+  "body": "A stream's record and fact set reach the fact store only after its scanner exits zero with every output line parsed, and a failed scanner writes nothing so its last successful facts stay whole.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "stale-languages-git-sha-mismatch-predicate",
+  "body": "`rust.apg.snapshot.stale_languages` marks a stream stale on an `apg_version` or `scanner_version` mismatch or a non-empty file-map diff; a recorded `git_sha` difference alone is provenance shown in the verdict text, not a staleness input. Limit: a skipped language keeps its recorded sha as the tree advances, so a verdict line names a recorded sha beside the current one. Upgrade: if a git-sha divergence must invalidate a stream, pass a per-stream baseline explicitly instead of the global HEAD sha.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.snapshot.stale_languages",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

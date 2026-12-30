@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -16,7 +17,16 @@ public static class Program
         // object and exits without scanning.
         if (args.Length == 1 && args[0] == "--list-globs")
         {
-            Console.WriteLine("{\"streams\":[{\"language\":\"csharp\",\"globs\":[\"*.cs\",\"*.csx\",\"*.cshtml\",\"*.razor\"],\"residual\":false}]}");
+            string version = typeof(Program).Assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+            // The SDK appends "+<source revision>" build metadata; report the package version only.
+            int plus = version.IndexOf('+');
+            if (plus >= 0) version = version.Substring(0, plus);
+            Console.WriteLine(
+                "{\"streams\":[{\"language\":\"csharp\",\"globs\":[\"*.cs\",\"*.csx\",\"*.cshtml\",\"*.razor\"],\"residual\":false,"
+                + "\"triggers\":[\"*.sln\",\"*.csproj\"],\"version\":"
+                + System.Text.Json.JsonSerializer.Serialize(version)
+                + ",\"direct-child\":false}]}");
             return 0;
         }
 

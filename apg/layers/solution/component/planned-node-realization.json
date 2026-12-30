@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "planned-node-realization",
-  "body": "The planned-node replacement on both build paths: the FQN-keyed admission that lets a scanned declaration supersede a planned node, the in-place upsert that clears a planned status, and the placeholder kind that keeps kind-paired task edges.",
+  "body": "The planned-node replacement in store-driven ingest: the FQN-keyed admission that lets a scanned declaration supersede a planned node, the in-place upsert that clears a planned status, and the placeholder kind that keeps kind-paired task edges.",
   "properties": {},
   "out": [
     {
@@ -13,11 +13,6 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.ingest.insert_node",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.ingest.splice_cached",
       "properties": {}
     },
     {

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "fact-store",
-  "body": "The repository-wide redb fact store: its format-version and integrity check on open, its body, unit, refs, scan and scaffolding tables, the one record transaction, the bounded writer wait, and the reachability collection.",
+  "body": "The repository-wide redb fact store at `<git-common-dir>/apg/facts.db`: per stream a record and its current standard fact set, the one-transaction replacement, the format-version integrity check on open, and the bounded writer wait.",
   "properties": {},
   "out": [
     {
@@ -31,11 +31,6 @@
       "properties": {}
     },
     {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.manifest.Manifest",
-      "properties": {}
-    },
-    {
       "kind": "is-role",
       "target": "solution.role.scan-module",
       "properties": {}
@@ -46,16 +41,6 @@
       "properties": {}
     },
     {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.gc.scaffolding_live",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.cache.fragment.ModuleScaffolding.inputs_digest",
-      "properties": {}
-    },
-    {
       "kind": "realises",
       "target": "domain.service.scan-performance",
       "properties": {}
@@ -63,6 +48,46 @@
     {
       "kind": "realises",
       "target": "domain.service.skipped-language-reuse",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.store",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.factstore",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.factset.LanguageSet",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.factset.replace_language_set",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.factstore.FactStore.replace_language",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.factstore.LanguageRecord",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.factstore.FactStore.language_records",
       "properties": {}
     }
   ],

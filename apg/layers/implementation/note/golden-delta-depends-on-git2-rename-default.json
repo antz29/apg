@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "golden-delta-depends-on-git2-rename-default",
-  "body": "The golden `Delta` in this test includes a committed-rename arm that leans on libgit2's default `DiffFindOptions` similarity threshold. If a future `git2` upgrade changes rename detection defaults, the fixture would report a delete+add pair instead and the golden must be re-derived at that bump.",
+  "body": "The golden file map in `rust.git_e2e.e2e.one_status_collection_threads_a_delta_equal_to_the_standalone_golden` pins the manifest's path→blob-OID entries for a fixed fixture: the seeded `.gitignore` and `apg/config.json` (hashed from their seeded bytes), an untracked addition, a modified tracked file's content identity, and a committed rename at its new path (the old path absent). Both `Manifest::from_status` and the standalone `Manifest::build` read stage-0 index rows plus status entries directly, and `RepoStatusSource::scan` keeps status rename detection off, so no DiffFindOptions similarity threshold is involved — a committed rename appears as the index's new path. Re-derive the golden (and the fixture bytes) if the fixture shape or either manifest builder's entry rules change.",
   "properties": {},
   "out": [
     {

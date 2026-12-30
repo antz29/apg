@@ -24,6 +24,11 @@
       "kind": "realises",
       "target": "domain.service.e2e-runner-pool",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.staged-gate-discipline",
+      "properties": {}
     }
   ],
   "in": [

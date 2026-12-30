@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "csharp-scanner-version-is-sdk-default-1-0-0",
+  "body": "`src/csharplib/CsharpFrontend.csproj` declares no `<Version>`, so the C# frontend's `--list-globs` `version` is the SDK default `1.0.0` (unlike the cargo/TS frontends' explicit `0.0.0`); the scanner reads its assembly's `AssemblyInformationalVersionAttribute` with any `+<source revision>` build metadata stripped. Limit: the C# stream's `scanner_version` stays `1.0.0` across releases until a version is declared. Upgrade by adding `<Version>0.0.0</Version>` to the csproj if the C# scanner must align with the other frontends or bump per release.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "csharp.Apg.CsharpFrontend.Program.Main",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

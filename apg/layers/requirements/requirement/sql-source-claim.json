@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "sql-source-claim",
-  "body": "The SQL frontend claims every tracked .sql file in any letter case, and its declared globs and the incremental language map agree on that claim, so a .sql file sits outside the structural misc stream.",
+  "body": "The SQL frontend claims every tracked `.sql` file in any letter case, and its `--list-globs` globs are its sole claim, so a `.sql` file sits outside the structural misc stream.",
   "properties": {
     "feature": "sql-frontend"
   },

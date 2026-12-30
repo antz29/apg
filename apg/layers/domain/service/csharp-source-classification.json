@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "csharp-source-classification",
-  "body": "The capability that claims C# sources, scripts and Razor files for the csharp language identically across its declared globs, the incremental language map, the C# frontend and the structural scanner.",
+  "body": "The capability that claims C# sources, scripts and Razor files for the csharp language from its declared globs alone, and assigns each file its code type from its path.",
   "properties": {},
   "out": [
     {
@@ -20,11 +20,6 @@
     {
       "kind": "contains",
       "source": "domain.group.csharp-frontend",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.language-claim-map",
       "properties": {}
     },
     {

@@ -2,24 +2,9 @@
   "layer": "domain",
   "type": "service",
   "name": "language-fact-set-reuse",
-  "body": "The capability that judges each language's stored fact set complete as a whole and reuses it, or treats the language as a scan target when its fact set is absent or incomplete, with no per-file unit probe.",
+  "body": "The capability that skips a stream whose stored file map equals the current filtered file map and whose record matches the running apg version, declared scanner version and config digest, using its stored fact set as-is.",
   "properties": {},
   "out": [
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.prepare-targets-a-language-without-a-complete-fact-set",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.language-fact-set-completeness-is-per-language",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.prepare-probes-no-fact-units-per-file",
-      "properties": {}
-    },
     {
       "kind": "driven-by",
       "target": "requirements.requirement.language-fact-set-invariants-are-unit-and-int-tested",
@@ -44,17 +29,22 @@
       "kind": "driven-by",
       "target": "requirements.requirement.changed-language-scan-equals-forced-rebuild",
       "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.language-record",
+      "properties": {}
     }
   ],
   "in": [
     {
-      "kind": "realises",
-      "source": "solution.component.language-fact-set-reuse",
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
       "properties": {}
     },
     {
-      "kind": "contains",
-      "source": "domain.group.store-assembly",
+      "kind": "realises",
+      "source": "solution.component.language-spawn-selector",
       "properties": {}
     }
   ]

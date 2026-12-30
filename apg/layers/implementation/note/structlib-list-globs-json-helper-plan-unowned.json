@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "structlib-list-globs-json-helper-plan-unowned",
+  "body": "`rust.structfrontend.cli.list_globs_json` is a crate-private pure renderer added so the structural frontend's `--list-globs` claim can be pinned in `src/structlib/src/tests.rs` (the flag exits the process); it is a new production function not named in the task's operation edges (task 14 covers only `parse_args` and `tests.rs`). Limit: the plan's operation set does not own the helper explicitly. Upgrade/reshape into a planned create edge in a future plan revision if the plan model must own it explicitly.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.structfrontend.cli.list_globs_json",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

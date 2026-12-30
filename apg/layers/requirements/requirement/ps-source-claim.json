@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "ps-source-claim",
-  "body": "The PowerShell frontend claims .ps1, .psm1 and .psd1 files in any letter case, and its declared globs and the incremental language map name the same claim.",
+  "body": "The PowerShell frontend claims `.ps1`, `.psm1` and `.psd1` files in any letter case, and its `--list-globs` globs are its sole claim.",
   "properties": {
     "feature": "ps-frontend"
   },

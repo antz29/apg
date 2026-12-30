@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "py-list-globs-runtime-output-unverified",
+  "body": "The Python frontend's `--list-globs` claim is compiled with `concat!` and `env!(\"CARGO_PKG_VERSION\")`, but the built `pyfrontend --list-globs` runtime output is not observed by the Python implementer's session (executing the built binary is denied by its shell grant); it is exercised only by the phase gate/build. Limit: the emitted JSON is verified by source only. Upgrade by adding a runtime execution check of the built pyfrontend when the claim output must be guarded.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.pyfrontend.parse_args",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

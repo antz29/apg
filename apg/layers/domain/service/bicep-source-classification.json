@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "bicep-source-classification",
-  "body": "The capability that claims Bicep files consistently across its declared globs, incremental mapping and the structural scanner, and assigns each its code type from its path.",
+  "body": "The capability that claims Bicep files from its declared globs alone and assigns each its code type from its path.",
   "properties": {},
   "out": [
     {
@@ -30,11 +30,6 @@
     {
       "kind": "realises",
       "source": "solution.component.bicep-source-claim",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.language-claim-map",
       "properties": {}
     },
     {

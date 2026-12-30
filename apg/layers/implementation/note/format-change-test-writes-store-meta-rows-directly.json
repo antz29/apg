@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "format-change-test-writes-store-meta-rows-directly",
+  "body": "The phase-11 `write_through_fact_store_format_change_rebuilds_empty` test rewrites the shared fact store's `meta`/`format` redb rows directly (a private marker layout: the `meta` table, key `format`, a `u32`) because the store exposes no public hook to record an older format marker. Limit: the test is coupled to that private marker layout staying in sync. Upgrade by moving the test onto a store test helper if one is added, or whenever the store-open marker layout changes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.e2e.write_through_fact_store_format_change_rebuilds_empty",
+      "properties": {}
+    }
+  ],
+  "in": []
+}
