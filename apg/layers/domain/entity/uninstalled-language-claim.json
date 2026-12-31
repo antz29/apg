@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "uninstalled-language-claim",
+  "body": "A repository file whose language scanner is not installed: it matches no explicit `--list-globs` claim, falls to the residual `misc` stream, and its language keeps no stored record.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.residual-claim",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.scanner-claim-resolution",
+      "properties": {}
+    }
+  ]
+}

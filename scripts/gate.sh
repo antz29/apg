@@ -819,7 +819,6 @@ HERMETIC_E2E_EXCLUDES=(
   project_cmd_e2e:project_start_and_merge_from_the_main_cli_succeed
 
   # The remaining real-scan scenarios over Go / md+go / rust fixtures.
-  cache_e2e:cross_worktree_cached_reuse_is_repo_relative
   ingest_e2e:splice_path_is_taken_and_equals_a_full_rebuild
   plan_cmd_e2e:apply_gate_realizes_a_planned_node_in_a_separate_crate
   artifacts_e2e:forced_scan_discards_the_derived_index_and_rebuilds_it_from_scratch
@@ -831,17 +830,7 @@ HERMETIC_E2E_EXCLUDES=(
   progress_e2e:pty_scan_streams_one_symbol_per_node_and_a_matching_summary
 
   # The shared-store / incremental-reuse scenarios: each cold-scans a scratch
-  # Go fixture with a real `apg scan`, so it spawns gofrontend (the D1
-  # module-scaffolding scenario cache_e2e:module_scaffolding_covers_
-  # intermediates_descendants_and_round_trips is in-memory/temp-dir only and
-  # deliberately stays in the hermetic selection).
-  cache_e2e:one_store_file_shared_by_every_worktree
-  cache_e2e:concurrent_writers_wait_then_fail_with_the_named_contention_error
-  cache_e2e:wrong_format_marker_rebuilds_the_store_on_open
-  cache_e2e:corrupt_facts_db_is_rebuilt_on_open
-  cache_e2e:legacy_fact_directory_is_retired_once_and_the_toolchain_cache_survives
-  cache_e2e:each_worktree_keeps_its_rows_and_units_reuse_on_the_oid_alone
-  cache_e2e:scan_writes_its_intent_then_clears_it_after_the_record_commit
+  # Go fixture with a real `apg scan`, so it spawns gofrontend.
   incremental_e2e:incomplete_record_is_not_trusted_by_a_reuse_scan
   incremental_e2e:incomplete_record_promotes_its_language_into_the_target_set
   incremental_e2e:fresh_worktree_warm_assembles_from_the_shared_scan_row_with_zero_frontends

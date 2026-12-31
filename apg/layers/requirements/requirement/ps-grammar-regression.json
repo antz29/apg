@@ -17,6 +17,11 @@
       "kind": "driven-by",
       "source": "domain.service.ps-conformance",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.ps-codebase-owner",
+      "properties": {}
     }
   ]
 }

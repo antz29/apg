@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "readme-single-force-example",
-  "body": "README documents the scan flags as an example block inside the apg scan section (the `apg scan --force` example line) plus a prose paragraph on the unchanged-tree fast path and `--force`'s true-rebuild semantics. Limit: the README has no structured scan-flags table, so a later flag has no canonical place to be listed. Upgrade by moving the flag documentation into a dedicated table when README gains one.",
+  "body": "README documents the scan flags as an example block inside the `apg scan` section (the `apg scan --force` example line) plus a prose paragraph on the one write-through scan path and `--force`'s true-rebuild semantics. Limit: the README has no structured scan-flags table, so a later flag has no canonical place to be listed. Upgrade by moving the flag documentation into a dedicated table when README gains one.",
   "properties": {},
   "out": [
     {

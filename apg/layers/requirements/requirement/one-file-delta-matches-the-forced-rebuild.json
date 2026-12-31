@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "one-file-delta-matches-the-forced-rebuild",
-  "body": "A one-file committed delta scan completes within the pinned 50k wall budget, its wall time tracking the forced rebuild, and publishes a database equal to a `--force` full rebuild on every table.",
+  "body": "A one-file-edit scan of the pinned 50k fixture runs within noise of the cold forced scan, records the one-file arm's `[timing-json]` breakdown, and publishes a database equal to a `--force` full rebuild on every table.",
   "properties": {
     "feature": "one-file-rescan"
   },

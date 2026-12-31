@@ -15,6 +15,11 @@
       "kind": "driven-by",
       "source": "domain.service.opencode-integration",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
     }
   ]
 }

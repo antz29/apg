@@ -17,6 +17,11 @@
       "kind": "driven-by",
       "source": "domain.service.cobol-conformance",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.cobol-codebase-owner",
+      "properties": {}
     }
   ]
 }

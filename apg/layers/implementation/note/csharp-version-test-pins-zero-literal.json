@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "csharp-version-test-pins-zero-literal",
+  "body": "`TestListGlobsReportsVersion` pins the C# scanner version `0.0.0` as a literal in the test alongside the assertion that the reported version matches the production assembly's stripped `AssemblyInformationalVersionAttribute`. Limit: the literal pin must be bumped together with `src/csharplib/CsharpFrontend.csproj` `<Version>` when the scanner version changes. Upgrade by deriving the expected version from the csproj if the literal pin must stop needing a manual bump.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "csharp.CsharpFrontend.Tests.TestMain.TestListGlobsReportsVersion",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

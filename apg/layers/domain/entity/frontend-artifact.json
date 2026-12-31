@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "frontend-artifact",
-  "body": "An installed per-language scanner frontend spawned by the scan driver, the unit that carries build-time dependencies, scan-time dependencies, and an engine pin.",
+  "body": "An installed per-language scanner frontend spawned by the scan driver: it self-walks the base tree, emits its whole language or stream, and carries build-time dependencies, scan-time dependencies and an engine pin.",
   "properties": {
     "kind": "entity"
   },

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "overlapping-explicit-claims-are-reported",
-  "body": "Two explicit streams' globs matching one path is a visible conflict in the scan's claim validation, never a silent double claim.",
+  "body": "Overlapping explicit claim globs resolve to the earliest-declared matching stream in the same precedence class, and each conflicting pair is reported in claim validation.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

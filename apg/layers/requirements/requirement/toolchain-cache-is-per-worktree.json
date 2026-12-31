@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "toolchain-cache-is-per-worktree",
-  "body": "Every language's toolchain cache lives under its own checkout's `apg/.trans/cache/<language>/`, outside the shared fact store and the git common directory, so a facts format or config change leaves it intact.",
+  "body": "Each language's toolchain cache, handed to the frontend as `--cache-dir`, lives in its checkout's `apg/.trans/cache/<language>/` (TS: `tsconfig.tsbuildinfo`), outside the shared fact store, so a facts format or config change leaves it intact.",
   "properties": {
     "feature": "scan-cache"
   },

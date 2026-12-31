@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "fact-format-change-rebuilds-the-store",
-  "body": "The store records the facts format version and drops and recreates itself when that version differs or the file fails an integrity check on open, so a format change costs one full scan.",
+  "body": "The store records the facts format version as `FACTS_FORMAT_VERSION` and drops and recreates itself when that version differs or the file fails an integrity check on open, so a format change costs one full scan.",
   "properties": {
     "feature": "scan-cache"
   },

@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "pending-state-discard-fails-closed-and-unasserted",
-  "body": "`db_has_pending_state_result`'s pending-state probe reads `db.lbug` over the handle-free live session and reports an unreadable database as a read failure, which its fail-closed `db_has_pending_state` projection turns into pending state, so an unopenable or locked database also forces the full load and discards the index — the safe direction (never seed from an unreadable database); upgrade only if a scan over a locked database should refuse instead of rebuilding.",
+  "body": "`db_has_pending_state_result`'s pending-state probe reads `db.lbug` over the handle-free live session and reports an unreadable database as a read failure, which the read-side freshness evaluation (`freshness_facts`/`freshness_snapshot`) renders `Contended`; `db_has_pending_state` survives only as the fail-closed test-visible projection that maps an unreadable database to pending state for the e2e assertions. Upgrade only if a locked database should refuse instead of reading `Contended`, or if a production caller needs the pending-state projection.",
   "properties": {},
   "out": [
     {

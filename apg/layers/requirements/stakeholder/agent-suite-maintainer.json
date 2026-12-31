@@ -324,6 +324,51 @@
       "kind": "requires",
       "target": "requirements.requirement.release-agent-tag-read-across-template-and-definition",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.init-reports-agent-count",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.init-reports-suite-file-count",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.init-warns-on-a-missing-imported-lib",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.install-ships-every-imported-lib",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.opencode-agent-frontmatter-v2",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.opencode-docs-v2",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.opencode-generated-agent-shape-v2",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.opencode-plugin-api-v2",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.opencode-suite-install-v2",
+      "properties": {}
     }
   ],
   "in": []

@@ -1,9 +1,0 @@
-{
-  "layer": "domain",
-  "type": "constraint",
-  "name": "incremental-cost-follows-the-delta",
-  "body": "A changed-tree scan spawns only the stream scanners whose claim covers a changed, added or removed path or whose declared trigger changed, and a first or forced scan spawns the present-file streams.",
-  "properties": {},
-  "out": [],
-  "in": []
-}

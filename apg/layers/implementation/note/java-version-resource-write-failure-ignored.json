@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "java-version-resource-write-failure-ignored",
+  "body": "`stage_java` writes `java-classes/apg-java-version.txt` with `let _ = std::fs::write(...)`, ignoring a write failure (matching the surrounding `.ok()` style), so a failed write leaves the Java stream reporting the default `0.0.0-dev` placeholder without failing the build. Upgrade by propagating the write error if a missing version resource must fail the build.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.build_script_build.stage_java",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

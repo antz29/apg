@@ -14,6 +14,31 @@
       "kind": "requires",
       "target": "requirements.requirement.scan-progress-output",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-progress-disable-flag",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-progress-node-symbols",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-progress-start-line",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-progress-summary-legend",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-progress-tty-default-on",
+      "properties": {}
     }
   ],
   "in": []

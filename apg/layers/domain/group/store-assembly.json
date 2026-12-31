@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "group",
   "name": "store-assembly",
-  "body": "The write-through per-language fact store: each stream's record and standard fact set, the declared scanner claims and file-map diff that select targets, and the transaction a successful scanner run lands.",
+  "body": "The write-through per-language fact store: each stream's record and standard fact set, the scan history row, the declared scanner claims and file-map diff that select targets, and the transaction a successful scanner run lands.",
   "properties": {
     "attribute": "core",
     "root": "shared-fact-store"
@@ -11,11 +11,6 @@
     {
       "kind": "contains",
       "target": "domain.entity.durable-layer-node-set",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "domain.entity.freshness-fast-path",
       "properties": {}
     },
     {
@@ -40,17 +35,7 @@
     },
     {
       "kind": "contains",
-      "target": "domain.service.language-fact-set-reuse",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "domain.service.scan-rebuild-control",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "domain.service.skipped-language-reuse",
       "properties": {}
     },
     {
@@ -81,6 +66,31 @@
     {
       "kind": "contains",
       "target": "domain.entity.scanner-claim",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.scan-history-row",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.uninstalled-language-claim",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.unchanged-tree-scan",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.language-fact-set-skip",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.stored-fact-set-assembly",
       "properties": {}
     }
   ],

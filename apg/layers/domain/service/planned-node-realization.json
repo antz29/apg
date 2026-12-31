@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "planned-node-realization",
-  "body": "The capability that replaces a planned Implementation node with the declaration a scan emits at its FQN, in every crate, and settles each incident edge onto the real node.",
+  "body": "The capability that replaces a planned Implementation node with the declaration a scan's stored fact set carries at its FQN, in every crate, and settles each incident edge onto the real node.",
   "properties": {},
   "out": [
     {
@@ -13,11 +13,6 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.planned-node-realized-on-every-build-path",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.planned-node-realizes-through-the-cached-fact-assembly",
       "properties": {}
     },
     {
@@ -48,6 +43,11 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.verify-gate-judges-planned-realization",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.planned-node-realizes-through-the-stored-fact-assembly",
       "properties": {}
     }
   ],

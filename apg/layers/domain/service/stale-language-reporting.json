@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "stale-language-reporting",
-  "body": "The capability that reports each language whose stored record differs from the current snapshot as stale, naming its recorded triple and differing-file count, and exits non-zero for a failed scanner while the other streams land.",
+  "body": "The capability that reports each language whose stored record differs from the snapshot as stale with its triple and differing-file count; a scanner failing this run exits non-zero and an earlier-scan divergence alone warns and exits zero.",
   "properties": {},
   "out": [
     {
@@ -28,6 +28,16 @@
     {
       "kind": "writes",
       "target": "domain.entity.scan-divergence",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.scan-history-row",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.earlier-scan-divergence-warns-and-exits-zero",
       "properties": {}
     }
   ],

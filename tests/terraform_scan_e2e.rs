@@ -842,7 +842,7 @@ mod e2e {
     /// a `--force` rebuild that reproduces the assembled graph.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/terraformfrontend, db.lbug); run via cargo test-e2e"]
-    fn file_dependency_edges_survive_full_and_spliced_builds() {
+    fn file_dependency_edges_survive_full_and_changed_tree_builds() {
         let p = Parity::new("tf-file-deps", &tf_fixture());
         let want = expected_file_edges();
         assert_eq!(file_edges(&p.repo.root), want, "main full scan");

@@ -406,6 +406,31 @@ mod unit {
         );
     }
 
+    /// Stored stream ids no installed claim declares are returned sorted;
+    /// declared stored ids and undeclared claims are not.
+    #[test]
+    fn undeclared_streams_are_stored_ids_minus_declared_claims_sorted() {
+        let streams = vec![
+            stream("go", false, &["*.go"], "1.0.0"),
+            stream("md", false, &["*.md"], "1.0.0"),
+        ];
+        let stored = vec!["py".to_string(), "go".to_string(), "cobol".to_string()];
+        assert_eq!(
+            undeclared_streams(&stored, &streams),
+            vec!["cobol".to_string(), "py".to_string()],
+            "only stored ids no claim declares are returned, sorted"
+        );
+        let all_declared = vec!["go".to_string(), "md".to_string()];
+        assert!(
+            undeclared_streams(&all_declared, &streams).is_empty(),
+            "stored ids every claim declares are not returned"
+        );
+        assert!(
+            undeclared_streams(&[], &streams).is_empty(),
+            "no stored stream leaves nothing to clear"
+        );
+    }
+
     /// A fresh in-play record with matching versions, digest and file map
     /// skips with its stored fact set used as-is.
     #[test]

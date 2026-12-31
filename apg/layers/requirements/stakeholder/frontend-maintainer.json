@@ -89,6 +89,71 @@
       "kind": "requires",
       "target": "requirements.requirement.stream-version-is-the-scanners-package-version",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scanner-declares-build-manifest-triggers",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.every-tracked-file-graphed",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.md-lang-id-preserved",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.no-new-scan-time-deps",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.structural-format-claiming",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.structural-format-scope-config",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.structural-format-structure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.structural-scanner-in-base-package",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.build-toolchain-pins",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.frontend-build-deps",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.frontend-dependency-docs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.frontend-engine-pin",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.frontend-scan-deps",
+      "properties": {}
     }
   ],
   "in": []

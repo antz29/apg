@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "scan-history-row",
+  "body": "The scan-level history row in the shared fact store: the scan's id, time and outcome, including each successful target scanner run, read for the divergence check.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.scan-outcome",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.fact-store-persistence",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.stale-language-reporting",
+      "properties": {}
+    }
+  ]
+}

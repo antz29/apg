@@ -599,7 +599,7 @@ mod e2e {
         // no longer share an FQN — both survive, each with its own kind. (The
         // original behaviour, a real declaration superseding an
         // UnresolvedTarget placeholder at the SAME FQN, is still exercised by
-        // `reuse_splice_reresolves_unresolved_edges_to_cached_real_nodes`.)
+        // `store_assembly_reresolves_unresolved_edges_to_stored_real_nodes`.)
         let records = vec![
             Record::Unresolved {
                 fqn: "tests".to_string(),
@@ -1268,7 +1268,7 @@ mod e2e {
     /// same resolved stream.
     #[test]
     #[ignore = "e2e tier: real I/O (temp spool dir); run via cargo test-e2e"]
-    fn reuse_splice_reresolves_unresolved_edges_to_cached_real_nodes() {
+    fn store_assembly_reresolves_unresolved_edges_to_stored_real_nodes() {
         let dir = scratch_dir("store-reresolve");
         let opts = IngestOptions {
             blacklist: &[],
@@ -1684,7 +1684,7 @@ mod e2e {
     /// language bucket.
     #[test]
     #[ignore = "e2e tier: real I/O (temp spool dir); run via cargo test-e2e"]
-    fn reuse_splice_reports_one_progress_symbol_per_admission() {
+    fn store_assembly_reports_one_progress_symbol_per_admission() {
         use apg::progress::Progress;
 
         let dir = scratch_dir("store-progress");
@@ -2815,7 +2815,7 @@ mod e2e {
     /// dropped.
     #[test]
     #[ignore = "e2e tier: real I/O (temp fact store); run via cargo test-e2e"]
-    fn cached_ps_file_dependency_edges_keep_their_kind_through_splice_cached() {
+    fn stored_ps_file_dependency_edges_keep_their_kind_through_store_assembly() {
         let kind = |k: &str| -> NodeProperties {
             [("kind".to_string(), k.to_string())].into_iter().collect()
         };

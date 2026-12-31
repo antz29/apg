@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "constraint",
   "name": "scanner-claim-is-the-single-authority",
-  "body": "Every path-to-stream claim comes from an installed scanner's `--list-globs` declaration, and an explicit claim outranks the residual stream.",
+  "body": "Every path-to-stream claim comes from an installed scanner's `--list-globs` declaration, an explicit claim outranks the residual stream, and the core holds no per-language path taxonomy.",
   "properties": {},
   "out": [],
   "in": []

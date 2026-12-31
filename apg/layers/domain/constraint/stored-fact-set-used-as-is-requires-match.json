@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "stored-fact-set-used-as-is-requires-match",
+  "body": "A stream's stored fact set is used as-is only when its stored file map equals the current filtered file map, its record matches the apg version, declared scanner version and config digest, and no changed path matches its triggers.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

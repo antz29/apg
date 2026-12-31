@@ -2,17 +2,12 @@
   "layer": "domain",
   "type": "service",
   "name": "scan-orchestration",
-  "body": "The capability that runs a scan from the installed scanners' claims: captures the filtered snapshot, selects target streams, runs each target scanner through the parallel pool for its whole stream, and ingests every stored fact set.",
+  "body": "The capability that runs every scan through the one path: captures the filtered snapshot, selects target streams, spawns each target stream once by scanner artifact, writes clean runs to the store and ingests every stored fact set.",
   "properties": {},
   "out": [
     {
       "kind": "driven-by",
       "target": "requirements.requirement.scanner-self-walks-the-base-tree",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.scan-runs-every-installed-frontend",
       "properties": {}
     },
     {
@@ -58,6 +53,41 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.scan-pipeline-drops-retired-cache-machinery",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.unchanged-tree-scan-rebuilds-from-store",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-spawns-only-targeted-installed-frontends",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.target-streams-grouped-by-scanner-artifact",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bounded-per-file-scanner-emission-deferred",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.every-scan-runs-the-one-scan-path",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.non-git-scan-uses-tree-walk-and-no-store",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.retired-cache-keys-and-fact-set-views-deleted",
       "properties": {}
     }
   ],

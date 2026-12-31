@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "changed-tree-scan-spawns-affected-scanners",
+  "body": "A changed-tree scan spawns only scanners whose claim covers a changed, added or removed path or whose trigger changed; a first scan targets present-file streams and a forced scan every stream in play.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "ts-build-info-cache",
-  "body": "The TypeScript frontend's build-info cache: the single `tsconfig.tsbuildinfo` under the checkout's toolchain cache, whose compiler version, options and file signatures decide reuse.",
+  "body": "The TypeScript frontend's build-info cache: the single `tsconfig.tsbuildinfo` under the checkout's toolchain cache, whose compiler version, options and file signatures decide the compiler's build reuse.",
   "properties": {},
   "out": [
     {

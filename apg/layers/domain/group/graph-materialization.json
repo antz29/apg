@@ -37,6 +37,11 @@
       "kind": "contains",
       "target": "domain.service.language-spawn-selection",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.target-stream-spawn",
+      "properties": {}
     }
   ],
   "in": []

@@ -1,0 +1,32 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "config-ignore-change-invalidates-stored-file-map",
+  "body": "An `ignore`-list change changes the filtered file map, so each language whose claimed files it adds or removes is a scan target.",
+  "properties": {
+    "feature": "config-ignore"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.graph-identity",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-hygiene",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-snapshot-diff",
+      "properties": {}
+    }
+  ]
+}

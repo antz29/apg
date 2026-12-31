@@ -37,11 +37,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.planned-node-realizes-through-the-cached-fact-assembly",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.planned-realization-repoints-incident-edges",
       "properties": {}
     },
@@ -63,6 +58,11 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.code-type-comes-from-built-in-defaults",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.planned-node-realizes-through-the-stored-fact-assembly",
       "properties": {}
     }
   ],

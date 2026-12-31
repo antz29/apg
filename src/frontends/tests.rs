@@ -226,52 +226,6 @@ mod unit {
         );
     }
 
-    /// The per-language spawn verdict is a pure decision table over the
-    /// per-stream target set: a stream in the target set spawns, a stream
-    /// outside it is unchanged and skips. The `js` bucket compares as `ts`, so
-    /// a `js` scan and a `ts` target name the same stream.
-    #[test]
-    fn spawn_verdict_is_a_pure_decision_table() {
-        use std::collections::BTreeSet;
-        let set = |languages: &[&str]| -> BTreeSet<String> {
-            languages.iter().map(|l| l.to_string()).collect()
-        };
-
-        let targets = set(&["rust"]);
-        // A stream in the target set spawns.
-        assert!(
-            should_spawn_language("rust", &targets),
-            "a target stream spawns"
-        );
-        // A stream outside the target set is unchanged and skips.
-        for language in ["go", "ts", "misc"] {
-            assert!(
-                !should_spawn_language(language, &targets),
-                "an unchanged stream {language} is skipped"
-            );
-        }
-        // The bucket compares `js` as `ts`, so a `ts` target spawns a `js`
-        // stream and a `js` stream is unchanged against a non-ts target set.
-        assert!(
-            should_spawn_language("js", &set(&["ts"])),
-            "a js claim lands in the ts artifact bucket"
-        );
-        assert!(
-            !should_spawn_language("js", &targets),
-            "a js claim is unchanged when ts is not a target"
-        );
-        // Structural stream ids are distinct claims of one artifact: a target
-        // stream spawns its own stream and no sibling structural stream.
-        assert!(
-            should_spawn_language("json", &set(&["json"])),
-            "the targeted json stream spawns"
-        );
-        assert!(
-            !should_spawn_language("yaml", &set(&["json"])),
-            "a sibling structural stream does not share the json bucket"
-        );
-    }
-
     /// The claim stream bucket is the installed scanner artifact the claim
     /// belongs to: the two unified JS/TS ids (`ts` and `js`) share the `ts`
     /// bucket, while every other claim stream id is its own bucket — the

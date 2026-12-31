@@ -21,15 +21,18 @@ use crate::source::{line_count, path_excluded, path_of};
 use crate::state::{push_decl, Endpoints, State};
 use crate::walk::walk_file;
 
+/// Renders this frontend's `--list-globs` claim JSON.
+pub(crate) fn list_globs_json() -> String {
+    format!(
+        r#"{{"streams":[{{"language":"rust","globs":["*.rs"],"residual":false,"triggers":["Cargo.toml","Cargo.lock"],"version":"{}","direct-child":false}}]}}"#,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 pub(crate) fn run(args: Vec<String>) -> Result<()> {
     // `--list-globs`: declare this frontend's claim without scanning.
     if args.get(1).map(String::as_str) == Some("--list-globs") {
-        let json = concat!(
-            r#"{"streams":[{"language":"rust","globs":["*.rs"],"residual":false,"triggers":["Cargo.toml","Cargo.lock"],"version":""#,
-            env!("CARGO_PKG_VERSION"),
-            r#"","direct-child":false}]}"#
-        );
-        println!("{json}");
+        println!("{}", list_globs_json());
         return Ok(());
     }
     if args.len() < 2 {

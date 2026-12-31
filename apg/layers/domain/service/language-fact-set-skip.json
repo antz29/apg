@@ -1,0 +1,61 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "language-fact-set-skip",
+  "body": "The capability that skips a stream whose stored file map equals the current filtered file map, whose record matches the apg version, scanner version and config digest, and whose triggers see no change, using its stored fact set as-is.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.language-fact-set-invariants-are-unit-and-int-tested",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.post-commit-incremental-completes-within-budget",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.changed-language-scan-equals-forced-rebuild",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.skipped-language-facts-remain-stored",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.retired-cache-keys-and-fact-set-views-deleted",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stored-fact-set-reproduces-every-node",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.language-fact-set",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.language-record",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.language-spawn-selector",
+      "properties": {}
+    }
+  ]
+}

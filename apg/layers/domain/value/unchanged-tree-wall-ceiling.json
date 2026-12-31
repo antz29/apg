@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "unchanged-tree-wall-ceiling",
+  "body": "The ceiling the human gate sets from the pinned-scale unchanged-tree acceptance scenario's printed wall figure, which the figure stays under and the full-gate acceptance records.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.pinned-scale-unchanged-tree-acceptance",
+      "properties": {}
+    }
+  ]
+}

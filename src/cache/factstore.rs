@@ -4,7 +4,7 @@
 //! The store is **one redb database per repository** — `<git-common-dir>/apg/facts.db`
 //! beside the external `<git-common-dir>/apg/facts.lock` writer gate — shared by
 //! every worktree and branch of the repository, so a fresh worktree reuses the
-//! main checkout's units. [`FactStore::root`] is the store *directory*
+//! main checkout's stored streams. [`FactStore::root`] is the store *directory*
 //! (`<git-common-dir>/apg`) holding `facts.db` and its `facts.lock` sibling;
 //! there are no `manifest.json`, `scan.json` or `index/*.json` files.
 //!
@@ -15,7 +15,7 @@
 //! stream untouched; [`FactStore::language_records`] and
 //! [`FactStore::language_record_metas`] list every stored stream's metadata and
 //! [`FactStore::language_facts`] one stream's fact set. [`FactStore::len`] and
-//! [`FactStore::is_empty`] report the stored unit count.
+//! [`FactStore::is_empty`] report the stored stream-record count.
 //!
 //! Opening is **lazy**: [`FactStore::at`] and [`FactStore::load`] only resolve
 //! the path, and the first read or write opens the database. The open runs under
@@ -40,7 +40,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::cache::store::{Contention, LanguageRecordRow, ReadTxn, Store, contention_error};
+use crate::cache::store::{
+    Contention, LanguageRecordRow, ReadTxn, ScanHistoryRow, Store, contention_error,
+};
 use crate::graph::NodeKind;
 use crate::schema::Record;
 use crate::specs;
@@ -52,7 +54,6 @@ pub const STORE_DIR: &str = "apg";
 /// fact store, shared by every worktree and branch.
 pub const FACTS_DB: &str = "facts.db";
 pub const FACTS_DIR: &str = "facts";
-pub const SCAFFOLDING_FILE: &str = "scaffolding.json";
 
 /// One stream's record metadata: the provenance and diff baseline written
 /// beside the stream's standard fact set — the core and scanner versions, the
@@ -227,6 +228,33 @@ impl FactStore {
         txn.commit()
     }
 
+    /// Drops one stream's record metadata, whole standard-fact set and
+    /// recorded identity base in one committed write transaction: every fact
+    /// row under `language` and the stream's record and identity-base rows are
+    /// removed. Every other stream's record, fact set and identity base are
+    /// untouched; a failed write commits nothing.
+    pub fn remove_language(&self, language: &str) -> Result<()> {
+        let txn = self.store()?.begin_write()?;
+        txn.remove_language(language)?;
+        txn.commit()
+    }
+
+    /// Persists one scan-level history row, keyed by its scan id, in one
+    /// committed write transaction. Every other stored row is untouched; a
+    /// failed write commits nothing.
+    pub fn record_scan_history(&self, row: &ScanHistoryRow) -> Result<()> {
+        let txn = self.store()?.begin_write()?;
+        txn.put_scan_history(row)?;
+        txn.commit()
+    }
+
+    /// Every stored scan-level history row, in scan-id order, through a read
+    /// transaction. A store that cannot be read or a corrupt row returns the
+    /// error.
+    pub fn scan_history(&self) -> Result<Vec<ScanHistoryRow>> {
+        self.store()?.read()?.iter_scan_history()
+    }
+
     /// Every stored stream's record metadata paired with its whole standard-fact
     /// set, in stream-id order, over the new per-stream tables. A store that
     /// cannot be read or a corrupt row returns the error.
@@ -291,12 +319,12 @@ impl FactStore {
         self.store()?.read()?.language_facts(language)
     }
 
-    /// The number of stored units (tests), `0` when the store cannot be read.
+    /// The number of stored stream records, `0` when the store cannot be read.
     pub fn len(&self) -> usize {
         self.read().and_then(|read| read.len().ok()).unwrap_or(0)
     }
 
-    /// True when the store holds no units (or cannot be read).
+    /// True when the store holds no stream records (or cannot be read).
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

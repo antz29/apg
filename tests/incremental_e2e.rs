@@ -681,13 +681,16 @@ exit 0
         }
     }
 
-    /// The scan driver resolves the shared fact store once (naming contention
-    /// before any frontend runs) and threads that handle into the pipeline: a
-    /// scan whose pipeline cannot open a second handle keeps every stored
-    /// stream's facts instead of publishing a code-less graph. Here another
-    /// writer holds `facts.lock` from the moment the go frontend runs until the
-    /// scan returns; the failed go frontend leaves the stored go fact set in
-    /// place, and the rebuilt `db.lbug` still carries its `File main.go` row.
+    /// On the one write-through scan path the scan-level history row is
+    /// recorded through `FactStore::record_scan_history` after the frontend
+    /// phase, under the same `facts.lock` writer gate. Here another writer
+    /// holds `facts.lock` across the go frontend phase, so the history row's
+    /// write waits the bounded 30 s store-lock budget and the scan exits
+    /// non-zero naming the fact-store contention error — not the failed-frontends
+    /// `frontend(s) failed to scan (stale facts kept): go` line — while the
+    /// stored go fact set stays intact. After the lock is released a query
+    /// still shows the stored go `File main.go` row (the stored facts are
+    /// whole, not a code-less graph).
     ///
     /// Scratch repo: `main.go` is claimed by a scripted `gofrontend` stub
     /// (globs `*.go`, triggers `go.mod`), `go.mod` by the structural residual
@@ -821,14 +824,33 @@ exit 0
             let err = String::from_utf8_lossy(&contended.stderr).into_owned();
             assert!(
                 !contended.status.success(),
-                "the failed frontend scan exits non-zero: {err}"
+                "the contended scan exits non-zero: {err}"
             );
             assert!(
-                err.contains("frontend(s) failed to scan (stale facts kept): go"),
-                "the scan names the failed scanner: {err}"
+                err.contains("is held by another writer")
+                    && err.contains("for the write lock (budget 30s)"),
+                "the scan names the fact-store contention: {err}"
+            );
+            assert!(
+                !err.contains("frontend(s) failed to scan (stale facts kept)"),
+                "the store contention fails the scan before the failed-frontends line: {err}"
             );
 
-            // The rebuilt graph still carries the stored go facts.
+            // The stored go fact set is whole: the contended scan failed before
+            // writing anything, so its last successful facts survive.
+            let go_facts = FactStore::resolve(&repo.apg_root())
+                .expect("resolve the shared fact store")
+                .language_facts("go")
+                .expect("read the stored go facts");
+            assert!(
+                go_facts.iter().any(|record| matches!(
+                    record,
+                    apg::schema::Record::File { path, .. } if path == "main.go"
+                )),
+                "the stored go fact set survives intact: {go_facts:?}"
+            );
+
+            // The graph still shows the stored go facts.
             let out = ApgCommand::new(&[
                 "query",
                 "--json",
@@ -850,7 +872,7 @@ exit 0
                 .collect();
             assert!(
                 files.iter().any(|f| f == "main.go"),
-                "the rebuilt graph keeps the stored go File fact (a code-less graph drops it): {files:?}"
+                "the graph keeps the stored go File fact (a code-less graph drops it): {files:?}"
             );
 
             let _ = std::fs::remove_dir_all(&repo.root);
@@ -1210,12 +1232,13 @@ exit 0
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The scan's startup path reads only record metadata: an unchanged-tree
-    /// fast-path scan still succeeds when a stored fact row no longer decodes,
-    /// while the facade's metadata read carries every record field (the stored
-    /// `trigger_map` included) and `language_facts` decodes one stream on
-    /// demand. The paired record+fact read and `language_facts` still fail on
-    /// the corrupt row, so the fast-path pass is non-vacuous.
+    /// The one scan path reads every stored fact set: an unchanged-tree scan
+    /// fails on a stored fact row that no longer decodes (no fast-path
+    /// success), while the facade's metadata read carries every record field
+    /// (the stored `trigger_map` included) without touching the fact rows and
+    /// `language_facts` decodes one stream on demand. The paired record+fact
+    /// read and `language_facts` still fail on the corrupt row, so the
+    /// metadata-only pass is non-vacuous.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo/spawned apg/redb store); run via cargo test-e2e"]
     fn unchanged_tree_fast_path_reads_no_stored_facts() {
@@ -1355,17 +1378,18 @@ exit 0
         );
         drop(store);
 
-        // 4. An unchanged-tree scan takes the fast path and never reads the
-        // stored fact sets, so the undecodable row does not fail it.
+        // 4. An unchanged-tree scan takes the one scan path and reads every
+        // stored fact set, so the undecodable row fails it — no fast-path
+        // success.
         let noop = scan(&["scan", "."]);
         let noop_err = String::from_utf8_lossy(&noop.stderr).into_owned();
         assert!(
-            noop.status.success(),
-            "an unchanged-tree scan with an undecodable stored fact row must still take the fast path: {noop_err}"
+            !noop.status.success(),
+            "an unchanged-tree scan must read the stored fact sets and fail on the undecodable fact row: {noop_err}"
         );
         assert!(
-            noop_err.contains("[scan] fast-path"),
-            "the unchanged-tree scan must take the fast path: {noop_err}"
+            !noop_err.contains("[scan] fast-path"),
+            "the unchanged-tree scan must not report a fast path: {noop_err}"
         );
 
         let _ = std::fs::remove_dir_all(&repo.root);

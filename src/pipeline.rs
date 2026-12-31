@@ -116,34 +116,22 @@ pub(crate) fn run_pipeline_impl(
         .ok()
         .and_then(|cwd| cwd.parent().map(Path::to_path_buf));
 
-    // A scan REPLACES `db.lbug`: the blocking worktree lock is taken for its
-    // previous-database read and the whole rebuild, so an in-flight durable
-    // write closes first and a later reader, write, scan or merge waits for the
-    // rebuild (the acquire waits, never `EAGAIN`). `cmd_scan` already holds this
-    // lock across the scan and the acquire is reentrant within the process; the
-    // hermetic harness, which calls the pipeline directly, takes it here. The
-    // previous-database facts themselves are read read-only.
+    // A scan REPLACES `db.lbug`: the blocking worktree lock is taken for the
+    // whole rebuild, so an in-flight durable write closes first and a later
+    // reader, write, scan or merge waits for the rebuild (the acquire waits,
+    // never `EAGAIN`). `cmd_scan` already holds this lock across the scan and
+    // the acquire is reentrant within the process; the hermetic harness, which
+    // calls the pipeline directly, takes it here.
     let _lock = apg_root
         .as_deref()
         .map(crate::artifacts::acquire_spec_lock)
         .transpose()?;
 
-    // Crash recovery: a previous database carrying pending state — a dirty row
-    // or a pending-removal identity, which
-    // `artifacts::db::db_has_pending_state` answers from a fail-closed read-only
-    // open — is ahead of the last durable state. The derived index — `db.lbug`
-    // with its `.wal`/`.shm` sidecars, the one artifact — is discarded inside
-    // the full load (by the session's `rebuild-scan` `full`, or by the in-process
-    // `discard_derived_index(".")` below) and rebuilt from the assembled graph
-    // (`apg/layers/**` + the scanned code).
-    let pending_state = apg_root
-        .as_deref()
-        .is_some_and(crate::artifacts::db::db_has_pending_state);
-    if pending_state {
-        log.ln(
-            "[load] database carries pending state (a database left pending by the retired save model) — discarding it and rebuilding db.lbug from apg/layers/**",
-        );
-    }
+    // The derived index — `db.lbug` with its `.wal`/`.shm` sidecars, the one
+    // artifact — is discarded inside the full load (by the session's
+    // `rebuild-scan` `full`, or by the in-process `discard_derived_index(".")`
+    // below) and rebuilt from the assembled graph (`apg/layers/**` + the
+    // scanned code).
 
     // ---- DB load -----------------------------------------------------------
     //

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "claim-glob-dialect-and-direct-child-flag",
-  "body": "Claim globs match case-insensitively, `*` spans `/`, `?` one character; a stream's optional `direct-child` (default false) makes its `*` match one path segment, and the agent stream declares `.opencode/agents/*` with `direct-child` true.",
+  "body": "`matches_glob` matches globs case-insensitively, `*` spans `/`, `?` one character; a stream's `direct-child` (default false) makes its `*` match one path segment, and the agent stream declares `.opencode/agents/*` with `direct-child` true.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

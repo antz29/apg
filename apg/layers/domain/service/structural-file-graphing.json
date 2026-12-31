@@ -94,6 +94,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.wildcard-only-files-stay-graphed",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.structural-filename-and-lock-globs",
+      "properties": {}
     }
   ],
   "in": [

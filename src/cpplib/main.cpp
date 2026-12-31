@@ -25,9 +25,9 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && strcmp(argv[1], "--list-globs") == 0) {
 #ifdef APG_FRONTEND_VERSION
-        const char *version = APG_FRONTEND_VERSION;
+        const char *version = APG_FRONTEND_VERSION[0] ? APG_FRONTEND_VERSION : "0.0.0-dev";
 #else
-        const char *version = "";
+        const char *version = "0.0.0-dev";
 #endif
         std::string out =
             "{\"streams\":[{\"language\":\"cpp\",\"globs\":[\"*.cpp\",\"*.cc\","

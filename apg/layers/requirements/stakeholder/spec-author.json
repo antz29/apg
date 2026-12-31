@@ -164,6 +164,26 @@
       "kind": "requires",
       "target": "requirements.requirement.dangling-code-claim-removable-through-the-write-surface",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-cadence-marks-done-only",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.no-plan-note-grant",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.notes-implementation-only",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.spec-body-budget",
+      "properties": {}
     }
   ],
   "in": []

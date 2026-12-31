@@ -315,4 +315,27 @@ mod e2e {
         let names: Vec<&str> = unit.programs.iter().map(|p| p.name.text.as_str()).collect();
         assert_eq!(names, ["GOOD"]);
     }
+
+    #[test]
+    #[ignore = "e2e tier: spawns the built cobolfrontend with --list-globs; run via cargo test-e2e"]
+    fn list_globs_reports_package_version() {
+        use serde_json::Value;
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_cobolfrontend"))
+            .arg("--list-globs")
+            .output()
+            .expect("spawn cobolfrontend");
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json: Value = serde_json::from_slice(&out.stdout).expect("json stdout");
+        let stream = json["streams"]
+            .as_array()
+            .and_then(|streams| streams.iter().find(|s| s["language"] == "cobol"))
+            .expect("cobol stream");
+        let version = stream["version"].as_str().expect("version string");
+        assert!(!version.is_empty());
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    }
 }

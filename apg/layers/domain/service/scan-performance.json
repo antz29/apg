@@ -2,14 +2,9 @@
   "layer": "domain",
   "type": "service",
   "name": "scan-performance",
-  "body": "The capability that keeps every scan path inside its time budget: a cold forced scan, an unchanged-tree scan and a changed-tree incremental scan each finish within its bound while the assembled graph stays unchanged.",
+  "body": "The capability that keeps every scan path inside its time budget: a cold forced scan, an unchanged-tree scan and a changed-tree scan each finish within its bound while the assembled graph stays unchanged.",
   "properties": {},
   "out": [
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.warm-unchanged-scan-stays-within-budget",
-      "properties": {}
-    },
     {
       "kind": "driven-by",
       "target": "requirements.requirement.scan-frontends-run-in-a-bounded-parallel-pool",
@@ -48,6 +43,11 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.one-file-rescan-stays-under-the-value-threshold",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.unchanged-tree-scan-rebuilds-from-store",
       "properties": {}
     }
   ],

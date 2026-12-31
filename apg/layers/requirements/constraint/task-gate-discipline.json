@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "constraint",
   "name": "task-gate-discipline",
-  "body": "A plan task's done-gate is the targeted tests relevant to the task alone — no implementer task runs `scripts/gate.sh` or `cargo test-e2e`; the phase-end gate task runs the hermetic gate and the pre-merge gate task runs the full e2e gate.",
+  "body": "A plan task's done-gate is the targeted tests relevant to the task alone — no implementer task runs `scripts/gate.sh` or `cargo test-e2e`; the phase-end and pre-merge gate tasks are `kind=gate`; each task's description scopes its tests.",
   "properties": {},
   "out": [],
   "in": []

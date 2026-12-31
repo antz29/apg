@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "unchanged-tree-scan",
+  "body": "The scan's unchanged-tree outcome: the current tree's content identity equals the scan already recorded, so no stream targets, zero frontends spawn, and `db.lbug` is rebuilt from every stored fact set.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.content-identity",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    }
+  ]
+}

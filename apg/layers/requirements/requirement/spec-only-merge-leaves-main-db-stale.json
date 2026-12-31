@@ -9,11 +9,6 @@
   "out": [
     {
       "kind": "contains",
-      "target": "requirements.requirement.freshness-fast-path-cannot-mask-divergence",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "requirements.requirement.scan-db-equals-full-rebuild-for-all-tables",
       "properties": {}
     },

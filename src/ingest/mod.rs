@@ -227,14 +227,13 @@ fn insert_node(graph: &mut Graph, fqn: String, node: Node, progress: Option<&mut
 
 /// Materialises one `Language` root — the one materialiser of the full-store
 /// assembly: scanned-stream admission (Pass B4), an admitted `applies-to` edge
-/// target, and the cached fact-set fold (a skipped language's replay and a
-/// cached namespace-less `Language -> File` edge) all route through it, through
-/// the same [`insert_node`] path, so a materialised root streams the same one
-/// `Language` symbol and kind tally a streamed root does. A language id **no
-/// scanned stream produced** still becomes a real `Language` node, so the
-/// dangling-edge cleanup cannot silently drop the edge. Idempotent beside a
-/// stream that already rooted it: a present node is never re-admitted, so never
-/// reported twice.
+/// target, and the one store-driven assembly that folds every stored stream's
+/// fact set all route through it, through the same [`insert_node`] path, so a
+/// materialised root streams the same one `Language` symbol and kind tally a
+/// streamed root does. A language id **no scanned stream produced** still
+/// becomes a real `Language` node, so the dangling-edge cleanup cannot silently
+/// drop the edge. Idempotent beside a stream that already rooted it: a present
+/// node is never re-admitted, so never reported twice.
 fn materialise_language(graph: &mut Graph, fqn: &str, progress: Option<&mut Progress<'_>>) {
     if !graph.nodes.contains_key(fqn) {
         insert_node(
@@ -293,8 +292,9 @@ fn select_language(progress: &mut Option<&mut Progress<'_>>, language: &str) {
 
 /// Which final prune/validate pass [`ingest_records`] runs at the end.
 ///
-/// `Deferred` leaves it to the caller (the full-store assembly finalizes once
-/// after the cached-fact merge); `Full` is the ordinary [`finalize_graph`].
+/// `Deferred` leaves it to the caller (the one store-driven assembly folds
+/// every stored stream's fact set and finalizes once); `Full` is the ordinary
+/// [`finalize_graph`].
 enum Finalizer {
     Deferred,
     Full,
@@ -1946,9 +1946,9 @@ fn ingest_records(
     }
 
     // The final prune/validate pass runs HERE unless the caller deferred it; in
-    // the full-store assembly the deferred cached facts are merged first, then
-    // the caller runs `finalize_graph` once, so a freshly-emitted
-    // edge to a cached symbol survives.
+    // the full-store assembly every stored stream's fact set is folded first,
+    // then the caller runs `finalize_graph` once, so a freshly-emitted
+    // edge to a stored symbol survives.
     let diagnostics = match finalizer {
         Finalizer::Deferred => Vec::new(),
         Finalizer::Full => finalize_graph(&mut graph),
@@ -2028,9 +2028,9 @@ fn filter_task_ops(
 
 /// The dangling-edge cleanup and spec/plan/spine edge validation (SPEC R2/R21,
 /// §7). The full-store assembly's one finalizer: it runs once over the folded
-/// full graph — the emitted records, the cached fact sets and the deferred
-/// authored tail already merged — so an edge to a cached or tail symbol is not
-/// pruned before its endpoint arrives.
+/// full graph — every stored stream's fact set folded with the deferred
+/// authored tail — so an edge to a stored or tail symbol is not pruned before
+/// its endpoint arrives.
 ///
 /// Every validator resolves an endpoint through `graph.nodes` — the node the
 /// FQN currently holds, i.e. the realized Module/File/Struct/Function — never

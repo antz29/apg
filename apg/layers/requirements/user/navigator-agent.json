@@ -297,11 +297,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.scan-force-bypasses-reuse-paths",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.scan-force-discards-derived-artifacts",
       "properties": {}
     },
@@ -1068,6 +1063,11 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.one-file-delta-matches-the-forced-rebuild",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-force-targets-every-stream-in-play",
       "properties": {}
     }
   ],

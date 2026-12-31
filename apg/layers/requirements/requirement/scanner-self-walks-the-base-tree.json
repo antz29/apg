@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scanner-self-walks-the-base-tree",
-  "body": "Each frontend walks the base tree itself given the ignore list alone and scans only the files its declared globs match, so the core supplies only the ignore list.",
+  "body": "Each frontend walks the base tree itself and scans only the files its declared globs match; the core supplies only the ignore list, no changed-path target list, while the frontend receives scanner options and `--cache-dir` toolchain handoff.",
   "properties": {},
   "out": [],
   "in": [
@@ -14,6 +14,11 @@
     {
       "kind": "requires",
       "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.target-stream-spawn",
       "properties": {}
     }
   ]

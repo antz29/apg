@@ -14,11 +14,6 @@
     },
     {
       "kind": "contains",
-      "target": "requirements.requirement.release-gate-warm-noop-ceiling",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "requirements.requirement.release-gate-suite-boundary-e2e",
       "properties": {}
     },

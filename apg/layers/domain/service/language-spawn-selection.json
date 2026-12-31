@@ -54,6 +54,26 @@
       "kind": "driven-by",
       "target": "requirements.requirement.stream-version-is-the-scanners-package-version",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-force-targets-every-stream-in-play",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-spawns-only-targeted-installed-frontends",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scanner-declares-build-manifest-triggers",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stored-language-with-no-current-file-targets-and-clears",
+      "properties": {}
     }
   ],
   "in": [

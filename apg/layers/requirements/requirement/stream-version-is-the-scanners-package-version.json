@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stream-version-is-the-scanners-package-version",
-  "body": "Each stream's declared `version` is its scanner's own package or release version, not assumed equal to `apg_version`, and a `scanner_version` mismatch targets that scanner's streams.",
+  "body": "Each stream's declared `version` is its scanner's own package or release version — one version per multi-stream artifact, not assumed equal to `apg_version` — and a `scanner_version` mismatch targets that scanner's streams.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

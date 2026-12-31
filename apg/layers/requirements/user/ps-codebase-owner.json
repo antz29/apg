@@ -9,6 +9,391 @@
       "kind": "requires",
       "target": "requirements.requirement.ps-frontend",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-ambiguous-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-ambiguous-type",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-build-deps",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-build-staging",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-builtin-cmdlet-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-call-operator-literal",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-class-inheritance",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-class-members",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-class-property-types",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-class-units",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-code-type",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-command-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-command-resolution-order",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-command-scope-prefix",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-crash-reason",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-directory-module",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-dot-source-dependency",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-dynamic-dependency",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-dynamic-invocation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-engine-pin",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-error-count",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-error-recovery",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-error-report",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-external-command-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-file-dependencies",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-file-dependency-ingest",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-file-dependency-kind-precedence",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-fixture-coverage",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-function-fqn-disambiguation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-function-scope-prefix",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-function-units",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-generic-type-name",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-grammar-regression",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-id-prefix",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-import-module-ambiguous",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-import-module-argument-kind",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-import-module-dependency",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-import-module-unresolved",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-incremental-edges",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-language-root",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-line-spans",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-manifest-claim-order",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-manifest-exports",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-manifest-members",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-manifest-module",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-manifest-recognition",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-module-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-module-qualified-command",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-overload-signature",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-packaging",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-path-command-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-path-match",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-path-normalisation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-resolved-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-scan-integration",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-scan-time-deps",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-script-body",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-script-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-script-struct",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-source-claim",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-source-handling",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-static-method-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-static-path",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-static-unresolved-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-structural-handoff",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-system-type",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-text-encoding",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-this-method-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-type-fqn-disambiguation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-type-name-resolution",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-unique-script-struct",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-unit-fqn-uniqueness",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-unit-ordinal",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-unmatched-qualified-command",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-unresolved-category-precedence",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-valid-syntax-parse",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ps-verification",
+      "properties": {}
     }
   ],
   "in": []

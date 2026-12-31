@@ -12,10 +12,14 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+// scannerVersion is the stream version reported by --list-globs; build.rs
+// overrides it with -ldflags -X main.scannerVersion=<crate version>.
+var scannerVersion = "0.0.0-dev"
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--list-globs" {
-		version := ""
-		if info, ok := debug.ReadBuildInfo(); ok {
+		version := scannerVersion
+		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 			version = info.Main.Version
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{

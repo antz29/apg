@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "scan-outcome",
+  "body": "One scan's recorded outcome in the history row: its scan id, timestamp and result, with each successful target scanner run.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.scan-history-row",
+      "properties": {}
+    }
+  ]
+}

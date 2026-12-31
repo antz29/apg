@@ -21,7 +21,7 @@ pub(crate) struct State {
     /// The ids whose node records are actually part of the emitted stream (the
     /// target set, or every declaration when no filter is in force). An edge to
     /// an id NOT in this set carries the target's canonical FQN, which the
-    /// ingestor's cached-fact splice resolves against the reused unit.
+    /// ingestor's store-assembly fold resolves against the stored unit.
     pub(crate) emitted_id: HashSet<String>,
     /// Dedup of unresolved records by fqn (first category wins).
     pub(crate) unresolved_seen: HashSet<String>,

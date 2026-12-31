@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "task-verification-checks-relevant-tests-only",
-  "body": "An individual plan task validates only the tests relevant to the task, never the full gate or the full e2e tier, commits once and hands back.",
+  "body": "An individual plan task's description scopes the tests relevant to that task, and the task validates only those tests, never the full gate or the full e2e tier, commits once and hands back.",
   "properties": {
     "feature": "verification-discipline"
   },

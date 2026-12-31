@@ -7,11 +7,6 @@
   "out": [
     {
       "kind": "requires",
-      "target": "requirements.requirement.release-gate-warm-noop-ceiling",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.release-gate-e2e-full-green",
       "properties": {}
     },

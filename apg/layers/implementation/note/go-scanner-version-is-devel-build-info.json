@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "go-scanner-version-is-devel-build-info",
-  "body": "`--list-globs` reports the Go frontend's version as the build-info main-module version (`runtime/debug.ReadBuildInfo().Main.Version`), which `go build` of `src/golib` reports as `(devel)`: `go.mod` carries no version and nothing injects one at build time. Limit: with `(devel)` the Go stream's `scanner_version` never changes across releases, so a release does not re-target the Go stream on the version arm. Upgrade by injecting a release/package version (e.g. `-ldflags -X` in `build.rs` and the `apg-go` formula) if `scanner_version` must bump per release and re-target the Go stream.",
+  "body": "`--list-globs` reports the Go frontend's `scannerVersion` (default `0.0.0-dev`), overrideable with `-ldflags -X main.scannerVersion=<version>` (the crate version in `build.rs` `stage_go`, the formula's version in `apg-go`), taking `runtime/debug.ReadBuildInfo().Main.Version` only when it is non-empty and not `(devel)`: `go.mod` carries no version and a plain `go build` reports `(devel)`. Limit: a build with no injected version reports the `0.0.0-dev` placeholder, so its stream `scanner_version` does not change across releases. Upgrade by injecting the release version on every build path if the placeholder must never ship.",
   "properties": {},
   "out": [
     {

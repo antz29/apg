@@ -202,6 +202,30 @@ mod e2e {
     use super::*;
 
     #[test]
+    #[ignore = "e2e tier: spawns the built bicepfrontend with --list-globs; run via cargo test-e2e"]
+    fn list_globs_reports_package_version() {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_bicepfrontend"))
+            .arg("--list-globs")
+            .output()
+            .expect("spawn bicepfrontend");
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let recs = records(&String::from_utf8(out.stdout).expect("UTF-8 stdout"));
+        assert_eq!(recs.len(), 1);
+        let streams = recs[0]["streams"].as_array().expect("streams array");
+        let bicep = streams
+            .iter()
+            .find(|s| s["language"] == "bicep")
+            .expect("bicep stream");
+        let version = bicep["version"].as_str().expect("version string");
+        assert!(!version.is_empty());
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
     #[ignore = "e2e tier: real filesystem and process; run via cargo test-e2e"]
     fn tree_emits_modules_files_structs_and_edges() {
         let dir = Scratch::new("tree");

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -249,6 +250,64 @@ func declarationParents(t *testing.T, stream string) map[string]bool {
 		}
 	}
 	return parents
+}
+
+// TestListGlobsReportsVersion pins the --list-globs reported version: the
+// default scannerVersion is non-empty and not the (devel) placeholder (the test
+// binary's build-info main-module version), and a set scannerVersion is
+// reported verbatim as the go stream's version.
+func TestListGlobsReportsVersion(t *testing.T) {
+	listVersion := func() string {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		prevArgs, prevStdout := os.Args, os.Stdout
+		os.Args = []string{"gofrontend", "--list-globs"}
+		os.Stdout = w
+		main()
+		os.Stdout, os.Args = prevStdout, prevArgs
+		if err := w.Close(); err != nil {
+			t.Fatalf("close captured stdout: %v", err)
+		}
+		out, err := io.ReadAll(r)
+		r.Close()
+		if err != nil {
+			t.Fatalf("read captured stdout: %v", err)
+		}
+		var claim struct {
+			Streams []struct {
+				Language string `json:"language"`
+				Version  string `json:"version"`
+			} `json:"streams"`
+		}
+		if err := json.Unmarshal(out, &claim); err != nil {
+			t.Fatalf("--list-globs stdout %q: %v", out, err)
+		}
+		for _, s := range claim.Streams {
+			if s.Language == "go" {
+				return s.Version
+			}
+		}
+		t.Fatalf("--list-globs reported no go stream: %s", out)
+		return ""
+	}
+
+	got := listVersion()
+	if got == "" || got == "(devel)" || got != scannerVersion {
+		t.Fatalf("default --list-globs version = %q, want scannerVersion %q non-empty and not (devel)", got, scannerVersion)
+	}
+	if scannerVersion == "" || scannerVersion == "(devel)" {
+		t.Fatalf("default scannerVersion = %q, want non-empty and not (devel)", scannerVersion)
+	}
+
+	prevVersion := scannerVersion
+	t.Cleanup(func() { scannerVersion = prevVersion })
+	scannerVersion = "9.9.9-test"
+	if got := listVersion(); got != "9.9.9-test" {
+		t.Fatalf("--list-globs version = %q, want scannerVersion verbatim %q", got, "9.9.9-test")
+	}
 }
 
 // TestEmitFactsSelfWalkEmitsEveryPackage guards the whole-base self-walk: from

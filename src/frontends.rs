@@ -660,30 +660,14 @@ pub fn id_prefix_for(language: &str) -> &'static str {
 /// distinct claims selected per spawn by `--stream <id>`, so they do not
 /// collapse to their shared artifact.
 ///
-/// This is the bucket the per-language spawn verdict
-/// ([`should_spawn_language`]) compares: compare buckets, never raw stream ids,
-/// so a `js` stream and a `ts` target name the same installed scanner.
+/// The literal `js` → `ts` alias is the only collapse: compare buckets, never
+/// raw stream ids, so a `js` stream and a `ts` target name the same installed
+/// scanner.
 pub fn language_bucket(claim_stream: &str) -> &str {
     match claim_stream {
         "js" => "ts",
         other => other,
     }
-}
-
-/// The per-stream frontend spawn verdict.
-///
-/// A claim stream spawns exactly when its installed-artifact bucket
-/// ([`language_bucket`]) is in the per-stream target set the scan driver
-/// selected. A stream outside the target set is unchanged and skipped. Pure —
-/// no filesystem, git or database access.
-pub fn should_spawn_language(
-    claim_stream: &str,
-    target_languages: &std::collections::BTreeSet<String>,
-) -> bool {
-    let bucket = language_bucket(claim_stream);
-    target_languages
-        .iter()
-        .any(|target| language_bucket(target) == bucket)
 }
 
 /// The ceiling on how many frontends one pooled batch spawns concurrently:
@@ -723,10 +707,12 @@ pub fn frontend_pool_bound_from_env() -> usize {
     frontend_pool_bound(std::env::var("APG_FRONTEND_POOL").ok().as_deref())
 }
 
-/// The ordered frontend batches for a pool of `bound` concurrent spawns: every
-/// language appears exactly once, in `languages` source order, and no batch
-/// holds more than `bound` (a `bound` of `0` is treated as `1`, so no batch is
-/// empty). Pure — no I/O, no spawn.
+/// The ordered batches for a pool of `bound` concurrent spawns, partitioning
+/// the caller's target stream set — the target stream ids handed to
+/// [`run_frontend_batches`]: every id appears exactly once, in source order,
+/// and no batch holds more than `bound` (a `bound` of `0` is treated as `1`,
+/// so no batch is empty). No per-language selection happens here. Pure — no
+/// I/O, no spawn.
 pub fn frontend_batches(languages: &[String], bound: usize) -> Vec<Vec<String>> {
     languages.chunks(bound.max(1)).map(|b| b.to_vec()).collect()
 }
@@ -785,8 +771,9 @@ impl OrderedSpools {
 ///   appends its own language directory under it (`<cache-dir>/<language>/`).
 ///
 /// The frontend persists its native incremental artifact under
-/// `<cache-dir>/<language>/`. Only the languages the per-language spawn verdict
-/// ([`should_spawn_language`]) selects receive this hand-off.
+/// `<cache-dir>/<language>/`. Every spawned target stream — each stream in the
+/// target stream set handed to [`run_frontend_batches`] — receives this
+/// hand-off.
 #[derive(Debug, Clone, Default)]
 pub struct FrontendHandoff {
     /// The per-worktree toolchain cache root (`<checkout>/apg/.trans/cache`).
@@ -972,7 +959,10 @@ pub struct FrontendRun {
 }
 
 /// [`spawn_frontend_args`]'s body, generic over the log sink so a pooled worker
-/// can buffer its own output without a shared `&mut Log`.
+/// can buffer its own output without a shared `&mut Log`. It spawns the one
+/// stream id it is handed after the scan driver selected the target stream set
+/// (the `TargetView` target stream ids handed to `run_frontend_batches`); there
+/// is no per-language selection in the spawn.
 #[allow(clippy::too_many_arguments)]
 fn spawn_frontend_impl<L: SpawnLog>(
     lang: &str,
@@ -1089,7 +1079,9 @@ pub fn spawn_frontend_args(
 }
 
 /// [`spawn_frontend_args`] buffering its log into a [`CapturedLog`] instead of
-/// the shared run log — the pooled batch workers' private sink.
+/// the shared run log — the pooled batch workers' private sink. The workers
+/// call it once per target stream id handed in, with no per-language selection
+/// in this spawn.
 #[allow(clippy::too_many_arguments)]
 fn spawn_frontend_captured(
     lang: &str,
@@ -1124,17 +1116,17 @@ type SpawnOutcome = (
     anyhow::Result<Option<PathBuf>>,
 );
 
-/// Run every language in `languages` through the frontend pool: batches from
-/// [`frontend_batches`] are spawned **concurrently on scoped threads**, each
-/// worker buffering its own log sink and timing its own spawn+run, and each
-/// batch is joined before the next so concurrency is bounded by `bound`.
+/// Run every language in `languages` — the target stream set handed in by the
+/// scan driver — through the frontend pool: batches from [`frontend_batches`]
+/// are spawned **concurrently on scoped threads**, each worker buffering its
+/// own log sink and timing its own spawn+run, and each batch is joined before
+/// the next so concurrency is bounded by `bound`.
 ///
 /// The buffered sinks are replayed into `log` at each join **in `languages`
 /// order** (never completion order), and the returned per-language outcomes
 /// (spool / failure plus each spawn's elapsed time) are likewise in canonical
 /// `languages` order. Every language handed in runs — there is no per-language
-/// or per-file selection here; the caller selects the target stream set through
-/// [`should_spawn_language`] over [`language_bucket`]'s per-stream claim buckets.
+/// or per-file selection here.
 #[allow(clippy::too_many_arguments)]
 pub fn run_frontend_batches(
     languages: &[String],

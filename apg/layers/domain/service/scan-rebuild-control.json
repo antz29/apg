@@ -2,14 +2,9 @@
   "layer": "domain",
   "type": "service",
   "name": "scan-rebuild-control",
-  "body": "The capability that grants a scan operator a from-scratch rebuild: `--force` discards the derived index and targets every present stream, while the fact store and authored source state survive.",
+  "body": "The capability that grants a scan operator a from-scratch rebuild: `--force` discards the derived index, targets every stream in play and rebuilds `db.lbug` from the store, while the fact store and authored source state survive.",
   "properties": {},
   "out": [
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.scan-force-bypasses-reuse-paths",
-      "properties": {}
-    },
     {
       "kind": "driven-by",
       "target": "requirements.requirement.scan-force-discards-derived-artifacts",
@@ -18,6 +13,11 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.scan-force-leaves-authored-and-source-state",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-force-targets-every-stream-in-play",
       "properties": {}
     }
   ],

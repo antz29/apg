@@ -15,7 +15,7 @@
     },
     {
       "kind": "driven-by",
-      "source": "domain.service.skipped-language-reuse",
+      "source": "domain.service.stored-fact-set-assembly",
       "properties": {}
     }
   ]

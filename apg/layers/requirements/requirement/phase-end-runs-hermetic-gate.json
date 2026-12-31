@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "phase-end-runs-hermetic-gate",
-  "body": "The full hermetic gate `scripts/gate.sh --e2e` runs at phase end as the phase's gate task, owned by the gate-owning agent, and a red gate leaves the phase incomplete.",
+  "body": "The full hermetic gate `scripts/gate.sh --e2e` runs at phase end as the phase's `kind=gate` task, owned by the gate-owning agent, and a red gate leaves the phase incomplete.",
   "properties": {
     "feature": "verification-discipline"
   },

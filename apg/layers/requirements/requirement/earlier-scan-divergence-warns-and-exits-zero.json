@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "earlier-scan-divergence-warns-and-exits-zero",
+  "body": "A scan with no failed scanner in this run whose only divergence is a language left stale by an earlier scan warns loudly and exits zero; a non-zero exit is reserved for a scanner that fails in this run.",
+  "properties": {
+    "feature": "scan-write-through-fact-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stale-language-reporting",
+      "properties": {}
+    }
+  ]
+}

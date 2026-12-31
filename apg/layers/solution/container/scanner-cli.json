@@ -516,6 +516,11 @@
       "kind": "contains",
       "target": "solution.component.stale-language-reporting",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.target-stream-spawn",
+      "properties": {}
     }
   ],
   "in": [

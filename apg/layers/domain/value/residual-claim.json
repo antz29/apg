@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "residual-claim",
+  "body": "The residual `misc` stream that claims a file whose language scanner is not installed, leaving that language with no stored record.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.uninstalled-language-claim",
+      "properties": {}
+    }
+  ]
+}

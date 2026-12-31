@@ -595,4 +595,32 @@ mod e2e {
             "package B's file must be emitted (no selection drops it): {file_paths:?}"
         );
     }
+
+    #[test]
+    #[ignore = "e2e tier: spawns the built pyfrontend with --list-globs; run via cargo test-e2e"]
+    fn list_globs_reports_package_version() {
+        let output = std::process::Command::new(frontend_bin())
+            .arg("--list-globs")
+            .env("PATH", "")
+            .output()
+            .expect("spawn pyfrontend");
+        assert!(
+            output.status.success(),
+            "pyfrontend --list-globs failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let claim: serde_json::Value =
+            serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim())
+                .expect("--list-globs emits one JSON object");
+        let version = claim["streams"]
+            .as_array()
+            .and_then(|streams| streams.iter().find(|s| s["language"] == "py"))
+            .and_then(|s| s["version"].as_str())
+            .expect("the py stream carries a version");
+        assert!(
+            !version.is_empty(),
+            "the py stream version must be non-empty"
+        );
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    }
 }

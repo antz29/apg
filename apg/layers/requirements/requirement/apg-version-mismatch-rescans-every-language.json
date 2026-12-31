@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "apg-version-mismatch-rescans-every-language",
-  "body": "An `apg_version` mismatch between a stored record and the running binary targets every language, so an upgrade forces a full re-scan at the next scan.",
+  "body": "An `apg_version` mismatch between a stored record and the running binary targets every language; `apg upgrade` advances the layout and agents alone and performs no scan, leaving the re-scan to the next scan or graph-rebuilding operation.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

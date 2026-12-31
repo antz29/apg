@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -72,6 +73,7 @@ namespace SqlFrontend.Tests
                 ("MySqlDialectRejected", TestMySqlDialectRejected),
                 ("PostgresSerialParses", TestPostgresSerialParses),
                 ("FormatDiagnostic", TestFormatDiagnostic),
+                ("ListGlobsReportsVersion", TestListGlobsReportsVersion),
                 ("ProjectStyle", TestProjectStyle),
                 ("ProjectDefaultSchema", TestProjectDefaultSchema),
                 ("LegacyMembership", TestLegacyMembership),
@@ -214,6 +216,24 @@ namespace SqlFrontend.Tests
         {
             Eq("sql: db/a.sql:3:7: Incorrect syntax", SqlSourceReader.FormatDiagnostic("db/a.sql", 3, 7, "Incorrect syntax"), "format");
             Eq("sql: x.sql:1:2: m", new SqlSourceReader.Diagnostic("x.sql", 1, 2, "m").ToString(), "Diagnostic.ToString");
+        }
+
+        static void TestListGlobsReportsVersion()
+        {
+            var (code, stdout, errors) = RunMain("--list-globs");
+            Eq(0, code, "list-globs exit code");
+            Eq("", errors, "list-globs diagnostics");
+            var streams = ParseLines(stdout).Single().GetProperty("streams").EnumerateArray().ToList();
+            var sql = streams.Single(s => S(s, "language") == "sql");
+            string version = S(sql, "version");
+            Eq(false, string.IsNullOrEmpty(version), "sql version non-empty");
+            Eq("1.0.0", version, "sql version");
+            string asmVersion = typeof(Apg.SqlFrontend.Program).Assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+            // The SDK appends "+<source revision>" build metadata; the reported version is the package version only.
+            int plus = asmVersion.IndexOf('+');
+            if (plus >= 0) asmVersion = asmVersion.Substring(0, plus);
+            Eq(asmVersion, version, "sql version equals assembly informational version");
         }
 
         const string LegacyHead =

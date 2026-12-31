@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "group",
   "name": "release-gate",
-  "body": "The release-gate subdomain: the full `scripts/gate.sh --e2e-full` run over the build steps, the complete end-to-end tier and the opencode-suite boundary e2e, the runner's default pool, and the warm no-op ceiling the human gate sets.",
+  "body": "The release-gate subdomain: the full `scripts/gate.sh --e2e-full` run over the build steps, the complete end-to-end tier and the opencode-suite boundary e2e, the runner's default pool, and the unchanged-tree ceiling the human gate sets.",
   "properties": {
     "attribute": "supporting"
   },
@@ -25,11 +25,6 @@
     {
       "kind": "contains",
       "target": "domain.entity.release-gate-run",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "domain.entity.pinned-scale-warm-noop-acceptance",
       "properties": {}
     },
     {
@@ -70,6 +65,11 @@
     {
       "kind": "contains",
       "target": "domain.entity.test-process-branch-session",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.pinned-scale-unchanged-tree-acceptance",
       "properties": {}
     }
   ],

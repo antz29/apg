@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "fact-store-drops-retired-unit-and-body-tables",
-  "body": "The fact store holds no per-file fact units (`UNITS`, `SCAFFOLDING`, `LANGUAGE_REFS`), no `FileFragment`, `inputs_digest` or `ModuleScaffolding` rows, and no content-addressed `BodyId` bodies or `cache::body` and `cache::gc` collectors.",
+  "body": "The fact store holds no per-file units (`UNITS`, `SCAFFOLDING`, `LANGUAGE_REFS`), no `FileFragment::from_graph`/`from_index` rows, no `inputs_digest` or `ModuleScaffolding`, and no `BodyId` bodies or `cache::body`/`cache::gc` collectors.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

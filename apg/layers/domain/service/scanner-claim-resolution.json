@@ -54,6 +54,26 @@
       "kind": "driven-by",
       "target": "requirements.requirement.duplicate-language-id-is-a-declaration-error",
       "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.uninstalled-language-claim",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.retired-taxonomy-and-delta-code-deleted",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scanner-declares-build-manifest-triggers",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.structural-filename-and-lock-globs",
+      "properties": {}
     }
   ],
   "in": [

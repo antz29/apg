@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "py-list-globs-runtime-output-unverified",
-  "body": "The Python frontend's `--list-globs` claim is compiled with `concat!` and `env!(\"CARGO_PKG_VERSION\")`, but the built `pyfrontend --list-globs` runtime output is not observed by the Python implementer's session (executing the built binary is denied by its shell grant); it is exercised only by the phase gate/build. Limit: the emitted JSON is verified by source only. Upgrade by adding a runtime execution check of the built pyfrontend when the claim output must be guarded.",
+  "body": "The Python frontend's `--list-globs` claim is compiled with `concat!` and `env!(\"CARGO_PKG_VERSION\")`; the runtime `--list-globs` claim output is exercised by the frontend's own e2e version test (`rust.pylib_e2e.e2e.list_globs_reports_package_version`). Limit: the test asserts only the `py` stream's `version` field equality to `env!(\"CARGO_PKG_VERSION\")` — the other claim fields (globs, triggers, residual) are not asserted at runtime, and a version-format change (e.g. build metadata suffix) would require revisiting that equality. Upgrade by extending the runtime check to the full claim or to a release-version stamp if those must be guarded.",
   "properties": {},
   "out": [
     {

@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "pinned-scale-unchanged-tree-acceptance",
+  "body": "The pinned-scale unchanged-tree acceptance scenario: a rescan of the unchanged pinned-scale tree that targets no stream, spawns zero frontends and rebuilds `db.lbug` by the full bulk load from every stored fact set.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.unchanged-tree-wall-ceiling",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.unchanged-tree-wall-figure",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-gate",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.pinned-scale-acceptance",
+      "properties": {}
+    }
+  ]
+}

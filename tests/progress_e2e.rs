@@ -317,8 +317,9 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&repo.root);
     }
 
-    /// The freshness fast path admits no node, so it streams neither the
-    /// start line nor a closing summary.
+    /// The one scan path: an unchanged-tree scan spawns zero frontends yet
+    /// streams the same progress as every scan — the start line, one symbol
+    /// per node and the closing summary — with no fast-path line.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary through a pty); run via cargo test-e2e"]
     fn fresh_fast_path_is_progress_silent() {
@@ -328,28 +329,49 @@ mod e2e {
         assert!(first.status.success(), "cold scan failed: {first_stderr}");
         let out = pty_output(&repo.root, &["scan", "."]);
         let stream = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(out.status.success(), "fast-path run failed: {stream}");
+        assert!(out.status.success(), "unchanged-tree run failed: {stream}");
         assert!(
-            stream.contains("fast-path"),
-            "the unchanged tree must take the fast path: {stream}"
+            !stream.contains("fast-path"),
+            "the unchanged-tree scan must print no fast-path line: {stream}"
         );
         assert!(
             !stream.contains("[scan] running"),
-            "the fast path must spawn no frontend: {stream}"
+            "the unchanged tree must spawn no frontend: {stream}"
         );
         assert!(
-            !stream.contains(START_LINE),
-            "the fast path must print no start line: {stream}"
+            stream.contains(START_LINE),
+            "the unchanged-tree scan must print the start line: {stream}"
         );
+        let summary = parse_summary(&stream);
+        let line = summary_line(&stream).expect("summary line");
+        let streamed = &stream[..stream.find(line).expect("summary offset")];
+        let graph = graph_counts(&repo.root);
         for (symbol, label) in KINDS {
-            assert!(
-                !stream.contains(symbol),
-                "the fast path must print no {label} symbol: {stream}"
+            assert_eq!(
+                streamed.matches(symbol).count(),
+                graph.kind(label),
+                "one {label} symbol per {label} node: {stream}"
+            );
+            assert_eq!(
+                summary.kind(label),
+                graph.kind(label),
+                "the summary's {label} count must agree with the graph: {stream}"
             );
         }
-        assert!(
-            summary_line(&stream).is_none(),
-            "the fast path must print no summary: {stream}"
+        let graph_languages: BTreeMap<&str, usize> = graph
+            .languages
+            .iter()
+            .map(|(language, count)| (language.as_str(), *count))
+            .collect();
+        let summary_languages: BTreeMap<&str, usize> = summary
+            .languages
+            .iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(language, count)| (language.as_str(), *count))
+            .collect();
+        assert_eq!(
+            summary_languages, graph_languages,
+            "the summary's per-language counts must agree with the graph: {stream}"
         );
         let _ = std::fs::remove_dir_all(&repo.root);
     }

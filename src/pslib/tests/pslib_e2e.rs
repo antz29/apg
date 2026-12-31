@@ -2461,4 +2461,20 @@ mod e2e {
         let late = json!({"type": "function", "parent": ".z_next.ps1", "name": "Late", "path": "z_next.ps1"});
         assert!(others.contains(&late.to_string()), "{others:#?}");
     }
+
+    #[test]
+    #[ignore = "e2e tier: spawns the built psfrontend with --list-globs; run via cargo test-e2e"]
+    fn list_globs_reports_package_version() {
+        let run = psfrontend(&["--list-globs"]);
+        assert!(run.ok, "{:?}", run.stderr);
+        let recs = records(&run.stdout);
+        let stream = recs
+            .iter()
+            .flat_map(|r| r["streams"].as_array().expect("streams").iter())
+            .find(|s| s["language"] == "ps")
+            .expect("ps claim");
+        let version = stream["version"].as_str().expect("version");
+        assert!(!version.is_empty());
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    }
 }

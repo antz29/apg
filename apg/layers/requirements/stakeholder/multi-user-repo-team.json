@@ -52,11 +52,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.scan-reads-the-previous-database-first",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.spec-only-merge-leaves-main-db-stale",
       "properties": {}
     },
@@ -92,11 +87,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.reused-fact-set-reproduces-every-node",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.language-record-carries-version-triple-and-file-map",
       "properties": {}
     },
@@ -108,6 +98,66 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.successful-scanner-writes-record-and-facts-in-one-transaction",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stored-fact-set-reproduces-every-node",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.absolute-paths-at-tool-boundary",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cpp-module-identity-atomicity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cpp-module-path-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cpp-root-module-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.frontend-rooting-from-repo-base",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.java-default-package-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.python-namespace-package-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.repo-relative-file-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.rust-multitarget-crate-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.fast-project-start",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.no-self-ingestion",
       "properties": {}
     }
   ],

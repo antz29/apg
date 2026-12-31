@@ -743,7 +743,15 @@ mod unit {
                 Some(0),
                 "stream {id} must declare no triggers"
             );
-            assert_eq!(stream["version"], env!("CARGO_PKG_VERSION"));
+            let version = stream["version"]
+                .as_str()
+                .unwrap_or_else(|| panic!("stream {id} version must be a string"));
+            assert!(!version.is_empty(), "stream {id} version must be non-empty");
+            assert!(
+                version != "(devel)" && version != "0.0.0-dev",
+                "stream {id} version must not be a placeholder: {version}"
+            );
+            assert_eq!(version, env!("CARGO_PKG_VERSION"), "stream {id} version");
             assert_eq!(stream["direct-child"], false, "stream {id} direct-child");
         }
         assert_eq!(

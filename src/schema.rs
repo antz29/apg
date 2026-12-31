@@ -101,7 +101,7 @@ pub enum Record {
     /// `content_key` is the **content-identity** half of that state (win A):
     /// a digest over the working tree + index + untracked file *content*, never
     /// mtime. It is absent on a pre-hardening record, in which case freshness
-    /// cannot be verified (the fast-path/gate treats the DB as stale).
+    /// cannot be verified (the freshness gate treats the DB as stale).
     ScanMeta {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git_sha: Option<String>,

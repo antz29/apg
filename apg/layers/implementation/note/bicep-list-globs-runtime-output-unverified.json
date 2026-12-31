@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "bicep-list-globs-runtime-output-unverified",
-  "body": "The Bicep frontend's `--list-globs` claim is emitted with `concat!` and `env!(\"CARGO_PKG_VERSION\")`, but the built `bicepfrontend --list-globs` runtime output is not exercised — shell execution of the built binary is refused by the shell grant — so the emitted JSON is verified by compile/source inspection and the sibling py/cobol/ps/terraform pattern only. Upgrade by invoking `bicepfrontend --list-globs` in an e2e test or under an execution grant when the claim output must be guarded.",
+  "body": "The Bicep frontend's `--list-globs` claim is emitted with `concat!` and `env!(\"CARGO_PKG_VERSION\")`; the runtime `--list-globs` claim output is exercised by the frontend's own e2e version test (`rust.biceplib_e2e.e2e.list_globs_reports_package_version`). Limit: the test asserts only the `bicep` stream's `version` field equality to `env!(\"CARGO_PKG_VERSION\")` — the other claim fields (globs, triggers, residual) are not asserted at runtime, and a version-format change would require revisiting that equality. Upgrade by extending the runtime check to the full claim if those must be guarded.",
   "properties": {},
   "out": [
     {

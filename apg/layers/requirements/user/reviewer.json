@@ -109,6 +109,36 @@
       "kind": "requires",
       "target": "requirements.requirement.plan-task-feedback-sha-tracks-its-definition",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.reviewer-reviews-the-phase-under-review",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.rename-prunes-feedback-on-the-old-fqn",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.review-list-shows-orphaned-feedback",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-prunes-only-a-departed-target",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.target-removal-deletes-its-feedback",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.unresolved-feedback-blocks-verify",
+      "properties": {}
     }
   ],
   "in": []

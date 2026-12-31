@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "per-phase-spawn-set-follows-the-targets",
-  "body": "On a changed-tree scan, one spawn round hands the frontend pool only the installed frontends whose language owns a target in the target set, the changed languages plus removed files, and each targeted language re-emits its whole stream.",
+  "body": "On a changed-tree scan, one spawn round hands the pool only installed frontends whose language owns a target — changed, added or removed file, trigger, record mismatch, or no record — and each targeted language re-emits its whole stream.",
   "properties": {
     "feature": "scan-spawn-changed-languages"
   },

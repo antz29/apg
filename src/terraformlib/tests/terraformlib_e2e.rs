@@ -194,6 +194,23 @@ mod e2e {
     use super::*;
 
     #[test]
+    #[ignore = "e2e tier: spawns the built terraformfrontend with --list-globs; run via cargo test-e2e"]
+    fn list_globs_reports_package_version() {
+        let run = tf(&["--list-globs"]);
+        assert!(run.ok, "{:?}", run.stderr);
+        let recs = records(&run.stdout);
+        assert_eq!(recs.len(), 1, "{}", run.stdout);
+        let streams = recs[0]["streams"].as_array().expect("streams array");
+        let terraform = streams
+            .iter()
+            .find(|s| s["language"] == "terraform")
+            .expect("terraform stream");
+        let version = terraform["version"].as_str().expect("version string");
+        assert!(!version.is_empty());
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
     #[ignore = "e2e tier: real filesystem and process; run via cargo test-e2e"]
     fn tree_emits_modules_files_structs_and_edges() {
         let dir = Scratch::new("tree");

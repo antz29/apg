@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "first-or-forced-scan-spawns-present-languages",
-  "body": "A first run or a `--force` run spawns the installed frontends whose language has a present file in the tree, and spawns none whose language has no present file.",
+  "body": "A first run spawns the installed frontends whose language has a present file in the tree and none whose language has neither a present file nor a stored record; a forced run targets every stream in play.",
   "properties": {
     "feature": "scan-spawn-changed-languages"
   },

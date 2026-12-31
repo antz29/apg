@@ -9,6 +9,7 @@
     <PublishReadyToRun>true</PublishReadyToRun>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <AssemblyName>csharpfrontend</AssemblyName>
+    <Version>0.0.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

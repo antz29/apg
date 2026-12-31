@@ -32,11 +32,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.config-ignore-change-invalidates-recorded-reuse",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.config-ignore-drops-tracked-paths",
       "properties": {}
     },
@@ -48,11 +43,6 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.config-ignore-key-is-additive",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.scan-runs-every-installed-frontend",
       "properties": {}
     },
     {
@@ -127,11 +117,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.warm-unchanged-scan-stays-within-budget",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.dangling-code-edge-scan-diagnostic",
       "properties": {}
     },
@@ -153,11 +138,6 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.per-phase-spawn-set-follows-the-targets",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.skipped-language-facts-survive-from-the-store",
       "properties": {}
     },
     {
@@ -293,6 +273,86 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.duplicate-language-id-is-a-declaration-error",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-row-reflects-current-git-state",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.every-scan-runs-the-one-scan-path",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-history-row-records-run-outcome",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.target-streams-grouped-by-scanner-artifact",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stored-language-with-no-current-file-targets-and-clears",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.non-git-scan-uses-tree-walk-and-no-store",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.retired-cache-keys-and-fact-set-views-deleted",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.fact-store-holds-no-per-worktree-tables",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-progress-node-count-completeness",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bounded-per-file-scanner-emission-deferred",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.unchanged-tree-scan-rebuilds-from-store",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.earlier-scan-divergence-warns-and-exits-zero",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.structural-filename-and-lock-globs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-spawns-only-targeted-installed-frontends",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.config-ignore-change-invalidates-stored-file-map",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.skipped-language-facts-remain-stored",
       "properties": {}
     }
   ],

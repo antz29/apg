@@ -83,16 +83,17 @@ const args = process.argv.slice(2);
 // `--list-globs` declares this frontend's source-extension claim as one JSON
 // object on stdout, before any directory/scan requirement.
 if (args.length === 1 && args[0] === "--list-globs") {
-  // The manifest is staged beside the scanner; a missing/unreadable one falls
-  // back to the empty version.
-  let version = "";
+  // The manifest is staged beside the scanner; a missing/unreadable one or a
+  // non-string/empty version falls back to the non-placeholder default.
+  let version = "0.0.0-dev";
   try {
     const manifest = JSON.parse(
       fs.readFileSync(path.join(import.meta.dirname, "package.json"), "utf8"),
     );
-    if (typeof manifest.version === "string") version = manifest.version;
+    if (typeof manifest.version === "string" && manifest.version.length > 0)
+      version = manifest.version;
   } catch {
-    // empty fallback
+    // default fallback
   }
   process.stdout.write(
     JSON.stringify({

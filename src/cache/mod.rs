@@ -5,8 +5,9 @@
 //!
 //! 1. [`Manifest`] — the snapshot `path -> git blob OID` file-map builder of a
 //!    checkout's working tree ([`Manifest::build`] / [`Manifest::from_status`]).
-//!    Delta/reuse decisions compare blob OIDs, never mtime: touching a file
-//!    without changing a byte keeps the same OID; a byte edit changes the OID.
+//!    The blob OID is the manifest's content identity, never mtime: touching a
+//!    file without changing a byte keeps the same OID; a byte edit changes the
+//!    OID.
 //!    The OID is git's own blob hash of the working-tree bytes
 //!    ([`git2::Oid::hash_object`]), so the manifest is exactly the git content
 //!    identity of the tree.

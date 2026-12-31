@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "spawned-language-ids",
-  "body": "The stream ids a scan targets from the declared claims and stored records, or the present-file streams on a first or forced scan.",
+  "body": "The stream ids a scan targets from the declared claims and stored records: a first scan's present-file streams and every stream in play on a forced scan.",
   "properties": {},
   "out": [],
   "in": [

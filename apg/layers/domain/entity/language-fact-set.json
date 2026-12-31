@@ -20,13 +20,13 @@
       "properties": {}
     },
     {
-      "kind": "reads",
-      "source": "domain.service.language-fact-set-reuse",
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
       "properties": {}
     },
     {
-      "kind": "contains",
-      "source": "domain.group.store-assembly",
+      "kind": "reads",
+      "source": "domain.service.language-fact-set-skip",
       "properties": {}
     }
   ]

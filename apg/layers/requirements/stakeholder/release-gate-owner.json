@@ -24,6 +24,11 @@
       "kind": "requires",
       "target": "requirements.requirement.pre-merge-runs-full-e2e-gate",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.pre-plan-rfc-verification-gate",
+      "properties": {}
     }
   ],
   "in": []

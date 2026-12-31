@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "ts-package-version-fixed-zero-literal",
-  "body": "`src/tslib/package.json` carries `version` `0.0.0`, a fixed literal mirroring the frontend crates' package version, so the TypeScript frontend's `--list-globs` claim reports `0.0.0` regardless of the release. Limit: the TS stream's `scanner_version` never changes across releases and the version arm never re-targets it. Upgrade when the release version must flow into the TS scanner at build time (e.g. `build.rs` injection or sync with `CARGO_PKG_VERSION`).",
+  "body": "The TypeScript frontend's `--list-globs` claim reports the staged `src/tslib/package.json` `version` (`0.0.0`, bumpable per scanner) when the manifest's `version` is a non-empty string, falling back to `0.0.0-dev` when the manifest is missing or unreadable or its `version` is not a non-empty string. Limit: the manifest version is a source-side literal not derived from `CARGO_PKG_VERSION`, so a release must bump `src/tslib/package.json` to flow into the claim. Upgrade by wiring a build-time injection if the release version must flow into the TS scanner automatically.",
   "properties": {},
   "out": [
     {

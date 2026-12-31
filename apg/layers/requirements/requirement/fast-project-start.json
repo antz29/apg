@@ -22,6 +22,11 @@
       "kind": "driven-by",
       "source": "domain.service.cli-session-project-lifecycle",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.multi-user-repo-team",
+      "properties": {}
     }
   ]
 }

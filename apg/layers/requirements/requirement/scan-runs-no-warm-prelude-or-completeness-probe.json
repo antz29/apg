@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-runs-no-warm-prelude-or-completeness-probe",
-  "body": "A scan's only cache decision is the per-stream file-map and record check: it runs no warm prelude, reuse-candidate list, fact-set completeness probe, or delta computation.",
+  "body": "A scan's only cache decision is the per-stream file-map, record and trigger check: it runs no warm prelude, reuse-candidate list, fact-set completeness probe, or delta computation.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

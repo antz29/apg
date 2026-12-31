@@ -29,6 +29,26 @@
       "kind": "reads",
       "target": "domain.entity.language-record",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.config-ignore-change-invalidates-stored-file-map",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.non-git-scan-uses-tree-walk-and-no-store",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.retired-taxonomy-and-delta-code-deleted",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stored-language-with-no-current-file-targets-and-clears",
+      "properties": {}
     }
   ],
   "in": [

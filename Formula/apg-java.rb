@@ -37,6 +37,7 @@ class ApgJava < Formula
            # the build JDK's internals out of the artifact.
            "--release", "21",
            *sources
+    File.write("java-classes/apg-java-version.txt", version)
     (share/"apg/frontends").install "java-classes"
   end
 

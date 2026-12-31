@@ -161,6 +161,61 @@
       "kind": "contains",
       "target": "requirements.requirement.duplicate-language-id-is-a-declaration-error",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.every-scan-runs-the-one-scan-path",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.scan-history-row-records-run-outcome",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.target-streams-grouped-by-scanner-artifact",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.stored-language-with-no-current-file-targets-and-clears",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.non-git-scan-uses-tree-walk-and-no-store",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.scan-row-reflects-current-git-state",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.retired-taxonomy-and-delta-code-deleted",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.retired-cache-keys-and-fact-set-views-deleted",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.fact-store-holds-no-per-worktree-tables",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bounded-per-file-scanner-emission-deferred",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.scanner-declares-build-manifest-triggers",
+      "properties": {}
     }
   ],
   "in": [

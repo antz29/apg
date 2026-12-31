@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "rfc-deletion-statements-are-requirement-level",
+  "body": "RFC §12 deletions are recorded as requirement-level statements naming the deleted symbols, the deliberate convention the §21 deletion-coverage rule requires, so the requirements tier's negative phrasing is the documented exception.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

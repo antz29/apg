@@ -27,13 +27,29 @@ pub fn temp_dir() -> PathBuf {
     std::env::temp_dir().join(format!("apg-load-{}-{nanos}", std::process::id()))
 }
 
+/// The scan-level history row's outcome derived from the successful target
+/// stream runs and the failed streams: `success` naming the successful runs
+/// when no stream failed, otherwise the failed stream names in scan order.
+pub fn scan_history_outcome(successful: &[String], failed: &[String]) -> String {
+    if !failed.is_empty() {
+        return failed.join(", ");
+    }
+    if successful.is_empty() {
+        "success".to_string()
+    } else {
+        format!("success: {}", successful.join(", "))
+    }
+}
+
 /// `apg scan [dir] [options]`: the write-through scan driver. It enumerates
 /// every installed scanner's `--list-globs` claim, validates the claims, builds
-/// the filtered snapshot and the pure `TargetView`, spawns only target streams
-/// through the pool, writes each clean stream's record and standard fact set
-/// through `FactStore::replace_language` in one transaction, warns on stale
-/// streams, prunes feedback whose target departed the base tree, and runs the
-/// store-driven pipeline (which writes the derived `db.lbug` and
+/// the filtered snapshot and the pure `TargetView`, clears stored streams no
+/// installed scanner declares, spawns only target streams through the pool,
+/// writes each clean stream's record and standard fact set through
+/// `FactStore::replace_language_with_identity_base` in one transaction, records
+/// the scan-level history row, warns on stale streams, prunes feedback whose
+/// target departed the base tree, and runs the store-driven pipeline (which
+/// full-loads the derived `db.lbug` from every stored fact set and
 /// `apg-frontend.log` into the project's `.apg` directory). A `scan_meta`
 /// control record carries the git state the scan ran under (recorded as the
 /// DB's `Scan` row).
@@ -122,10 +138,10 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     let _probe_guard = git::ScanProbeGuard::install(git::IgnoreProbe::new(&identity_base));
 
     // The ONE recursion-enabled git status capture for the whole scan: taken
-    // here, before the freshness probe, it feeds the git state below (the
-    // freshness/content-key fold and the scan_meta record) and the filtered
-    // snapshot later, so a successful scan path never walks git status twice.
-    // `git::git_state` remains the standalone reference.
+    // here, it feeds the git state below (the content-key fold and the
+    // scan_meta record) and the filtered snapshot later, so a successful scan
+    // path never walks git status twice. `git::git_state` remains the standalone
+    // reference.
     let status_repo = git2::Repository::discover(&project_dir).ok();
     let status_sha = status_repo.as_ref().and_then(crate::git::state::head_sha);
     let status_collection = status_repo
@@ -205,10 +221,10 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // the live session through the session channel before taking `specs.lock`
     // (discover, or lazily start it via `session::request` with a cheap query,
     // taking and dropping `session.lock` with no `specs.lock` held), then holds
-    // `specs.lock` across the whole body — the fast path included — so an
-    // in-flight durable write's critical section (node files, commit,
-    // projection) closes first and a staleness-gated reader (plan verify, a
-    // mutation) waits for this rebuild instead of judging a half-rebuilt DB. A
+    // `specs.lock` across the whole body so an in-flight durable write's
+    // critical section (node files, commit, projection) closes first and a
+    // staleness-gated reader (plan verify, a mutation) waits for this rebuild
+    // instead of judging a half-rebuilt DB. A
     // direct `LockOrderRefusal` from a read inside the body (the pipeline's
     // `rebuild-scan` request included) drops `specs.lock`, re-ensures the
     // session and re-runs the body from the top. A first scan (no `db.lbug`),
@@ -235,44 +251,19 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
 
         let mut log = Log::new();
         log.ln(&format!("Project: {}", project_dir.display()));
-        // Staleness of the pre-scan DB vs the tree (STALE/FRESH/N-A): the scan is
-        // whole-base, so there is no module selection to compare.
-        log.ln(&git::staleness_line(&apg_root, &git_state));
         if force {
             log.ln("[scan] forced rebuild (--force) — full scan");
         }
 
         // `--force` is a TRUE REBUILD: discard the derived index through the ONE
-        // shared deletion mechanism, so the freshness fast path below cannot reuse
-        // the old DB and finds no database.
-        // Run after the verdict above, which is therefore the honest pre-force
-        // state, and before the fast-path probe. The shared fact store
-        // (`<git-common-dir>/apg`, holding `facts.db` and the `facts.lock` writer
-        // gate) lives outside `.trans` and is never removed here; `apg/layers/**`
-        // and the scanned sources are never touched.
+        // shared deletion mechanism, so no stale `db.lbug` survives to the full
+        // bulk load below. The shared fact store (`<git-common-dir>/apg`, holding
+        // `facts.db` and the `facts.lock` writer gate) lives outside `.trans` and
+        // is never removed here; `apg/layers/**` and the scanned sources are
+        // never touched.
         if force {
             session::discard_derived_index(&trans_dir);
         }
-
-        // The fast path (scan-freshness): when the pre-scan DB's recorded content
-        // identity matches the tree exactly, the existing DB is reusable and every
-        // language frontend is skipped — reuse the DB and return BEFORE any
-        // frontend spawn or DB rebuild. The predicate is content identity (never
-        // mtime) and is the same rule `is_stale`/`staleness_line` use, so the
-        // printed verdict and the fast-path decision can never disagree. The gate
-        // additionally requires that no stored stream record diverges: an
-        // unchanged tree whose stored stream record differs (a failed scanner's
-        // old `file_map`, a scanner/apg version or config digest mismatch, a
-        // trigger change) targets that stream and retries it rather than
-        // short-circuiting. The divergence gate needs the claims, the filtered
-        // snapshot and the store records, so they are computed before the
-        // fast-path decision and reused by the write-through path below. A stale
-        // tree falls through to the full pipeline below, and a `--force` scan has
-        // already discarded the DB, so the force override always rebuilds.
-        let fresh = matches!(
-            git::freshness_differences_with_result(&apg_root, &git_state)?,
-            git::FreshnessSnapshot::Fresh { .. }
-        );
 
         let available = available_languages();
 
@@ -342,14 +333,28 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
 
         // Every stored stream's record metadata: the targeting view's stored
         // half and the feedback prune's previous-emission baseline. The fact
-        // sets stay unread here — they are read below, after the fast-path
-        // check and before any frontend write, only for the streams whose
-        // stored file map lost a path — so the unchanged-tree fast path pays
-        // no fact deserialization.
-        let stored: Vec<(String, cache::LanguageRecord)> = match store.as_ref() {
+        // sets stay unread here — they are read below, before any frontend
+        // write, only for the streams whose stored file map lost a path.
+        let mut stored: Vec<(String, cache::LanguageRecord)> = match store.as_ref() {
             Some(store) => store.language_record_metas()?,
             None => Vec::new(),
         };
+        // Stored streams no installed scanner declares are cleared from the
+        // shared store — record, fact set and identity base — so they cannot
+        // assemble into the graph; the local snapshot drops them too.
+        let stored_ids: Vec<String> = stored
+            .iter()
+            .map(|(language, _)| language.clone())
+            .collect();
+        let undeclared: BTreeSet<String> = targeting::undeclared_streams(&stored_ids, &claims)
+            .into_iter()
+            .collect();
+        if let Some(store) = store.as_ref() {
+            for language in &undeclared {
+                store.remove_language(language)?;
+            }
+        }
+        stored.retain(|(language, _)| !undeclared.contains(language));
         let mut target_records: BTreeMap<String, targeting::TargetRecord> = BTreeMap::new();
         let mut stored_snapshot: BTreeMap<String, snapshot::StoredRecord> = BTreeMap::new();
         for (language, record) in &stored {
@@ -401,35 +406,19 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             config_digests,
         };
         if force {
-            // `--force` bypasses reuse: mark the stored baseline version-stale so
-            // every in-play stream targets, present files and stored-only streams
-            // alike.
+            // `--force` targets every in-play stream: mark the stored baseline
+            // version-stale so every in-play stream targets, present files and
+            // stored-only streams alike.
             view.apg_version = format!("{}+force", view.apg_version);
         }
         let selected = view.target_streams_with(&stream_maps);
-
-        // Take the fast-path return only when the tree is fresh AND no stream in
-        // play targets on a diverging stored record.
-        if fresh && selected.is_empty() {
-            log.ln(
-                "[scan] fast-path: tree unchanged since the recorded scan — reusing db.lbug (frontends skipped)",
-            );
-            // The whole-tree fast path runs no frontend and
-            // rebuilds nothing, so all the elapsed time is startup/overhead and the
-            // frontend phase is reported `frontend-skipped` (with ingest-assembly
-            // and db-load at zero, every phase key still present).
-            timing.record(timing::Phase::Startup, scan_start.elapsed());
-            timing.mark_frontend_skipped();
-            emit_timing(&mut log, &timing);
-            return Ok(());
-        }
 
         // The prune of `global.constraint.feedback-follows-its-target`: removed
         // paths are the stored file-map entries the current snapshot no longer
         // holds, and the previous-emission baseline of the streams whose stored
         // file map lost one is read here — before any frontend write replaces a
-        // stream's facts wholesale. An unchanged tree loses no path (the fast
-        // path above already returned), so no fact set is read for it.
+        // stream's facts wholesale. An unchanged tree loses no path, so no fact
+        // set is read for it.
         let mut removed_paths: BTreeSet<String> = BTreeSet::new();
         for (_language, record) in &stored {
             for path in record.file_map.keys() {
@@ -554,6 +543,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         std::fs::create_dir_all(&tmp).unwrap();
         let multi = languages.len() > 1;
         let mut failed: Vec<String> = Vec::new();
+        let mut successful: Vec<String> = Vec::new();
         // The pool's concurrency bound.
         let frontend_bound = frontend_pool_bound_from_env();
         let scanned_at = git::now_iso8601();
@@ -657,10 +647,25 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                     });
                     fallback_records.extend(facts);
                 }
+                successful.push(lang);
             }
         }
         // The frontend phase covers the whole spawn round.
         timing.record(timing::Phase::Frontend, frontend_start.elapsed());
+
+        // The scan-level history row: the scan's id, time and outcome (its
+        // successful target stream runs, or the failed stream names).
+        if let Some(store) = store.as_ref() {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0);
+            store.record_scan_history(&cache::ScanHistoryRow {
+                scan_id: format!("{scanned_at}-{nanos:020}"),
+                scanned_at: scanned_at.clone(),
+                outcome: scan_history_outcome(&successful, &failed),
+            })?;
+        }
 
         // Divergence check: every stream in play whose stored record differs from
         // the current snapshot (version triple, file map or trigger coverage) is
@@ -803,11 +808,10 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         let records = std::iter::once(scan_meta).chain(fallback_records);
 
         timing.add(timing::Phase::IngestAssembly, assembly_start.elapsed());
-        // The live progress stream belongs to the tree-scanning
-        // path, so the emitter exists only past the fast-path return above —
-        // a fresh tree admits no node and prints no start line or summary. It
-        // writes to stderr alone (never `apg-frontend.log`), gated on stderr being
-        // a terminal and the run carrying no `--no-progress`.
+        // The live progress stream: the start line, one symbol per admitted
+        // node and the closing summary. It writes to stderr alone (never
+        // `apg-frontend.log`), gated on stderr being a terminal and the run
+        // carrying no `--no-progress`.
         let gate = std::io::stderr().is_terminal() && !no_progress;
         let mut stderr = std::io::stderr();
         let mut progress = progress::Progress::new(gate, &mut stderr);
@@ -864,3 +868,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         Ok(())
     })
 }
+
+#[cfg(test)]
+mod tests;

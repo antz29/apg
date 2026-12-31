@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "fact-store",
-  "body": "The repository-wide redb fact store at `<git-common-dir>/apg/facts.db`: per stream a record and its current standard fact set, the one-transaction replacement, the format-version integrity check on open, and the bounded writer wait.",
+  "body": "The shared redb fact store at `<git-common-dir>/apg/facts.db`: per stream a record and standard fact set replaced in one transaction, a scan-history row of id, time and outcome, a format-version check on open, and a bounded writer wait.",
   "properties": {},
   "out": [
     {
@@ -46,11 +46,6 @@
       "properties": {}
     },
     {
-      "kind": "realises",
-      "target": "domain.service.skipped-language-reuse",
-      "properties": {}
-    },
-    {
       "kind": "implemented-by",
       "target": "rust.apg.cache",
       "properties": {}
@@ -88,6 +83,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.cache.factstore.FactStore.language_records",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.stored-fact-set-assembly",
       "properties": {}
     }
   ],

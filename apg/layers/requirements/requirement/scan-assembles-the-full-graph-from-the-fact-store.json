@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-assembles-the-full-graph-from-the-fact-store",
-  "body": "A scan assembles the full graph from the fact store — all current language fact sets plus the authored rows of `apg/layers/**` — and rebuilds `db.lbug` by the full bulk load.",
+  "body": "A scan assembles the full graph from the fact store, runs the unchanged `cleanup` (`src/cleanup.rs`), the authored-spec tail and `finalize_graph`, and rebuilds `db.lbug` by the full bulk load from stored language fact sets and `apg/layers/**`.",
   "properties": {
     "feature": "scan-full-load-from-store"
   },

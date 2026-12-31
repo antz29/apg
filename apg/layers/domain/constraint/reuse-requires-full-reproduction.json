@@ -1,9 +1,0 @@
-{
-  "layer": "domain",
-  "type": "constraint",
-  "name": "reuse-requires-full-reproduction",
-  "body": "A stream's stored fact set is used as-is only when its stored file map equals the current filtered file map and its record matches the running apg version, declared scanner version and config digest.",
-  "properties": {},
-  "out": [],
-  "in": []
-}

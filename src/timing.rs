@@ -5,9 +5,12 @@
 //! **ingest-assembly**, **db-load** — and reports them first-class: a human
 //! `[timing]` log line plus a machine-readable `[timing-json]` line, so
 //! incremental gains can be measured against the recorded full-scan baseline.
-//! On the freshness fast-path the language frontends never run, so the
-//! frontend phase is reported with the `frontend-skipped` marker while all four
-//! phase keys stay present.
+//! On the one write-through scan path an unchanged tree spawns zero frontends
+//! and still rebuilds `db.lbug` from the stored fact sets; a zero-target scan
+//! prints no `frontend-skipped` marker and all four phase keys stay present.
+//! The marker is appended to the human line only when a report's
+//! `frontend_skipped` flag is set — a report parsed from a machine line whose
+//! `frontend_skipped` was true; the one scan path never sets the flag.
 //!
 //! The four phase keys are always in the report (structurally, an array indexed
 //! by [`Phase`]), so "a scan prints each phase's duration" holds on every path
@@ -19,8 +22,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Phase {
     /// Argument parsing, git state, version gate, layout, incremental
-    /// preparation — everything before the first frontend spawn (or before the
-    /// fast-path verdict).
+    /// preparation — everything before the first frontend spawn.
     Startup,
     /// The per-language frontend spawn loop.
     Frontend,
@@ -68,14 +70,18 @@ pub(crate) const HUMAN_PREFIX: &str = "[timing]";
 /// The machine-readable report line's prefix (the JSON object follows it).
 pub const MACHINE_PREFIX: &str = "[timing-json] ";
 
-/// The `frontend-skipped` marker appended to the human line when the frontend
-/// phase never ran (the whole-tree freshness fast-path).
+/// The `frontend-skipped` marker appended to the human line only when the
+/// report's `frontend_skipped` flag is set — a report parsed from a machine
+/// line whose `frontend_skipped` was true; the one scan path never sets the
+/// flag, so a zero-target scan prints no marker.
 pub(crate) const FRONTEND_SKIPPED_MARKER: &str = "frontend-skipped";
 
 /// A per-phase timing report for one scan. Every phase has a duration (zero
-/// when it did no work) and the frontend phase additionally carries a
-/// `frontend-skipped` flag so a fast path is distinguishable from a genuinely
-/// instant frontend run.
+/// when it did no work). The `frontend-skipped` flag is set only for a report
+/// parsed via [`TimingReport::from_machine_line`] whose `frontend_skipped`
+/// field was true, and the one scan path never sets it — a zero-target scan
+/// records the Frontend phase with all four keys present and leaves
+/// `frontend_skipped` false (no `frontend-skipped` marker).
 ///
 /// The frontend phase also carries one entry per frontend that ran — the
 /// language id and that frontend's own elapsed spawn time — in the order the
@@ -111,21 +117,28 @@ impl TimingReport {
         self.durations[phase.index()]
     }
 
-    /// Marks the frontend phase `frontend-skipped` (the whole-tree freshness
-    /// fast-path ran no frontend).
+    /// Sets the `frontend-skipped` flag on this report. The one scan path never
+    /// calls this, so a zero-target scan leaves the flag false; the flag is
+    /// set only by [`TimingReport::from_machine_line`] when a parsed machine
+    /// line carried `frontend_skipped: true`.
     pub(crate) fn mark_frontend_skipped(&mut self) {
         self.frontend_skipped = true;
     }
 
-    /// Whether the frontend phase was skipped this scan.
+    /// Returns the `frontend_skipped` flag parsed from a machine line's
+    /// `frontend_skipped` field via [`TimingReport::from_machine_line`]; the
+    /// one scan path never sets it.
     pub fn frontend_skipped(&self) -> bool {
         self.frontend_skipped
     }
 
     /// The human log line: `[timing] startup=<s>s frontend=<s>s
     /// ingest-assembly=<s>s db-load=<s>s`, with the `frontend-skipped` marker
-    /// appended when the frontends never ran. All four phase keys are always
-    /// present.
+    /// appended only when the report's `frontend_skipped` flag is set — a
+    /// report parsed via [`TimingReport::from_machine_line`] whose
+    /// `frontend_skipped` field was true; the one scan path never sets the
+    /// flag, so a zero-target scan prints no marker. All four phase keys are
+    /// always present.
     pub(crate) fn human_line(&self) -> String {
         let mut line = String::from(HUMAN_PREFIX);
         for phase in Phase::ALL {

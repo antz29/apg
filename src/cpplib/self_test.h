@@ -1,6 +1,9 @@
 #pragma once
 
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -43,6 +46,58 @@ static int run_self_test() {
         fprintf(stderr, "%s: %s\n", ok ? "ok  " : "FAIL", what.c_str());
         if (!ok) failures++;
     };
+
+    // The build define carries the scanner's reported version, and the running
+    // executable's --list-globs must echo it.
+#ifdef APG_FRONTEND_VERSION
+    const std::string build_version = APG_FRONTEND_VERSION;
+    check(true, "APG_FRONTEND_VERSION is defined");
+#else
+    const std::string build_version;
+    check(false, "APG_FRONTEND_VERSION is defined");
+#endif
+    check(!build_version.empty(), "APG_FRONTEND_VERSION is non-empty");
+    check(build_version != "(devel)" && build_version != "0.0.0-dev",
+        "APG_FRONTEND_VERSION is not a placeholder");
+
+    std::vector<char> exe_buf(4096);
+    std::string exe_path;
+#ifdef __APPLE__
+    uint32_t exe_size = static_cast<uint32_t>(exe_buf.size());
+    if (_NSGetExecutablePath(exe_buf.data(), &exe_size) != 0) {
+        exe_buf.resize(exe_size);
+        if (_NSGetExecutablePath(exe_buf.data(), &exe_size) != 0)
+            exe_buf.clear();
+    }
+    if (!exe_buf.empty()) exe_path = exe_buf.data();
+#elif defined(__linux__)
+    for (;;) {
+        ssize_t n = readlink("/proc/self/exe", exe_buf.data(), exe_buf.size());
+        if (n <= 0) break;
+        if (static_cast<size_t>(n) < exe_buf.size()) {
+            exe_path.assign(exe_buf.data(), static_cast<size_t>(n));
+            break;
+        }
+        exe_buf.resize(exe_buf.size() * 2);
+    }
+#endif
+    std::string quoted_exe;
+    for (char c : exe_path) {
+        if (c == '\'') quoted_exe += "'\\''";
+        else quoted_exe += c;
+    }
+    std::string list_globs_out;
+    if (FILE *pipe = popen(("'" + quoted_exe + "' --list-globs").c_str(), "r")) {
+        char chunk[4096];
+        size_t n = 0;
+        while ((n = fread(chunk, 1, sizeof chunk, pipe)) > 0)
+            list_globs_out.append(chunk, n);
+        pclose(pipe);
+    }
+    check(!exe_path.empty() &&
+            json_has(list_globs_out,
+                "\"version\":\"" + json_esc(build_version) + "\""),
+        "cppfrontend --list-globs reports the build version");
 
     fs::path dir = fs::temp_directory_path() /
         ("cppfrontend_selftest_" + std::to_string((long)getpid()));

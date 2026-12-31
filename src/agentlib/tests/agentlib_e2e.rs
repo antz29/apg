@@ -318,4 +318,23 @@ mod e2e {
         names.sort();
         assert_eq!(names, ["first", "notes", "second"]);
     }
+
+    #[test]
+    #[ignore = "e2e tier: spawns the built agentfrontend with --list-globs; run via cargo test-e2e"]
+    fn list_globs_reports_package_version() {
+        let out = Command::new(env!("CARGO_BIN_EXE_agentfrontend"))
+            .arg("--list-globs")
+            .output()
+            .expect("spawn agentfrontend");
+        let recs = records(&out);
+        assert_eq!(recs.len(), 1);
+        let streams = recs[0]["streams"].as_array().expect("streams array");
+        let agent = streams
+            .iter()
+            .find(|s| s["language"] == "agent")
+            .expect("agent stream");
+        let version = agent["version"].as_str().expect("version string");
+        assert!(!version.is_empty());
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    }
 }

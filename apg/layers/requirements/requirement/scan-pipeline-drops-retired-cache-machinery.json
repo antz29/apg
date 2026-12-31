@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-pipeline-drops-retired-cache-machinery",
-  "body": "The scan pipeline holds no `ScanRecord`, `ScanVerdict`, `FullScanReason`, `CacheKeyDrift`, `Manifest::load`/`save`, `should_spawn_language` warm arm, warm prelude, completeness probe, reuse plan, splice or record-from-graph path.",
+  "body": "The scan pipeline has no `ScanRecord`, `ScanVerdict`, `FullScanReason`/`Forced`, `CacheKeyDrift`, `Manifest::load`/`save`/`diff`, `should_spawn_language` warm arm, `warm_prepared`, completeness probe, reuse plan, splice or record-from-graph.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

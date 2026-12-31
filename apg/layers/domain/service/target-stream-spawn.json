@@ -1,0 +1,41 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "target-stream-spawn",
+  "body": "The capability that groups a scan's target stream ids by scanner artifact and spawns each target stream once through the parallel pool, appending `--stream <id>` where the artifact serves several streams.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "reads",
+      "target": "domain.entity.language-spawn-set",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.target-streams-grouped-by-scanner-artifact",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-spawns-only-targeted-installed-frontends",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scanner-self-walks-the-base-tree",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.graph-materialization",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.target-stream-spawn",
+      "properties": {}
+    }
+  ]
+}

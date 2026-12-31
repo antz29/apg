@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "cpp-self-test-self-path-macos-linux-only",
+  "body": "The self-test's version assertion resolves the running `cppfrontend` executable path only on macOS (`_NSGetExecutablePath`) and Linux (`/proc/self/exe`). Limit: a third build platform would need its own self-path lookup for the `--list-globs` version assertion to resolve the executable. Upgrade by adding a platform-specific path lookup if a third build platform is added.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "cpp.src/cpplib.run_self_test",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

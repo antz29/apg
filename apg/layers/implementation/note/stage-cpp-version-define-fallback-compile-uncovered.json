@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "stage-cpp-version-define-fallback-compile-uncovered",
-  "body": "`stage_cpp` passes `-DAPG_FRONTEND_VERSION=\\\"<CARGO_PKG_VERSION>\\\"` to its `g++` compile of `src/cpplib/main.cpp`, but the no-define fallback compile has no automated coverage: the build-implementer's shell grant does not admit `g++`, so the fallback path is observed only by a direct `g++` compile when the `#else \"\"` fallback is exercised. Upgrade by adding an automated no-define compile check if the fallback must be guarded.",
+  "body": "`stage_cpp` passes `-DAPG_FRONTEND_VERSION=\"<CARGO_PKG_VERSION>\"` to its `g++` compile of `src/cpplib/main.cpp`, and `main` falls back to `0.0.0-dev` when the macro is undefined or empty. Limit: the no-define `0.0.0-dev` fallback is observed only by a direct `g++` compile-check without the `-D` define — there is no automated no-define coverage. Upgrade by adding an automated no-define compile check if the fallback must be guarded.",
   "properties": {},
   "out": [
     {

@@ -376,20 +376,19 @@ positional blacklist; to exclude paths, list them in `ignore` (see
 apg scan
 apg scan /path/to/project                 # scan a project other than the cwd
 apg scan --no-progress                    # silence the live progress stream
-apg scan --force                          # true rebuild: discard db.lbug, bypass the unchanged-tree fast path and store reuse, re-run every present stream's frontend (sources and apg/layers untouched)
+apg scan --force                          # true rebuild: discard db.lbug, re-run every stream in play's frontend (sources and apg/layers untouched)
 apg scan --durable                        # durable read-side barrier before the scan's database work
 ```
 
-The **unchanged-tree fast path** skips every frontend and rebuilds nothing: when
-the pre-scan `db.lbug`'s recorded content identity matches the tree exactly and
-no stream in play targets on a diverging stored record, the scan reuses
-`db.lbug` and returns. `--force` is a true rebuild: it discards `db.lbug` (with
-its `wal`/`shm` sidecars) before scanning and marks every stream in play
-targeted, bypassing both the unchanged-tree fast path and store reuse, so the
-present streams' frontends re-run rather than assembling from recorded facts;
-the shared fact store is never removed (its per-stream records and facts are
-replaced as each target scanner succeeds), and `apg/layers/**` and the scanned
-sources are left untouched.
+The scan is one write-through path: every scan spawns only the streams
+`TargetView` selects and rebuilds `db.lbug` by the full bulk load from every
+stored stream's fact set, whether or not any frontend ran. An unchanged tree
+spawns zero frontends and still rebuilds `db.lbug` from the stored fact sets.
+`--force` is a true rebuild: it discards `db.lbug` (with its `wal`/`shm`
+sidecars) before scanning and targets every stream in play, so their frontends
+re-run; the shared fact store is never removed (its per-stream records and
+facts are replaced as each target scanner succeeds), and `apg/layers/**` and
+the scanned sources are left untouched.
 
 `--durable` (boolean, default false; `--durable=false` opts out) is a durable
 read-side barrier: it waits behind every earlier pending write's durable step
@@ -416,10 +415,9 @@ one count per scanned language:
 Progress is on by default when stderr is a terminal and off when it is piped or
 redirected; `--no-progress` turns it off.
 
-A stale index is diagnosed by input, never a bare refusal: a staleness refusal
-and the scan preamble name every differing freshness input as `differing: …`
-(e.g. `sha`, `content key`, `authored digest`; the scan preamble's line also
-prints its `Git state:` verdict).
+A stale index is diagnosed by input, never a bare refusal: the read-side
+staleness refusal names every differing freshness input as `differing: …`
+(e.g. `git sha`, `content key`, `authored digest`).
 
 Outputs (all under the gitignored `apg/.trans/` directory; the committed
 `apg/` dir holds `config.json` plus the durable `apg/layers/` node files —

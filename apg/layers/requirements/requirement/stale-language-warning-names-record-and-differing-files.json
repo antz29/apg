@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stale-language-warning-names-record-and-differing-files",
-  "body": "A stale language's warning names its recorded `(apg_version, scanner_version, git_sha, scanned_at)` beside the current values and the count of differing files.",
+  "body": "A divergent language warns loudly — a language that failed in an earlier scan included — naming its recorded `(apg_version, scanner_version, git_sha, scanned_at)` beside the current values and the differing-file count.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

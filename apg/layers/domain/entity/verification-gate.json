@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "verification-gate",
-  "body": "One staged verification gate: a plan task's targeted relevant tests, the phase-end hermetic gate, or the pre-merge full e2e gate.",
+  "body": "The verification gate a change-set or pre-plan stage faces: the pre-plan RFC audit, a plan task's targeted relevant tests, the phase-end hermetic gate, or the pre-merge full e2e gate.",
   "properties": {
     "kind": "entity"
   },

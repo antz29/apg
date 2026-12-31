@@ -39,6 +39,7 @@ class ApgCpp < Formula
            "#{cpp_inc}/scanner.c", "-c", "-o", "tmp/ts_cpp_scanner.o"
     system ENV.cxx, "-fPIC", "-std=c++17",
            "-I#{ts_inc}", "-I#{cpp_inc}",
+           "-DAPG_FRONTEND_VERSION=\"#{version}\"",
            "#{cpplib}/main.cpp", "-c", "-o", "tmp/cppfrontend_main.o"
     system ENV.cxx,
            "tmp/ts_runtime.o", "tmp/ts_cpp_parser.o", "tmp/ts_cpp_scanner.o",

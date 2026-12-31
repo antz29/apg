@@ -457,6 +457,11 @@
       "kind": "is-role",
       "source": "solution.component.stale-language-reporting",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.target-stream-spawn",
+      "properties": {}
     }
   ]
 }

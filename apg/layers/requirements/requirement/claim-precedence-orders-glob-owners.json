@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "claim-precedence-orders-glob-owners",
-  "body": "A base-set file is claimed by the highest-precedence matching owner — a code frontend, then the agent frontend, then an explicit structural format, then the structural residual `*` — so every file has exactly one owner.",
+  "body": "A base-set file is claimed by its highest-precedence matching stream — code frontend, agent frontend, explicit structural format, then the structural residual `*` — with a same-class tie going to the earliest-declared matching stream.",
   "properties": {},
   "out": [],
   "in": [

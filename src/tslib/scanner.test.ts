@@ -132,3 +132,17 @@ test("self-walks the whole base tree: no flags emit every workspace package", ()
     }
   })
 })
+
+test("--list-globs reports the package.json version for the ts stream", () => {
+  const declaration = JSON.parse(
+    execFileSync(process.execPath, [scanner, "--list-globs"], { encoding: "utf8" }),
+  )
+  const stream = declaration.streams.find((s: any) => s.language === "ts")
+  assert.ok(stream, "ts stream declared")
+
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(import.meta.dirname, "package.json"), "utf8"),
+  )
+  assert.ok(stream.version.length > 0, "ts stream version is non-empty")
+  assert.equal(stream.version, manifest.version, "ts stream version equals package.json version")
+})

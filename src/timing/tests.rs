@@ -44,8 +44,8 @@ mod unit {
         }
     }
 
-    /// The fast-path `frontend-skipped` marker is set on a
-    /// skip and clear on a normal scan (the flag drives both lines).
+    /// The `frontend-skipped` marker/flag round-trips through
+    /// `TimingReport::from_machine_line`; the one scan path never sets it.
     #[test]
     fn frontend_skip_marker_sets_and_clears() {
         let mut report = TimingReport::new();

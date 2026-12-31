@@ -1434,13 +1434,14 @@ pub fn db_has_pending_state_result(apg_root: &Path) -> anyhow::Result<bool> {
     ))
 }
 
-/// The fail-closed legacy projection of [`db_has_pending_state_result`]:
+/// The fail-closed test-visible projection of [`db_has_pending_state_result`]:
 /// `true` for a pending database **and** for an unreadable one (`Err`), `false`
-/// only for an absent one. Every reader that must never treat an unreadable
-/// database as clean — `is_fresh`'s freshness evaluation, the scan and the
-/// pipeline — keeps this answer; a caller that must
-/// distinguish "unreadable now" from "pending" uses
-/// [`db_has_pending_state_result`].
+/// only for an absent one. The read-side freshness guard calls
+/// [`db_has_pending_state_result`] directly (`freshness_facts` and
+/// `freshness_snapshot` in `src/git/state.rs`, rendering an `Err` as
+/// `Contended`), the pipeline no longer probes pending state, and this
+/// projection survives only for test assertions; a caller that must distinguish
+/// "unreadable now" from "pending" uses [`db_has_pending_state_result`].
 pub fn db_has_pending_state(apg_root: &Path) -> bool {
     db_has_pending_state_result(apg_root).unwrap_or(true)
 }

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "remove-language-store-unit-uncovered",
+  "body": "Limit — `WriteTxn::remove_language` has no unit test: the store unit tests are pure in-memory and the stream-removal path has no dedicated FactStore-level or e2e test yet (FactStore is exercised from `tests/*_e2e.rs`). Upgrade — add a FactStore-level test for stream removal.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.cache.store.WriteTxn.remove_language",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

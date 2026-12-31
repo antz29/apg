@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "cobol-list-globs-runtime-output-unverified",
-  "body": "The COBOL frontend's `--list-globs` claim is emitted by `concat!` with `env!(\"CARGO_PKG_VERSION\")`, but its live stdout is not observed by the COBOL implementer's session — executing the built `cobolfrontend` is refused by its shell grant — so the emitted JSON is verified by compile/source only, exercised by the phase gate/build. Upgrade by adding a runtime execution check of the built cobolfrontend when the claim output must be guarded.",
+  "body": "The COBOL frontend's `--list-globs` claim is emitted by `concat!` with `env!(\"CARGO_PKG_VERSION\")`; the runtime `--list-globs` claim output is exercised by the frontend's own e2e version test (`rust.cobollib_e2e.e2e.list_globs_reports_package_version`). Limit: the test asserts only the `cobol` stream's `version` field equality to `env!(\"CARGO_PKG_VERSION\")` — the other claim fields (globs, triggers, residual) are not asserted at runtime, and a version-format change would require revisiting that equality. Upgrade by extending the runtime check to the full claim if those must be guarded.",
   "properties": {},
   "out": [
     {

@@ -426,8 +426,16 @@ fn cpp_self_test(cppfrontend: &Path) {
 /// Go frontend.
 fn stage_go(out_dir: &str, stage_dir: &Path) -> Vec<String> {
     let gofrontend = Path::new(out_dir).join("gofrontend");
+    let ldflags = format!("-X main.scannerVersion={}", env!("CARGO_PKG_VERSION"));
     let go_ok = Command::new("go")
-        .args(["build", "-o", gofrontend.to_str().unwrap(), "."])
+        .args([
+            "build",
+            "-ldflags",
+            ldflags.as_str(),
+            "-o",
+            gofrontend.to_str().unwrap(),
+            ".",
+        ])
         .current_dir("src/golib")
         .status()
         .is_ok_and(|s| s.success());
@@ -826,6 +834,10 @@ fn stage_java(out_dir: &str, stage_dir: &Path) -> Vec<String> {
         .is_ok_and(|s| s.success());
 
     if java_ok {
+        let _ = std::fs::write(
+            java_classes.join("apg-java-version.txt"),
+            env!("CARGO_PKG_VERSION"),
+        );
         let cmd = format!(
             "java -Xmx5g -cp {} CallGraphBuilder",
             java_classes.display()

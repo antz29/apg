@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "verification-gate-scope",
-  "body": "One staged verification gate's scope: a task's targeted relevant tests, the phase-end hermetic gate, or the pre-merge full e2e gate.",
+  "body": "One verification gate's scope: the pre-plan RFC audit, a task's targeted relevant tests, the phase-end hermetic gate, or the pre-merge full e2e gate.",
   "properties": {},
   "out": [],
   "in": [

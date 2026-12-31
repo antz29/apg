@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "rfc-verification-report",
+  "body": "The markdown file under `apg/.scratch/` a pre-plan RFC verification writes: every RFC requirement, decision and deletion recorded as present in the durable spec or as a deliberate spec decision.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.rfc-verification-entry",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.verification-discipline",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.rfc-verification-gate",
+      "properties": {}
+    }
+  ]
+}

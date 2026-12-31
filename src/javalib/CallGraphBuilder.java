@@ -7,9 +7,16 @@ public class CallGraphBuilder {
         // no trigger paths, its own package version, `*` spanning `/`.
         if (args.length == 1 && args[0].equals("--list-globs")) {
             Package pkg = CallGraphBuilder.class.getPackage();
-            String version = pkg == null || pkg.getImplementationVersion() == null
-                    ? ""
-                    : pkg.getImplementationVersion();
+            String impl = pkg == null ? null : pkg.getImplementationVersion();
+            String version = impl == null ? "" : impl;
+            if (version.isEmpty()) {
+                try (java.io.InputStream in = CallGraphBuilder.class.getResourceAsStream("/apg-java-version.txt")) {
+                    if (in != null) {
+                        version = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim();
+                    }
+                }
+            }
+            if (version.isEmpty()) version = "0.0.0-dev";
             System.out.println(
                     "{\"streams\":[{\"language\":\"java\",\"globs\":[\"*.java\"],\"residual\":false,"
                             + "\"triggers\":[],\"version\":\"" + JsonlWriter.jstr(version)

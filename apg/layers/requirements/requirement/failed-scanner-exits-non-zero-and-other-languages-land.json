@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "failed-scanner-exits-non-zero-and-other-languages-land",
-  "body": "A scan with any failed scanner exits non-zero naming each failed scanner, and the other languages' record and fact-set updates land.",
+  "body": "A scan with any failed scanner logs the failure and its output tail, adds the scanner to the failure list, exits non-zero naming each failed scanner and stating stale facts were kept, while other languages' record and fact-set updates land.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

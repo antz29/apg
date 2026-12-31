@@ -84,6 +84,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.base-set-is-the-walk-minus-the-ignore-list",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.config-ignore-change-invalidates-stored-file-map",
+      "properties": {}
     }
   ],
   "in": [

@@ -62,14 +62,14 @@
 // Discovery is a self-walk: the frontend walks the scan root itself, with no
 // target list or module restriction.
 //
-// Incremental contract: `--cache-dir`/`--cache-key` locate
-// `<cache-dir>/py/<cache-key>/`: ty resolves through an in-process salsa
-// database, so (exactly as the Rust frontend does for rust-analyzer) the
-// directory carries no separate on-disk compiler cache and creating it keeps
-// the shared store's Python location keyed by the global cache key. Cross-scan
-// fact reuse rides the shared content-addressed per-file fact store, and a fact
-// unit is reusable only when the file's bytes AND its resolution inputs are
-// unchanged.
+// Incremental contract: `--cache-dir`/`--cache-key` locate the frontend's
+// native directory `<cache-dir>/py/<cache-key>/`: ty resolves through an
+// in-process salsa database, so (exactly as the Rust frontend does for
+// rust-analyzer) the directory carries no separate on-disk compiler cache;
+// creating it just makes the directory exist. The shared per-stream fact store
+// holds the Python stream fact set under the `py` stream id, written through in
+// one transaction on a clean target stream and folded by the store-driven
+// assembly on every scan.
 //
 // Usage: pyfrontend <dir> [--id-prefix <p>]
 //        [--cache-dir <dir>] [--cache-key <key>] [exclude...]

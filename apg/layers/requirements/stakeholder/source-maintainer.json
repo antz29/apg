@@ -354,6 +354,11 @@
       "kind": "requires",
       "target": "requirements.requirement.retired-model-tests-deleted-or-rewritten",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.retired-taxonomy-and-delta-code-deleted",
+      "properties": {}
     }
   ],
   "in": []

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "constraint",
   "name": "stale-language-is-reported-not-papered-over",
-  "body": "A language whose stored record differs from the current snapshot is reported stale beside the graph rebuilt from its last successful fact set, and the next scan targets it again.",
+  "body": "A language whose stored record differs from the current snapshot is reported stale beside the graph rebuilt from its last successful fact set, and the next scan targets it again; an earlier-scan divergence alone warns and exits zero.",
   "properties": {},
   "out": [],
   "in": []

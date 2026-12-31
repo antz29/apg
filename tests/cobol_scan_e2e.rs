@@ -301,8 +301,9 @@ mod e2e {
     /// The dialect folds into the cobol stream's config digest: switching
     /// `frontends.cobol.dialect` from `cobol85` to `cobol2002` changes the stored
     /// cobol stream's `config_digest` and spawns the cobol frontend; a
-    /// same-dialect repeat scan of an unchanged tree takes the unchanged-tree
-    /// fast path; and a same-dialect tree change targets the cobol stream.
+    /// same-dialect repeat scan of an unchanged tree spawns zero cobol frontends
+    /// without a fast-path line; and a same-dialect tree change targets the
+    /// cobol stream.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn std_cobol2002_changes_the_cache_key() {
@@ -345,12 +346,12 @@ mod e2e {
         let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "repeat cobol2002 scan: {log}");
         assert!(
-            log.contains("[scan] fast-path:"),
-            "an unchanged tree with the same dialect must take the fast path: {log}"
+            !log.contains("fast-path"),
+            "an unchanged-tree scan must report no fast-path line: {log}"
         );
         assert!(
             !log.contains("[scan] running cobol frontend..."),
-            "the fast-path scan must spawn no frontend: {log}"
+            "a same-dialect unchanged-tree scan must spawn no cobol frontend: {log}"
         );
 
         repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI2'"));

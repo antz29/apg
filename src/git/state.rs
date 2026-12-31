@@ -192,10 +192,9 @@ pub fn git_state(dir: &Path) -> GitState {
     }
 }
 
-/// Folds a captured [`StatusCollection`] into a [`GitState`] under `sha`, so a
-/// caller that took the one collection can reuse it for the delta and manifest
-/// without a second walk. Cleanliness and the content key both come from
-/// `collection`; `sha` is the HEAD the caller resolved.
+/// Folds the one captured [`StatusCollection`] and the caller-resolved HEAD
+/// `sha` into a [`GitState`], with no second walk. Cleanliness and the content
+/// key both come from `collection`.
 pub fn git_state_from(
     repo: &git2::Repository,
     sha: String,
@@ -1302,8 +1301,8 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
     )
 }
 
-/// The content-identity freshness predicate: the live DB is reusable
-/// as-is iff it exists AND the current tree's content identity matches the git
+/// The read-side content-identity freshness predicate: reports the live DB as
+/// fresh iff it exists AND the current tree's content identity matches the git
 /// state recorded in the DB's **own** `Scan` row exactly — recorded HEAD sha,
 /// cleanliness and content-identity key all equal the current values. mtime is
 /// never consulted: a touch without a byte change stays fresh, a byte edit is
@@ -1316,14 +1315,13 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
 /// closed: [`NotApplicable`](FreshnessSnapshot::NotApplicable),
 /// [`Stale`](FreshnessSnapshot::Stale) and
 /// [`Contended`](FreshnessSnapshot::Contended) are all NOT fresh, so only the
-/// `Fresh` arm reuses the DB and an unreadable database is never fresh.
+/// `Fresh` arm is fresh and an unreadable database is never fresh.
 ///
-/// The DB-existence precondition comes FIRST. The fast-path's action is "reuse
-/// the existing DB", so with no `db.lbug` at all there is nothing to reuse →
-/// NOT fresh. A missing/pre-hardening recorded key means freshness cannot be
-/// verified → NOT fresh. The recorded state is read from the DB alone
-/// ([`freshness_facts`]); the DB↔export agreement half has retired, so
-/// `graph.jsonl` plays no part in the verdict.
+/// The DB-existence precondition comes FIRST. With no `db.lbug` at all there
+/// is no database to read as fresh → NOT fresh. A missing/pre-hardening
+/// recorded key means freshness cannot be verified → NOT fresh. The recorded
+/// state is read from the DB alone ([`freshness_facts`]); the DB↔export
+/// agreement half has retired, so `graph.jsonl` plays no part in the verdict.
 ///
 /// **Live-session request path**: every database probe in [`freshness_facts`]
 /// — the `Scan` row, pending state, table shape, authored digest and the
@@ -1345,8 +1343,8 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
 /// carry no pending state — no dirty row and no pending-removal identity
 /// ([`crate::artifacts::db::db_has_pending_state_result`], over the same
 /// session-request path) — because a database left
-/// ahead of the last durable state by the retired save model must not be served
-/// by the on-disk fast path; and its tables must match this
+/// ahead of the last durable state by the retired save model must not read as
+/// fresh; and its tables must match this
 /// binary's schema ([`crate::artifacts::probe::validate_compatible`]), because a
 /// database another binary wrote cannot be reasoned about. Either verdict is
 /// NOT fresh (fail closed).
@@ -1372,14 +1370,14 @@ pub fn is_fresh_with_state(apg_root: &Path, state: &GitState) -> bool {
 /// `state`, returning the shared [`FreshnessSnapshot`] verdict. The contention
 /// arm propagates unchanged. It is the collect-all form of
 /// [`is_fresh_with_state`] — that predicate and this form can never disagree,
-/// because both consume the one [`freshness_facts`] evaluation; the STALE
-/// refusal / scan preamble can name every reported input.
+/// because both consume the one [`freshness_facts`] evaluation; the read-side
+/// stale refusal names the differing inputs reported here.
 ///
 /// A [`Contended`](FreshnessSnapshot::Contended) database is a read failure,
 /// never a differing-input label and never stale: the arm carries the captured
 /// checkout state, the path the read targeted, the failure's cause and — only
 /// when the read retried — the waited/budget pair, and only the
-/// [`Fresh`](FreshnessSnapshot::Fresh) arm means the DB is reusable as-is.
+/// [`Fresh`](FreshnessSnapshot::Fresh) arm means the database reads as fresh.
 ///
 /// The label strings (stable — pinned by tests):
 ///
@@ -1632,11 +1630,10 @@ pub fn refusal_message_from_snapshot(snapshot: FreshnessSnapshot) -> Option<Stri
     }
 }
 
-/// The one-line staleness summary `apg scan` prints (requirement 5): recorded
+/// The one-line staleness summary the stale-graph refusal renders: recorded
 /// `<sha>@<clean>` vs current `<sha>@<clean>` → `STALE`/`FRESH`/`CONTENDED`, or
-/// a named read failure when the database cannot be read, evaluated against the
-/// *pre-scan* DB before the new scan overwrites it. N/A when the scan is not in
-/// a git repo, or when there is no prior scan to be stale.
+/// a named read failure when the database cannot be read. N/A when the checkout
+/// is not in a git repo, or when there is no prior scan to be stale.
 ///
 /// The exact line shapes:
 ///
@@ -1669,13 +1666,8 @@ pub fn refusal_message_from_snapshot(snapshot: FreshnessSnapshot) -> Option<Stri
 ///
 /// The verdict is the SAME content-identity rule [`is_fresh_with_state`] uses —
 /// it is [`freshness_differences_with`]'s verdict — so the printed line and the
-/// fast-path decision can never disagree (a
-/// recorded-dirty tree whose content digest changed at the same sha prints
-/// STALE, never FRESH followed by a full pipeline run). The one exception is
-/// `apg scan --force`: it prints this pre-force verdict and then discards the
-/// index and rebuilds anyway, so a FRESH line there is followed by a full
-/// pipeline run by design — the forced scan is the only path that overrides the
-/// verdict it just printed.
+/// read-side freshness verdict can never disagree (a recorded-dirty tree whose
+/// content digest changed at the same sha prints STALE, never FRESH).
 ///
 /// It builds one [`FreshnessSnapshot`] from the caller's captured `current`
 /// ([`freshness_differences_with`] — no separate presence probe or re-read) and

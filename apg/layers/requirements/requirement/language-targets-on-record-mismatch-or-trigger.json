@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "language-targets-on-record-mismatch-or-trigger",
-  "body": "A stream targets when it has no record, its `scanner_version` or `config_digest` differs, or a `triggers` path's OID is missing from or differs in the claiming stream's `file_map`; an `apg_version` mismatch targets every language.",
+  "body": "A stream targets when it has no record, its `scanner_version` or `config_digest` differs, or any changed path matches its declared `triggers`; an `apg_version` mismatch targets every language.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

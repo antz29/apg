@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-pipeline-has-no-splice-or-record-from-graph",
-  "body": "The scan pipeline assembles from stored standard facts alone: no fact write follows ingest, and no per-file splice or record-from-graph step exists.",
+  "body": "The scan pipeline assembles from stored facts alone: no `replace_language_fact_sets`, `replace_scaffolding`, `merge_scaffolding`, `splice_cached`, `incremental::record`/`record` or `ingest_with_reuse` exists, and no fact write follows ingest.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

@@ -1,0 +1,37 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "non-git-scan-uses-tree-walk-and-no-store",
+  "body": "A scan outside a git repository builds its snapshot by a tree walk, keeps no fact store, and targets every language with present files.",
+  "properties": {
+    "feature": "scan-write-through-fact-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-snapshot-diff",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-orchestration",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.fact-store-persistence",
+      "properties": {}
+    }
+  ]
+}

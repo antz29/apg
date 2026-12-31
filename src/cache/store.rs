@@ -508,6 +508,32 @@ impl WriteTxn {
         Ok(())
     }
 
+    /// Drops one stream's record metadata row, its whole standard-fact set
+    /// (every fact row under its key prefix) and its recorded identity-base
+    /// row. Every other stream's record, facts and base are untouched.
+    pub fn remove_language(&self, language: &str) -> Result<()> {
+        let prefix = language_fact_prefix(language);
+        let mut facts_table = self.txn.open_table(LANGUAGE_FACTS)?;
+        let mut stale: Vec<Vec<u8>> = Vec::new();
+        for row in facts_table.range(prefix.as_slice()..)? {
+            let (key, _) = row?;
+            let key = key.value();
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            stale.push(key.to_vec());
+        }
+        for key in stale {
+            facts_table.remove(key.as_slice())?;
+        }
+        drop(facts_table);
+        self.txn.open_table(LANGUAGE_RECORDS)?.remove(language)?;
+        self.txn
+            .open_table(LANGUAGE_IDENTITY_BASES)?
+            .remove(language)?;
+        Ok(())
+    }
+
     /// Persists one scan-history/state row, keyed by its scan id.
     pub fn put_scan_history(&self, row: &ScanHistoryRow) -> Result<()> {
         self.txn

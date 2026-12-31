@@ -21,7 +21,7 @@ class ApgGo < Formula
 
   def install
     cd "src/golib" do
-      system "go", "build", "-o", "gofrontend", "."
+      system "go", "build", "-ldflags", "-X main.scannerVersion=#{version}", "-o", "gofrontend", "."
     end
     (share/"apg/frontends").install "src/golib/gofrontend"
   end

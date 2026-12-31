@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "ingest-always-reads-every-language-from-store",
-  "body": "Ingest reads every language's current fact set and record from the store, whether or not its scanner ran, then runs the existing ingest, authored-spec tail, finalize and one full bulk load of `db.lbug`.",
+  "body": "Ingest reads every language's current fact set and record from the store, whether or not its scanner ran, then runs the existing ingest, authored-spec tail and `finalize_graph`, and one full bulk load of `db.lbug` by `load::build_load_files`.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

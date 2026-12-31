@@ -24,6 +24,7 @@ public class CallGraphBuilderTest {
         // The pure module-identity helpers — no temp dir, no javac,
         // no filesystem: run before any real-I/O case.
         testModuleIdentityHelpers();
+        testListGlobsReportsVersion();
         Path base = Files.createTempDirectory("apg-java-test");
         try {
             Path proj = base.resolve("proj");
@@ -192,6 +193,27 @@ public class CallGraphBuilderTest {
         check("packaged nested class parent is unchanged",
             "pkg.a.Outer".equals(SymbolNaming.classParentFor("pkg.a", "Outer")),
             "got: " + SymbolNaming.classParentFor("pkg.a", "Outer"));
+    }
+
+    /**
+     * `--list-globs` reports the frontend's own version: a plain javac
+     * classes-dir compile carries no `apg-java-version.txt` resource and no
+     * jar manifest `Implementation-Version`, so the stream reports the
+     * non-placeholder default `0.0.0-dev`.
+     */
+    static void testListGlobsReportsVersion() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        PrintStream oldOut = System.out;
+        System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
+        try {
+            CallGraphBuilder.main(new String[]{"--list-globs"});
+        } finally {
+            System.setOut(oldOut);
+        }
+        String raw = out.toString(StandardCharsets.UTF_8);
+        String version = str(raw, "version");
+        check("--list-globs reports the non-placeholder default version 0.0.0-dev",
+            "0.0.0-dev".equals(version), "records were:\n" + raw);
     }
 
     /**

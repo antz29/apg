@@ -141,5 +141,21 @@ impl TargetView {
     }
 }
 
+/// The stored stream ids that no installed claim declares: the stored ids
+/// minus the claims' language ids, sorted.
+pub fn undeclared_streams(stored: &[String], streams: &[DeclaredStream]) -> Vec<String> {
+    let mut undeclared: Vec<String> = stored
+        .iter()
+        .filter(|language| {
+            !streams
+                .iter()
+                .any(|stream| stream.language.as_str() == language.as_str())
+        })
+        .cloned()
+        .collect();
+    undeclared.sort();
+    undeclared
+}
+
 #[cfg(test)]
 mod tests;

@@ -106,7 +106,7 @@ impl Scanner {
 
     /// The endpoint to emit for an edge target: the opaque id when the
     /// declaration belongs to the emitted stream, else its canonical FQN (the
-    /// cached-fact splice resolves that against the reused unit). With no
+    /// store-assembly fold resolves that against the stored unit). With no
     /// filter in force every id is emitted, so this is always `id`.
     pub(crate) fn endpoint(&self, id: &str) -> String {
         if self.emitted_id.contains(id) {

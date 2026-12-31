@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "sql-version-test-pins-sdk-default-literal",
+  "body": "`TestListGlobsReportsVersion` pins the SQL scanner version `1.0.0` as a literal in the test alongside the assertion that the reported version matches the production assembly's stripped `AssemblyInformationalVersionAttribute`. Limit: the literal pin is the SDK default `1.0.0` and must be updated together with `src/sqllib/SqlFrontend.csproj` when a `<Version>` is explicitly declared or bumped. Upgrade by deriving the expected version from the csproj if the literal pin must stop needing a manual bump.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "csharp.SqlFrontend.Tests.TestMain.TestListGlobsReportsVersion",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

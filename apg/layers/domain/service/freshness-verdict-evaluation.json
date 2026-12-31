@@ -107,11 +107,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.freshness-fast-path-cannot-mask-divergence",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.freshness-presence-probe-distinguishes-errors",
       "properties": {}
     },
@@ -178,6 +173,11 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.project-start-seed-matches-the-tree-authored-sources",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-row-reflects-current-git-state",
       "properties": {}
     }
   ],

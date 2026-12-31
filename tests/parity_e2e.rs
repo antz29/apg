@@ -1019,10 +1019,11 @@ esac
     ///     only the `sh` frontend spawns and replaces its record and fact set
     ///     wholesale while the skipped streams' facts are served from the
     ///     store,
-    /// (c) an **unchanged-tree** re-scan of the final tree — the local derived
-    ///     database is fresh for the tree and no stored stream record
-    ///     diverges, so the unchanged-tree fast path reuses it and spawns zero
-    ///     frontends,
+    /// (c) an **unchanged-tree** re-scan of the final tree — no stored stream
+    ///     record diverges, so zero frontends are spawned, yet the one scan
+    ///     path still re-assembles the whole graph from every stored fact set
+    ///     and rebuilds `db.lbug` (the full store assembly, no `fast-path`
+    ///     line),
     /// (d) the reference: a `--force` full rebuild of the same final tree,
     ///     which spawns the present-file claim streams `md/sh/yaml/misc`.
     ///
@@ -1109,19 +1110,27 @@ esac
             "the changed-tree scan must spawn only the matching stream: {targeted_stderr}"
         );
 
-        // (c) Unchanged-tree re-scan: the derived database is fresh for the
-        //     committed final tree, so the fast path reuses it and spawns zero
-        //     frontends.
+        // (c) Unchanged-tree re-scan: no stored stream record diverges, so zero
+        //     frontends spawn — yet the one scan path still re-assembles the
+        //     whole graph from every stored fact set and rebuilds db.lbug (no
+        //     fast-path reuse).
         let unchanged_stderr = scan_capturing(&repo, false);
         let unchanged = snapshot(&repo);
         let unchanged_authored = authored_rows(&db_path(&repo));
         assert!(
-            unchanged_stderr.contains("fast-path"),
-            "the unchanged-tree scan must take the fast path: {unchanged_stderr}"
+            !unchanged_stderr.contains("fast-path"),
+            "the unchanged-tree scan must not report a fast path: {unchanged_stderr}"
         );
         assert!(
             running_frontends(&unchanged_stderr).is_empty(),
             "the unchanged-tree scan must spawn no frontend: {unchanged_stderr}"
+        );
+        assert!(
+            unchanged_stderr.contains("graph (full load):")
+                && unchanged_stderr.contains("[load] writing parquet load files")
+                && unchanged_stderr
+                    .contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the unchanged-tree scan must run the full store assembly and bulk load: {unchanged_stderr}"
         );
 
         // (d) Reference: a forced full rebuild of the same final tree.
@@ -2342,8 +2351,8 @@ exit 0
     /// store (no repo file changed, so its file map, scanner version and config
     /// digest all still match) targets every in-play stream on the next
     /// unchanged-tree scan; the re-run streams re-record the current binary's
-    /// `apg_version`, and a following unchanged-tree scan takes the fast path
-    /// and spawns nothing.
+    /// `apg_version`, and a following unchanged-tree scan spawns no frontend
+    /// and still assembles from the store (no `fast-path` line).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary, db.lbug + shared fact store); run via cargo test-e2e"]
     fn write_through_apg_version_mismatch_targets_every_language() {
@@ -2389,15 +2398,23 @@ exit 0
             );
         }
 
-        // An unchanged tree with every stored record current takes the fast path.
+        // An unchanged tree with every stored record current spawns no frontend
+        // and still assembles the graph from the store (no fast-path line).
         let baseline_stderr = scan_capturing(&repo, false);
         assert!(
-            baseline_stderr.contains("fast-path"),
-            "an unchanged tree with current records must take the fast path: {baseline_stderr}"
+            !baseline_stderr.contains("fast-path"),
+            "an unchanged tree scan must not report a fast path: {baseline_stderr}"
         );
         assert!(
             running_frontends(&baseline_stderr).is_empty(),
-            "the fast-path scan must spawn no frontend: {baseline_stderr}"
+            "the unchanged-tree scan must spawn no frontend: {baseline_stderr}"
+        );
+        assert!(
+            baseline_stderr.contains("graph (full load):")
+                && baseline_stderr.contains("[load] writing parquet load files")
+                && baseline_stderr
+                    .contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the unchanged-tree scan must run the full store assembly and bulk load: {baseline_stderr}"
         );
 
         // Simulate a stored record written by another apg version: rewrite one
@@ -2448,16 +2465,23 @@ exit 0
             );
         }
 
-        // Every record is current again: the following unchanged-tree scan takes
-        // the fast path and spawns nothing.
+        // Every record is current again: the following unchanged-tree scan
+        // spawns no frontend and still assembles from the store (no fast-path line).
         let settled_stderr = scan_capturing(&repo, false);
         assert!(
-            settled_stderr.contains("fast-path"),
-            "the settled unchanged tree must take the fast path: {settled_stderr}"
+            !settled_stderr.contains("fast-path"),
+            "the settled unchanged tree scan must not report a fast path: {settled_stderr}"
         );
         assert!(
             running_frontends(&settled_stderr).is_empty(),
-            "the settled fast-path scan must spawn no frontend: {settled_stderr}"
+            "the settled unchanged-tree scan must spawn no frontend: {settled_stderr}"
+        );
+        assert!(
+            settled_stderr.contains("graph (full load):")
+                && settled_stderr.contains("[load] writing parquet load files")
+                && settled_stderr
+                    .contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the settled unchanged-tree scan must run the full store assembly and bulk load: {settled_stderr}"
         );
 
         let _ = std::fs::remove_dir_all(&repo.root);
@@ -2468,8 +2492,9 @@ exit 0
     /// recorded format marker to the previous `FACTS_FORMAT_VERSION` makes the
     /// next open discard the old store and rebuild it empty (no migration), so
     /// the next unchanged-tree scan sees no per-stream records, targets every
-    /// present stream (all spawn, no fast path), and repopulates the store at
-    /// the current format.
+    /// present stream (all spawn), and repopulates the store at the current
+    /// format; the settled unchanged-tree scan then spawns zero frontends and
+    /// still assembles from the store (no `fast-path` line).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary, db.lbug + shared fact store); run via cargo test-e2e"]
     fn write_through_fact_store_format_change_rebuilds_empty() {
@@ -2570,7 +2595,7 @@ exit 0
         );
 
         // Unchanged-tree scan: with no stored record every present stream
-        // targets and spawns, bypassing the fast path.
+        // targets and spawns on the one scan path.
         let rebuild_stderr = scan_capturing(&repo, false);
         let mut rebuild_spawns = running_frontends(&rebuild_stderr);
         rebuild_spawns.sort();
@@ -2580,7 +2605,7 @@ exit 0
         );
         assert!(
             !rebuild_stderr.contains("fast-path"),
-            "an empty store must bypass the unchanged-tree fast path: {rebuild_stderr}"
+            "a scan never reports a fast path: {rebuild_stderr}"
         );
 
         // The scan repopulates the store at the current format with the same
@@ -2608,16 +2633,24 @@ exit 0
             "the repopulated store stays at the current format"
         );
 
-        // Every record is current again: the following unchanged-tree scan takes
-        // the fast path and spawns nothing.
+        // Every record is current again: the following unchanged-tree scan
+        // spawns no frontend and still assembles from the store (no fast-path
+        // line).
         let settled_stderr = scan_capturing(&repo, false);
         assert!(
-            settled_stderr.contains("fast-path"),
-            "the settled unchanged tree must take the fast path: {settled_stderr}"
+            !settled_stderr.contains("fast-path"),
+            "the settled unchanged tree scan must not report a fast path: {settled_stderr}"
         );
         assert!(
             running_frontends(&settled_stderr).is_empty(),
-            "the settled fast-path scan must spawn no frontend: {settled_stderr}"
+            "the settled unchanged-tree scan must spawn no frontend: {settled_stderr}"
+        );
+        assert!(
+            settled_stderr.contains("graph (full load):")
+                && settled_stderr.contains("[load] writing parquet load files")
+                && settled_stderr
+                    .contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the settled unchanged-tree scan must run the full store assembly and bulk load: {settled_stderr}"
         );
 
         let _ = std::fs::remove_dir_all(&repo.root);

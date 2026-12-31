@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "graph-materialization",
-  "body": "The capability that materialises the program graph as one derived database: ingest reads every language's stored fact set and the authored layer rows and publishes `db.lbug` by the full bulk load.",
+  "body": "The capability that materialises the graph as one derived database: ingest reads every language's fact set and the authored layer rows, publishes `db.lbug` by the full bulk load and fills its `Scan` row from `scan_meta`'s current git state.",
   "properties": {},
   "out": [
     {
@@ -43,11 +43,6 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.scan-admits-each-code-identity-once",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.scan-reads-the-previous-database-first",
       "properties": {}
     },
     {
@@ -127,11 +122,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.reused-fact-set-reproduces-every-node",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.changed-language-scan-equals-forced-rebuild",
       "properties": {}
     },
@@ -158,6 +148,36 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.write-through-fact-store-scan-pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.planned-node-realizes-through-the-stored-fact-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-force-targets-every-stream-in-play",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-row-reflects-current-git-state",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.unchanged-tree-scan-rebuilds-from-store",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.every-scan-runs-the-one-scan-path",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stored-fact-set-reproduces-every-node",
       "properties": {}
     }
   ],

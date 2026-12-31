@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "timingreport-doc-wording-unpinned",
+  "body": "The `TimingReport` struct doc in `src/timing.rs` carries the `frontend_entries` / derived `frontend_sum_ns` vs phase-wall `frontend_ns` wording and is not test-pinned. The runtime contract: the `frontend-skipped` flag is round-trip-only — `from_machine_line` sets it from a parsed `frontend_skipped` field, and the one scan path never sets it, so a zero-target scan records the Frontend phase with all four keys and leaves `frontend_skipped` false (no `frontend-skipped` marker). Limit: no test pins the doc wording; the doc-only change asserts nothing about runtime behaviour. Upgrade by adding a test or grep-style check pinning the doc when the runtime contract changes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.timing.TimingReport",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,37 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "unchanged-tree-scan-rebuilds-from-store",
+  "body": "An unchanged-tree scan targets no stream, spawns zero frontends, and rebuilds `db.lbug` by the full bulk load from every stored fact set.",
+  "properties": {
+    "feature": "scan-performance"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-performance",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.graph-materialization",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-orchestration",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.pinned-scale-acceptance",
+      "properties": {}
+    }
+  ]
+}

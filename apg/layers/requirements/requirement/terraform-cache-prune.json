@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "terraform-cache-prune",
-  "body": "The Terraform frontend and the structural scanner each prune every .terraform directory, so its downloaded modules, provider plugins and state stay outside the graph's files.",
+  "body": "The scan's filtered snapshot prunes `.terraform` (any case) as a built-in prune before any glob match, and the Terraform frontend and structural scanner each prune every .terraform directory, keeping its modules and state out of the graph.",
   "properties": {
     "feature": "terraform-frontend"
   },
@@ -21,6 +21,11 @@
     {
       "kind": "driven-by",
       "source": "domain.service.structural-file-graphing",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.iac-codebase-owner",
       "properties": {}
     }
   ]

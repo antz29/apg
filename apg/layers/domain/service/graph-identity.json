@@ -107,17 +107,17 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.config-ignore-change-invalidates-recorded-reuse",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.code-type-comes-from-built-in-defaults",
       "properties": {}
     },
     {
       "kind": "driven-by",
       "target": "requirements.requirement.code-target-tolerance-requires-existence",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.config-ignore-change-invalidates-stored-file-map",
       "properties": {}
     }
   ],

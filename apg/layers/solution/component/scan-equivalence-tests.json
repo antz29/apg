@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "scan-equivalence-tests",
-  "body": "The end-to-end scan equivalence surface: a changed-language rescan and a spec-only change each yield a database equal to a full rebuild on every table, and the pinned-scale one-file rescan stays within its wall bound.",
+  "body": "The end-to-end scan equivalence surface: a changed-tree scan, an unchanged-tree scan and a spec-only change each yield a database equal to a full rebuild on every table, and the pinned-scale one-file rescan stays within its wall bound.",
   "properties": {},
   "out": [
     {

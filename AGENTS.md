@@ -47,18 +47,20 @@ files — the system of record at rest).
   never does graph assembly.
 - The **ingestor** (`src/ingest/`, driven by `src/scan.rs`) is claim-driven and
   write-through: each scan enumerates every installed scanner's `--list-globs`
-  claim, builds the filtered snapshot and the pure `TargetView`, and spawns only
-  the target streams (`should_spawn_language` over `language_bucket`). A stream
-  in play targets when any stored record has an `apg_version` mismatch, it has
-  no record, its `scanner_version` or `config_digest` differs, its filtered file
-  map differs from its stored `file_map`, or the trigger paths it observes
-  differ from its own stored `trigger_map` (`--force` makes every in-play stream
-  a target through an `apg_version` suffix). Each clean target stream's record
-  and fact set are written through the shared fact store in one transaction; a
-  failed stream keeps its last successful record and facts and is reported
-  stale. The store-driven pipeline assembles the graph from every stored
-  stream's fact set plus the durable `apg/layers/**` node files and transient
-  records, resolves identity (canonical FQN), and bulk-loads LadybugDB; a skipped
+  claim, builds the filtered snapshot and the pure `TargetView`, records its
+  scan history row, and spawns only the target streams handed to
+  `run_frontend_batches`. A stream in play targets when any stored record has
+  an `apg_version` mismatch, it has no record, its `scanner_version` or
+  `config_digest` differs, its filtered file map differs from its stored
+  `file_map`, or the trigger paths it observes differ from its own stored
+  `trigger_map` (`--force` makes every in-play stream a target through an
+  `apg_version` suffix). Each clean target stream's record and fact set are
+  written through the shared fact store in one transaction; a failed stream
+  keeps its last successful record and facts and is reported stale. The
+  store-driven pipeline assembles the graph from every stored stream's fact set
+  plus the durable `apg/layers/**` node files and transient records, resolves
+  identity (canonical FQN), and rebuilds LadybugDB by the full bulk load; an
+  unchanged tree spawns zero frontends and still rebuilds, and a skipped
   stream's stored facts are used as-is. The durable `apg/layers/**` node files
   are the system of record at rest; `apg/.trans/db.lbug` is the one derived
   representation — the query index and the code-identity/freshness source —
@@ -487,10 +489,12 @@ The project builds a single `apg` binary (package `apg`):
   `file_map`, or the trigger paths it observes differ from its own stored
   `trigger_map`. Each clean target stream's record and fact set are written
   through the shared fact store in one transaction, and a skipped stream's
-  stored facts are used as-is. The store-driven pipeline assembles every stored
-  stream's facts into one database (a multi-language repo like a Go backend + TS
-  frontend gets a single `apg/.trans/db.lbug`), with a `lang_switch` control
-  record per stream. Each frontend's opaque ids are
+  stored facts are used as-is. Every scan records its history row and rebuilds
+  `db.lbug` by the full bulk load from every stored stream's fact set — an
+  unchanged tree spawns zero frontends and still rebuilds — assembling every
+  stored stream's facts into one database (a multi-language repo like a Go
+  backend + TS frontend gets a single `apg/.trans/db.lbug`), with a `lang_switch`
+  control record per stream. Each frontend's opaque ids are
   namespaced per language (`--id-prefix`), and the ingestor classifies
   `code_type` and renders FQNs per record. A scan excludes only the built-in
   prunes — `.git`, `target`, `node_modules`, `.worktrees`, `.terraform` (any
@@ -505,11 +509,12 @@ The project builds a single `apg` binary (package `apg`):
   `frontends.<id>` object in `apg/config.json`, whose canonical JSON text the
   core passes to that frontend's process in the `APG_CONFIG` environment
   variable (`{}` when absent); the core names no frontend property (see
-  [`SCANNER.md`](SCANNER.md)). When the tree is fresh and no stream targets, the
-  unchanged-tree fast path reuses `db.lbug` and runs no frontend. `--force` is a
-  true rebuild: it discards `db.lbug` (with its `wal`/`shm` sidecars) before
-  scanning and targets every in-play stream through an `apg_version` suffix
-  (present files and stored-only streams alike); the fact store itself and
+  [`SCANNER.md`](SCANNER.md)). The scan is one write-through path: it spawns
+  only the target streams handed to `run_frontend_batches`; an unchanged tree
+  spawns zero frontends and still rebuilds `db.lbug`. `--force` is a true
+  rebuild: it discards `db.lbug` (with its `wal`/`shm` sidecars) before scanning
+  and targets every in-play stream through an `apg_version` suffix (present
+  files and stored-only streams alike); the fact store itself and
   `apg/layers/**` (the system of record) are left untouched. `--durable`
   (boolean, default false; `--durable=false` opts out) is a durable read-side
   barrier: it waits behind earlier pending writes' durable steps before replying
@@ -1260,8 +1265,10 @@ returns an error or panics, a rebuilt graph stale for the merged HEAD, or a
 rebuilt graph missing a `Language` root the merged branch's graph carried — the
 default branch is hard-reset to the pre-merge commit, the stale main derived
 index is discarded, and the worktree and branch stay so `apg project merge
-<name>` retries with no manual main scan. A staleness refusal and the scan
-preamble name every differing freshness input as `differing: …`.
+<name>` retries with no manual main scan. A stale index is diagnosed by
+input, never a bare refusal: the read-side staleness refusal names every
+differing freshness input as `differing: …` (e.g. `git sha`, `content key`,
+`authored digest`).
 
 ## Deploying a release (cutting a tag)
 
@@ -1800,13 +1807,14 @@ An `apg/config.json` (or a legacy `apg.json` at the project root) carries the sc
   files its declared globs match — and the `TargetView` targets only the streams
   in play whose stored record is absent or diverges (`apg_version`,
   `scanner_version`, `config_digest`, file map or trigger baseline; `--force`
-  targets every in-play stream). Target streams spawn through
-  `should_spawn_language` over `language_bucket`; each clean stream's record and
-  facts are written through the fact store, and the store-driven pipeline merges
-  every stored stream's facts into one database — a skipped stream's facts are
-  used as-is. Opaque ids are namespaced per language (`--id-prefix`, `g1`/`t1`/…);
-  a `lang_switch` control record before each stream drives per-record `code_type`
-  classification and FQN rendering.
+  targets every in-play stream). Every scan records its history row, spawns only
+  the target streams handed to `run_frontend_batches`, and rebuilds `db.lbug` by
+  the full bulk load; the store-driven pipeline merges every stored stream's
+  facts into one database — a skipped stream's facts are used as-is — and an
+  unchanged tree spawns zero frontends and still rebuilds. Opaque ids are
+  namespaced per language (`--id-prefix`, `g1`/`t1`/…); a `lang_switch` control
+  record before each stream drives per-record `code_type` classification and FQN
+  rendering.
 - To see what the scanner couldn't resolve: `MATCH (f)-[:UnresolvedCall]->(u) RETURN u.fqn AS target, count(f) AS n ORDER BY n DESC LIMIT 20`
 
 ### Other tools

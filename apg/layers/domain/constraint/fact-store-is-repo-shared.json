@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "fact-store-is-repo-shared",
+  "body": "The fact store is one redb database at `<git-common-dir>/apg/facts.db` shared by every worktree and branch, holding per-stream records and fact sets and one scan-level history row with no per-worktree table.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

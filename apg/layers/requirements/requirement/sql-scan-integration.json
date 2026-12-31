@@ -68,6 +68,11 @@
       "kind": "driven-by",
       "source": "domain.service.sql-language-integration",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.sql-database-owner",
+      "properties": {}
     }
   ]
 }

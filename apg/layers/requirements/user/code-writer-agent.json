@@ -39,6 +39,31 @@
       "kind": "requires",
       "target": "requirements.requirement.task-verification-checks-relevant-tests-only",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ponytail-level-is-ultra",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ponytail-return-states-skipped-and-risk",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ponytail-shortcut-reported-not-commented",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ponytail-smallest-complete-change",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ponytail-verification-floor",
+      "properties": {}
     }
   ],
   "in": []

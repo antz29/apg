@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "uninstalled-language-files-fall-to-residual",
-  "body": "A repository file whose language scanner is not installed matches no explicit claim and falls to the residual `misc` stream.",
+  "body": "A repository file whose language scanner is not installed matches no explicit claim and falls to the residual `misc` stream, and the missing language has no stored record.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

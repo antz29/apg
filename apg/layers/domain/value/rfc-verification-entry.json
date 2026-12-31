@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "rfc-verification-entry",
+  "body": "One RFC requirement, decision or deletion that a pre-plan verification records as present in the durable spec or as a deliberate spec decision.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.rfc-verification-report",
+      "properties": {}
+    }
+  ]
+}

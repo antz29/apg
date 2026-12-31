@@ -9,6 +9,326 @@
       "kind": "requires",
       "target": "requirements.requirement.sql-frontend",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-local-names",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-scan-self-contained",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-dynamic-sql",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-uses-kind",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-alias-write-target",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-project-model",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-scan-integration",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-trigger-schema",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-module-collision",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-synonym-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-catalog-targets",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-view-function-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-fqn-collision",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-source-claim",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-shared-member",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-identity-case",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-external-target-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-legacy-membership",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-top-level-statements",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-synonym-external-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-language-root",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-whole-language-rescan",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-synonym-routine-target",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-static-project-read",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-sqlcmd-neutralisation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-synonym-uses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-one-part-schema",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-batch-recovery",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-packaging",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-source-handling",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-project-style",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-synonym-external-target",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-incremental-equivalence",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-function-objects",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-default-schema",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-deploy-scripts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-code-type",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-builtin-targets",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-verification",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-engine-pin",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-loose-files",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-external-targets",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-error-report",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-type-uses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-go-batches",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-sdk-membership",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-exec-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-name-resolution",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-language-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-other-dialects",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-repeat-declaration",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-trigger-uses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-project-module",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-column-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-object-uses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-function-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-declaration-span",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-schema-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-struct-objects",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-reference-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-build-staging",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-declaring-statements",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-object-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.sql-project-file-ownership",
+      "properties": {}
     }
   ],
   "in": []

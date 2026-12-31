@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "file-map-diff-compares-content-identities",
-  "body": "Per-language targeting compares content OIDs with the stored file map: committed changes, uncommitted edits, untracked files, deletions and renames with differing OID target the owning stream; an edit reverted to its stored OID is skipped.",
+  "body": "Per-language targeting compares OIDs with the stored file map: committed changes, uncommitted edits, untracked files, deletions and renames (removed old, added new) target the owning stream; an edit reverted to its stored OID is skipped.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

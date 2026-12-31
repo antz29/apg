@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "apg-version-e2e-store-assembly-log-markers",
+  "body": "Limit — the unchanged-tree store-assembly log-line assertions in `write_through_apg_version_mismatch_targets_every_language` mirror the sibling parity test's markers; if those log strings change, both tests need updating. Upgrade — share the marker strings between the sibling parity tests.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.e2e.write_through_apg_version_mismatch_targets_every_language",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "language-spawn-selector",
-  "body": "Spawn selector: targets a stream with no record, `scanner_version` or `config_digest` mismatch, a file-map diff, or a trigger path OID missing or differing in the claiming stream's `file_map`; `apg_version` mismatch targets every language.",
+  "body": "Spawn selector: targets a stream in play with no record, a `scanner_version` or `config_digest` mismatch, a file-map diff, or a trigger-path diff against its own stored trigger baseline; an `apg_version` mismatch targets every language.",
   "properties": {},
   "out": [
     {
@@ -13,11 +13,6 @@
     {
       "kind": "realises",
       "target": "domain.service.language-spawn-selection",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "target": "domain.service.language-fact-set-reuse",
       "properties": {}
     },
     {
@@ -33,6 +28,11 @@
     {
       "kind": "implemented-by",
       "target": "src/targeting.rs",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.language-fact-set-skip",
       "properties": {}
     }
   ],

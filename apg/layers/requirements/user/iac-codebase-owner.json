@@ -14,6 +14,501 @@
       "kind": "requires",
       "target": "requirements.requirement.bicep-frontend",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-tfvars-binding",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-unmatched-override",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-scan-time-deps",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-local-module-source",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-structural-handoff",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-scan-integration",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-scan-time-deps",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-json-syntax",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-incremental-edges",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-lock-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-tfvars-unresolved",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-text-encoding",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-meta-argument-references",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-verification",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-import-dependency",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-using-dependency",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-id-prefix",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-provider-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-file-dependency-ingest",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-language-root",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-code-type",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-context-values",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-test-file-module",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-source-claim",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-error-count",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-engine-pin",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-error-count",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-build-staging",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-tofu-shadowing",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-override-merge",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-build-deps",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-line-spans",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-declaration-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-import-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-symbol-uses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-file-dependency-ingest",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-packaging",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-verification",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-variable-output-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-registry-reference",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-reference-uses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-duplicate-declaration",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-crash-reason",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-declaration-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-language-root",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-duplicate-declaration",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-source-handling",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-newline-statements",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-valid-syntax-parse",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-id-prefix",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-child-resources",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-crash-reason",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-child-references",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-text-encoding",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-dynamic-module-source",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-param-file-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-path-normalisation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-error-report",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-build-deps",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-packaging",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-code-type",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-source-handling",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-build-staging",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-test-references",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-local-module-path",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-remote-module-source",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-reference-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-language-ceiling",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-incremental-edges",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-structural-handoff",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-native-parse",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-parse-failure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-block-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-directory-module",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-module-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-override-files",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-local-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-resource-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-module-call-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-test-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-reference-unresolved",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-missing-local-module",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-scan-integration",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-hcl-residual",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-cache-prune",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.terraform-fixture-coverage",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-context-values",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-error-recovery",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-extends-dependency",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-file-module",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-fixture-coverage",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-func-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-func-functions",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-line-spans",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-missing-local-path",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-module-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-path-normalisation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-reference-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-source-claim",
+      "properties": {}
     }
   ],
   "in": []

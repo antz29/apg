@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "language-spawn-set",
-  "body": "The stream ids a scan targets from the declared claims and stored records, or the present-file streams on a first or forced scan.",
+  "body": "The set of stream ids a scan targets from the declared claims and stored records: a first scan's present-file streams and every stream in play on a forced scan.",
   "properties": {
     "kind": "entity"
   },
@@ -22,6 +22,11 @@
     {
       "kind": "writes",
       "source": "domain.service.language-spawn-selection",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.target-stream-spawn",
       "properties": {}
     }
   ]

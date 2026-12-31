@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "scan-rebuilds-db-from-the-store",
+  "body": "Every scan rebuilds `db.lbug` from every stored fact set and the authored layer rows through the full bulk load, reading no previous database, and an unchanged tree spawns no frontend.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

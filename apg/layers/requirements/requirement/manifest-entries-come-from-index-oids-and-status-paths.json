@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "manifest-entries-come-from-index-oids-and-status-paths",
-  "body": "The manifest takes each tracked unmodified file's OID from the git index and hashes only the paths git status reports, excluding ignored content and the standard skipped directories.",
+  "body": "`manifest::from_status` takes each tracked unmodified file's OID from the git index, hashes paths git status reports, and falls back to a tree walk when there is no git repository or the scan root lies outside the git workdir.",
   "properties": {
     "feature": "scan-change-identity"
   },

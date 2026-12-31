@@ -14,6 +14,326 @@
       "kind": "requires",
       "target": "requirements.requirement.cobol-dialect-cache-key",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-area-a-checks",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-build-staging",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-call-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-cobol2023-refusal",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-code-type",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-copy-diagnostics",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-copybook-files",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-copybook-search",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-crash-reason",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-data-reference-uses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-declarations-kept",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-dialect-control",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-dialect-selection",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-dialect-values",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-dynamic-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-error-count",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-error-report",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-exec-blocks",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-exec-cics-program-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-exec-cics-service-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-exec-cics-transactions",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-exec-sql-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-exec-sql-host-variables",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-external-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-external-type-targets",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-feature-levels",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-format-detection",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-header-recovery",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-ibm-reserved-words",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-impact-unit",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-inheritance-uses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-interface-prototypes",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-invoke-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-keyword-regression",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-language-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-length-limits",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-literal-call-uses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-method-functions",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-nist-parse",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-object-reference-uses",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-oo-recognition",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-oo-samples",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-packaging",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-perform-goto-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-perform-thru-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-performance-budget",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-procedure-calls",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-program-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-property-accessors",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-qualified-data-names",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-raise-no-facts",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-record-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-scan-flags",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-scan-integration",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-section-paragraph",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-section-targets",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-sentence-recovery",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-source-claim",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-source-handling",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-source-map",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-unit-structs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-unresolved-procedure",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol-verification",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cobol85-oo-words-as-names",
+      "properties": {}
     }
   ],
   "in": []

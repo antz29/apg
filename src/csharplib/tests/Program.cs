@@ -100,6 +100,7 @@ public static class TestMain
             TestRazorPipelineIntegration(baseDir);
             TestSolutionFixtureGraphShapes(baseDir);
             TestUnknownOptionRefused(baseDir);
+            TestListGlobsReportsVersion();
         }
         catch (Exception ex)
         {
@@ -251,6 +252,57 @@ public static class TestMain
         {
             Check($"{name} scan carries no Gen.g.cs record", !r.Out.Contains("Gen.g.cs", StringComparison.Ordinal), r.Out);
         }
+    }
+
+    /// <summary>
+    /// `--list-globs` reports the csharp stream's non-empty version: the
+    /// declared package version (bumpable per scanner), matching the production
+    /// assembly's informational version with build metadata stripped.
+    /// </summary>
+    private static void TestListGlobsReportsVersion()
+    {
+        var outWriter = new StringWriter();
+        var errWriter = new StringWriter();
+        var oldOut = Console.Out;
+        var oldErr = Console.Error;
+        Console.SetOut(outWriter);
+        Console.SetError(errWriter);
+        int code;
+        try
+        {
+            code = Apg.CsharpFrontend.Program.Main(new[] { "--list-globs" });
+        }
+        finally
+        {
+            Console.SetOut(oldOut);
+            Console.SetError(oldErr);
+        }
+        string output = outWriter.ToString();
+        Check("--list-globs exits 0", code == 0, "exit " + code + "\n" + errWriter);
+
+        string version = "";
+        try
+        {
+            using var doc = JsonDocument.Parse(output);
+            foreach (var stream in doc.RootElement.GetProperty("streams").EnumerateArray())
+            {
+                if (Str(stream, "language") == "csharp") version = Str(stream, "version");
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("--list-globs prints a JSON declaration", false, ex.Message + "\n" + output);
+        }
+
+        var assemblyVersion = typeof(Apg.CsharpFrontend.Program).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+        int plus = assemblyVersion.IndexOf('+');
+        if (plus >= 0) assemblyVersion = assemblyVersion.Substring(0, plus);
+
+        Check("--list-globs csharp version is non-empty", version.Length > 0, output);
+        Check("--list-globs csharp version is 0.0.0", version == "0.0.0", output);
+        Check("--list-globs csharp version matches the production assembly version",
+            version == assemblyVersion, $"reported '{version}' vs assembly '{assemblyVersion}'");
     }
 
     /// <summary>

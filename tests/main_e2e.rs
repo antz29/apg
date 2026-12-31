@@ -8382,13 +8382,12 @@ mod e2e {
     }
 
     /// A scratch /tmp repo driven by the CANDIDATE binary only
-    /// (`global.constraint.no-real-project-test`): a second real `apg scan` of
-    /// an unchanged repo takes the freshness fast-path — the verdict is
-    /// printed, ZERO frontends run, and `db.lbug` is not rebuilt; a content
-    /// edit falls back to a full re-scan. The printed `staleness_line` verdict
-    /// agrees with the fast-path decision both ways: FRESH ⇒ fast-path, and a
-    /// recorded-dirty tree whose content digest changed at the SAME sha prints
-    /// STALE and falls through the full pipeline.
+    /// (`global.constraint.no-real-project-test`): the one scan path is
+    /// exercised end to end — no scan prints a staleness or fast-path line; an
+    /// unchanged-tree re-scan spawns ZERO frontends yet still rebuilds
+    /// `db.lbug` from the stored fact sets (the full load); a content edit —
+    /// uncommitted, or a same-sha dirty-content change — spawns the go
+    /// frontend.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn acceptance_scan_freshness_fast_path_noop_and_content_edit_fallback() {
@@ -8434,30 +8433,32 @@ mod e2e {
             err_of(&first)
         );
         let db = repo_dir.join("apg/.trans/db.lbug");
-        let db_before = std::fs::read(&db).unwrap();
+        let assert_no_freshness_verdict = |err: &str| {
+            assert!(
+                !err.contains("→ FRESH") && !err.contains("→ STALE") && !err.contains("fast-path"),
+                "no scan may print a staleness or fast-path line: {err}"
+            );
+        };
 
-        // ---- (1) no-op re-scan: FRESH ⇒ fast-path, zero frontends, no rebuild.
+        // ---- (1) no-op re-scan: zero frontends, but db.lbug is rebuilt from
+        // the stored fact sets by the one full-load path.
         let second = run_in(&repo_dir, &["scan", "."]);
         let second_err = err_of(&second);
-        assert!(
-            second_err.contains("→ FRESH"),
-            "the printed staleness verdict must be FRESH: {second_err}"
-        );
-        assert!(
-            second_err.contains("fast-path"),
-            "the fast-path verdict must be printed: {second_err}"
-        );
+        assert_no_freshness_verdict(&second_err);
         assert!(
             !second_err.contains("[scan] running"),
-            "the fast-path must spawn no frontend: {second_err}"
+            "the unchanged tree must spawn no frontend: {second_err}"
         );
-        assert_eq!(
-            std::fs::read(&db).unwrap(),
-            db_before,
-            "the fast-path must not rebuild db.lbug"
+        assert!(
+            second_err.contains("graph (full load):")
+                && second_err.contains("[load] writing parquet load files")
+                && second_err.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the unchanged tree must rebuild db.lbug from the store: {second_err}"
         );
+        assert!(db.exists(), "the rebuilt db.lbug must exist");
 
-        // ---- (2) an uncommitted content edit at the same sha ⇒ STALE + full run.
+        // ---- (2) an uncommitted content edit: the go frontend spawns, with no
+        // staleness or fast-path line printed.
         std::fs::write(
             repo_dir.join("main.go"),
             "package main\n\nfunc main() { helper() }\n\nfunc helper() {}\n",
@@ -8465,23 +8466,14 @@ mod e2e {
         .unwrap();
         let third = run_in(&repo_dir, &["scan", "."]);
         let third_err = err_of(&third);
-        assert!(
-            third_err.contains("→ STALE"),
-            "an uncommitted content edit must print STALE: {third_err}"
-        );
-        assert!(
-            !third_err.contains("fast-path"),
-            "a stale tree must fall through to the full pipeline: {third_err}"
-        );
+        assert_no_freshness_verdict(&third_err);
         assert!(
             third_err.contains("[scan] running go frontend"),
-            "a stale tree must run the frontend: {third_err}"
+            "a content edit must run the go frontend: {third_err}"
         );
 
-        // ---- (3) recorded-dirty tree, digest changes at the SAME sha ⇒ STALE
-        // from `staleness_line` and the full pipeline (never the fast-path).
-        // The scan above recorded the dirty tree (main.go modified, uncommitted)
-        // with its content digest; change the content again at the same sha.
+        // ---- (3) a second uncommitted content edit at the SAME sha: the go
+        // frontend spawns again, with no staleness or fast-path line printed.
         std::fs::write(
             repo_dir.join("main.go"),
             "package main\n\nfunc main() { helper(); helper() }\n\nfunc helper() {}\n",
@@ -8489,17 +8481,10 @@ mod e2e {
         .unwrap();
         let fourth = run_in(&repo_dir, &["scan", "."]);
         let fourth_err = err_of(&fourth);
-        assert!(
-            fourth_err.contains("→ STALE"),
-            "a same-sha dirty-content change must print STALE: {fourth_err}"
-        );
-        assert!(
-            !fourth_err.contains("fast-path"),
-            "a same-sha dirty-content change must fall through: {fourth_err}"
-        );
+        assert_no_freshness_verdict(&fourth_err);
         assert!(
             fourth_err.contains("[scan] running go frontend"),
-            "a same-sha dirty-content change must run the frontend: {fourth_err}"
+            "a same-sha dirty-content change must run the go frontend: {fourth_err}"
         );
 
         // ---- teardown: the scratch repo AND the isolated HOME ----
@@ -8507,13 +8492,12 @@ mod e2e {
     }
 
     /// An acceptance on a scratch /tmp repo driven by the CANDIDATE binary:
-    /// an unchanged tree still takes the FRESH fast path on a
-    /// plain re-scan, while the SAME tree scanned with `--force` closes the
-    /// live session before the fence and so prints the closed-session
-    /// contention refusal (unreadable: lock-order refusal, never `→ FRESH`)
-    /// as its pre-force verdict, logs neither the retired warm-cache/incremental
-    /// lines nor the frontend-skipped marker, and rebuilds `db.lbug` from
-    /// scratch by re-running the present-file frontends.
+    /// the one scan path — a plain re-scan of an unchanged tree spawns ZERO
+    /// frontends yet still rebuilds `db.lbug` from every stored fact set (the
+    /// full load) and prints no `→ FRESH`, `→ STALE` or fast-path line; the
+    /// SAME tree scanned with `--force` discards and rebuilds `db.lbug` from
+    /// scratch by re-running the present-file frontends, logging neither the
+    /// retired warm-cache/incremental lines nor the frontend-skipped marker.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn forced_scan_bypasses_the_fast_path_and_the_warm_cache_on_an_unchanged_tree() {
@@ -8557,35 +8541,41 @@ mod e2e {
         );
         let db = repo_dir.join("apg/.trans/db.lbug");
 
-        // ---- (1) a plain re-scan of the unchanged tree: FRESH ⇒ fast path ----
+        // ---- (1) a plain re-scan of the unchanged tree: the one scan path —
+        // zero frontends spawned, no FRESH/STALE/fast-path line, and db.lbug is
+        // rebuilt from the stored fact sets by the full load ----
         let plain = run(&["scan", "."]);
-        assert!(plain.contains("→ FRESH"), "plain re-scan verdict: {plain}");
         assert!(
-            plain.contains("fast-path"),
-            "the fast path must be taken: {plain}"
+            !plain.contains("→ FRESH")
+                && !plain.contains("→ STALE")
+                && !plain.contains("fast-path"),
+            "no scan may print a staleness or fast-path line: {plain}"
         );
         assert!(
             !plain.contains("[scan] running"),
-            "the fast path must spawn no frontend: {plain}"
+            "the unchanged tree must spawn no frontend: {plain}"
         );
+        assert!(
+            plain.contains("graph (full load):")
+                && plain.contains("[load] writing parquet load files")
+                && plain.contains("[load] db.lbug rebuilt on the session's held connection"),
+            "the unchanged tree must rebuild db.lbug from the store: {plain}"
+        );
+        assert!(db.exists(), "the rebuilt db.lbug must exist");
         let inode_before = std::fs::metadata(&db).unwrap().ino();
 
-        // ---- (2) the SAME tree with --force: the guard closes the live session
-        // before the fence, so the pre-force verdict is the unreadable
-        // lock-order refusal (never FRESH); the fast path and stored-fact
-        // reuse are bypassed, and db.lbug is rebuilt from scratch ----
+        // ---- (2) the SAME tree with --force: the derived index is discarded
+        // and db.lbug is rebuilt from scratch by re-running the frontends ----
         let forced = run(&["scan", ".", "--force"]);
         assert!(
-            forced.contains("is unreadable: lock-order refusal") && !forced.contains("→ FRESH"),
-            "the forced scan's pre-force verdict must render the closed-session refusal, not FRESH: {forced}"
+            !forced.contains("→ FRESH")
+                && !forced.contains("→ STALE")
+                && !forced.contains("fast-path"),
+            "no scan may print a staleness or fast-path line: {forced}"
         );
         assert!(
             forced.contains("[scan] forced rebuild (--force) — full scan"),
             "the forced reason must be logged: {forced}"
-        );
-        assert!(
-            !forced.contains("fast-path"),
-            "the forced scan must override the fast path: {forced}"
         );
         assert!(
             !forced.contains("[scan] warm cache:") && !forced.contains("[scan] incremental:"),
@@ -8598,6 +8588,11 @@ mod e2e {
         assert!(
             forced.contains("[scan] running go frontend"),
             "the forced scan must re-run the frontend: {forced}"
+        );
+        assert!(
+            forced.contains("graph (full load):")
+                && forced.contains("[load] writing parquet load files"),
+            "the forced scan must rebuild db.lbug from scratch: {forced}"
         );
         assert_ne!(
             std::fs::metadata(&db).unwrap().ino(),
@@ -8864,11 +8859,12 @@ mod e2e {
     /// before the authored tail lands, so the target is live, both authored
     /// edges land, and no `spec drift` refusal fires. The scratch repo's Python
     /// function is scanned once with the real Python frontend (recording its
-    /// record and fact set in the shared store), then the repo is forced
-    /// through a stubbed `pyfrontend` (a language-identical artifact replacing
-    /// the stub's stream with nothing): the stub emits no `app.py` facts, but
-    /// the full-store assembly re-assembles the stored `app.py` fact set, so the
-    /// target stays live. The authored edges are added afterwards; scan 3's
+    /// record and fact set in the shared store), then the repo is scanned
+    /// through a stubbed `pyfrontend` that declares the real Python
+    /// `--list-globs` claim (so the stored py stream stays declared) but emits
+    /// no `app.py` facts on the run path: the full-store assembly re-assembles
+    /// the stored `app.py` fact set, so the target stays live. The authored
+    /// edges are added afterwards; scan 3's
     /// `notes.txt` misc edit selects the `misc` stream (the edited
     /// `apg/layers/**/*.json` node files sit under the pruned `apg/` layout, so
     /// they select no scan stream and land through the full-store authored
@@ -8917,9 +8913,11 @@ mod e2e {
             .expect("the cold scan must carry the Python function FQN");
 
         // An isolated frontend dir with the SAME language set (so the stored
-        // stream records still match) but a `pyfrontend` stub that emits
-        // nothing: `app.py` stays stored in the shared store and is re-assembled
-        // from its stored fact set, never from a pyfrontend spawn.
+        // stream records still match) but a `pyfrontend` stub that declares the
+        // real Python claim in `--list-globs` (so the stored py stream stays
+        // declared) and emits nothing on the run path: `app.py` stays stored in
+        // the shared store and is re-assembled from its stored fact set, never
+        // from a pyfrontend spawn.
         let real_frontends = testutil::apg_bin()
             .parent()
             .expect("apg binary parent")
@@ -8939,7 +8937,15 @@ mod e2e {
             std::os::unix::fs::symlink(entry.path(), stub_dir.join(entry.file_name())).unwrap();
         }
         let py_stub = stub_dir.join("pyfrontend");
-        std::fs::write(&py_stub, "#!/bin/sh\nexit 0\n").unwrap();
+        let real_py = real_frontends.join("pyfrontend");
+        std::fs::write(
+            &py_stub,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--list-globs\" ]; then\n  exec \"{}\" --list-globs\nfi\nexit 0\n",
+                real_py.display()
+            ),
+        )
+        .unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&py_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -8952,13 +8958,14 @@ mod e2e {
                 .output()
         };
 
-        // Scan 2 (stub Python, forced): `app.py` is unchanged, so its stored
-        // record and fact set survive in the shared store; the stub never emits
+        // Scan 2 (stub Python, changed-tree): the stub declares the py claim so
+        // the stored py stream stays declared while `app.py` is unchanged, so
+        // its stored record and fact set are not targeted; the stub never emits
         // its code, yet the full-store assembly re-assembles the stored py fact
         // set, so the target FQN stays live.
         std::fs::write(repo_dir.join("notes.txt"), "v1\n").unwrap();
         scratch_commit_all(&repo_dir, "non-code change");
-        let seed = stub_run(&["scan", ".", "--force"]);
+        let seed = stub_run(&["scan", "."]);
         let seed_err = String::from_utf8_lossy(&seed.stderr).into_owned();
         assert!(seed.status.success(), "seed scan: {seed_err}");
         assert_eq!(
@@ -9575,11 +9582,11 @@ mod e2e {
     /// lands in the database, and the published `db.lbug` equals a `--force`
     /// full rebuild of the same tree on every table.
     ///
-    /// (b) Pending state is discarded by `run_pipeline_impl`'s pending probe
-    /// (the derived index is rebuilt from `apg/layers/**` and the assembled
-    /// graph): the one full bulk load runs, no retired warm-cache/incremental
-    /// line is logged, and the published `db.lbug` equals a `--force` full
-    /// rebuild on every table.
+    /// (b) A database carrying pending state (an admitted-but-unsaved durable
+    /// row) is rebuilt by the one full-store assembly (from `apg/layers/**`
+    /// and the stored fact sets): the one full bulk load runs, no retired
+    /// warm-cache/incremental line is logged, and the published `db.lbug`
+    /// equals a `--force` full rebuild on every table.
     ///
     /// Scratch `/tmp` repos only; CANDIDATE binary only
     /// (`global.constraint.no-real-project-test`).
@@ -9744,7 +9751,7 @@ mod e2e {
         );
 
         // The same one-file edit, but the database carries an admitted-but-
-        // unsaved durable row: the pending probe must discard and rebuild it.
+        // unsaved durable row: the full-store assembly rebuilds it.
         std::fs::write(
             pending_repo.join("a/a.go"),
             "package a\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf is the leaf function.\nfunc Leaf() int { return 9 }\n",
@@ -9781,10 +9788,6 @@ mod e2e {
                 && pending_err.contains("[load] db.lbug rebuilt on the session's held connection"),
             "the pending cause must run the one full bulk load: {pending_err}"
         );
-        assert!(
-            pending_err.contains("[load] database carries pending state"),
-            "run_pipeline_impl's pending probe must still discard the derived index: {pending_err}"
-        );
         let pending_db = pending_apg.join(specs::TRANS).join("db.lbug");
         let pending_full = every_table_snapshot(&pending_db);
         pending_run(&["scan", ".", "--force"]);
@@ -9798,24 +9801,22 @@ mod e2e {
 
     /// A real scratch-repo `apg scan` (a process spawn plus `db.lbug` I/O):
     /// the emitted per-phase timing report is first-class and truthful on the
-    /// real paths. A cold full scan emits
-    /// BOTH lines (human `[timing]` + machine `[timing-json]`) carrying all
-    /// four phases with NO skip marker; a no-op re-scan of the unchanged repo
-    /// takes the freshness fast-path and its report marks the frontend phase
-    /// `frontend-skipped` — it reuses `db.lbug` BYTE-FOR-BYTE while
-    /// `APG_FRONTEND_DIR` points at a sentinel directory whose only frontend
-    /// cannot spawn (so a mis-taken path fails instead of quietly running
-    /// one), and the fast path still applies after a byte-identical touch (the
-    /// decision is content identity, never mtime); a content edit forces a
-    /// normal scan whose report clears the marker. On a frontend-running scan
-    /// the machine line carries
-    /// one `frontend_entries` object per spawn (a non-empty language and its own
-    /// positive `elapsed_ns`), a `frontend_sum_ns` equal to their exact sum, and
-    /// the distinct phase-wall `frontend_ns`; the fast-path line carries no
-    /// entries and a zero aggregate. The in-process model/round-trip assertions
-    /// stay in `apg.timing::tests::unit`; this test supplies the real-scan
-    /// coverage the acceptance requires. Candidate binary only, against a scratch
-    /// `/tmp` git repo (`global.constraint.no-real-project-test`).
+    /// one scan path. A cold full scan emits BOTH lines (human `[timing]` +
+    /// machine `[timing-json]`) carrying all four phases with NO skip marker
+    /// and records the go frontend's per-spawn entry; a no-op re-scan of the
+    /// unchanged repo spawns ZERO frontends yet emits all four phases with no
+    /// `frontend-skipped` marker and rebuilds `db.lbug` from the stored fact
+    /// sets by the full load — the same holds after a byte-identical touch (the
+    /// target set is content identity, never mtime); a content edit runs the
+    /// go frontend with no `frontend-skipped` marker. On a frontend-running
+    /// scan the machine line carries one `frontend_entries` object per spawn
+    /// (a non-empty language and its own positive `elapsed_ns`), a
+    /// `frontend_sum_ns` equal to their exact sum, and the distinct phase-wall
+    /// `frontend_ns`; a zero-target scan carries no entries and a zero
+    /// aggregate. The in-process model/round-trip assertions stay in
+    /// `apg.timing::tests::unit`; this test supplies the real-scan coverage the
+    /// acceptance requires. Candidate binary only, against a scratch `/tmp`
+    /// git repo (`global.constraint.no-real-project-test`).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn acceptance_scan_emits_per_phase_timing_report_with_fast_path_skip_marker() {
@@ -9966,6 +9967,45 @@ mod e2e {
                 );
             }
         };
+        // A zero-target scan (the unchanged tree, or a byte-identical touch):
+        // spawns no frontend, emits all four timing phases with no
+        // `frontend-skipped` marker, and rebuilds `db.lbug` from the stored
+        // fact sets by the full load.
+        let assert_zero_target_scan = |label: &str, stderr: &str| {
+            assert!(
+                !stderr.contains("[scan] running"),
+                "{label}: the unchanged tree must spawn no frontend: {stderr}"
+            );
+            assert!(
+                !stderr.contains("fast-path"),
+                "{label}: no fast-path line is printed: {stderr}"
+            );
+            assert_four_phases(stderr);
+            assert!(
+                !stderr.contains("frontend-skipped"),
+                "{label}: a zero-target scan must not mark the frontend skipped: {stderr}"
+            );
+            assert!(
+                !machine_report(stderr).frontend_skipped(),
+                "{label}: the zero-target machine line must not carry frontend_skipped"
+            );
+            let json = machine_json(stderr);
+            assert!(
+                frontend_entries(&json).is_empty(),
+                "{label}: the zero-target scan runs no frontend, so there are no entries: {json}"
+            );
+            assert_eq!(
+                json.get("frontend_sum_ns").and_then(|v| v.as_u64()),
+                Some(0),
+                "{label}: a zero-target frontend phase aggregates to zero: {json}"
+            );
+            assert!(
+                stderr.contains("graph (full load):")
+                    && stderr.contains("[load] writing parquet load files")
+                    && stderr.contains("[load] db.lbug rebuilt on the session's held connection"),
+                "{label}: the unchanged tree must rebuild db.lbug from the store: {stderr}"
+            );
+        };
 
         run_in(&repo_dir, &["init", "."]);
         scratch_commit_all(&repo_dir, "apg init");
@@ -9987,91 +10027,28 @@ mod e2e {
             "cold scan: {cold_entries} frontend entries, sum={cold_sum}ns wall={cold_wall}ns"
         );
 
-        // ---- (2) no-op re-scan: fast-path, all four phases + skip marker ----
-        // The fast path must reuse `db.lbug` byte-for-byte, so snapshot the
-        // main database file around the re-scan. The re-scan runs with
-        // `APG_FRONTEND_DIR` pointed at a sentinel whose only frontend artifact
-        // cannot be spawned (an empty dir would fall through to the
-        // compile-time baked artifact paths): if the path were mis-taken and a
-        // frontend spawned, the spawn itself would fail the scan.
+        // ---- (2) no-op re-scan: zero frontends, all four phases, no skip
+        // marker, and db.lbug rebuilt from the store ----
         let db_path = repo_dir
             .join(specs::LAYOUT)
             .join(specs::TRANS)
             .join("db.lbug");
-        let db_before_noop = std::fs::read(&db_path).unwrap();
-        let sentinel_frontends = base.join("frontends-sentinel");
-        std::fs::create_dir_all(&sentinel_frontends).unwrap();
-        std::fs::write(sentinel_frontends.join("gofrontend"), "not an executable\n").unwrap();
-        let sentinel_s = sentinel_frontends.to_str().unwrap();
-        let noop = stderr_of(&run_in_with_env(
-            &repo_dir,
-            &["scan", "."],
-            &[("APG_FRONTEND_DIR", sentinel_s)],
-        ));
-        assert!(noop.contains("fast-path"), "fast-path verdict: {noop}");
-        assert!(
-            !noop.contains("[scan] running"),
-            "the fast-path must spawn no frontend under the sentinel dir: {noop}"
-        );
-        assert_eq!(
-            std::fs::read(&db_path).unwrap(),
-            db_before_noop,
-            "the fast-path must reuse db.lbug byte-for-byte, not rebuild it"
-        );
-        assert_four_phases(&noop);
-        assert!(
-            noop.contains("frontend-skipped"),
-            "the fast-path must mark the frontend phase skipped: {noop}"
-        );
-        assert!(
-            machine_report(&noop).frontend_skipped(),
-            "the fast-path machine line must carry frontend_skipped"
-        );
-        let noop_json = machine_json(&noop);
-        assert!(
-            frontend_entries(&noop_json).is_empty(),
-            "the fast-path runs no frontend, so there are no entries: {noop_json}"
-        );
-        assert_eq!(
-            noop_json.get("frontend_sum_ns").and_then(|v| v.as_u64()),
-            Some(0),
-            "a skipped frontend phase aggregates to zero: {noop_json}"
-        );
-        assert_eq!(
-            noop_json.get("frontend_ns").and_then(|v| v.as_u64()),
-            Some(0),
-            "a skipped frontend phase has a zero phase wall: {noop_json}"
-        );
+        let noop = stderr_of(&run_in(&repo_dir, &["scan", "."]));
+        assert_zero_target_scan("no-op re-scan", &noop);
+        assert!(db_path.exists(), "the rebuilt db.lbug must exist");
 
-        // ---- (2b) a byte-identical touch stays on the fast path ----
+        // ---- (2b) a byte-identical touch still spawns zero frontends ----
         // Rewrite `main.go` with exactly its committed bytes: the mtime moves,
-        // the content identity does not, so the decision must still be FRESH —
-        // proving it is content-based, never mtime-based — and the database is
-        // again reused untouched.
+        // the content identity does not, so no stream targets — proving the
+        // target set is content-based, never mtime-based — and the database is
+        // rebuilt from the store again.
         let main_go = repo_dir.join("main.go");
         let main_go_bytes = std::fs::read(&main_go).unwrap();
         std::fs::write(&main_go, &main_go_bytes).unwrap();
-        let db_before_touch = std::fs::read(&db_path).unwrap();
         let touched = stderr_of(&run_in(&repo_dir, &["scan", "."]));
-        assert!(
-            touched.contains("fast-path"),
-            "a byte-identical touch must stay on the fast path: {touched}"
-        );
-        assert!(
-            touched.contains("frontend-skipped"),
-            "the touched-tree re-scan must still mark the frontend phase skipped: {touched}"
-        );
-        assert!(
-            machine_report(&touched).frontend_skipped(),
-            "the touched-tree machine line must still carry frontend_skipped"
-        );
-        assert_eq!(
-            std::fs::read(&db_path).unwrap(),
-            db_before_touch,
-            "the fast path after a byte-identical touch must reuse db.lbug byte-for-byte"
-        );
+        assert_zero_target_scan("byte-identical touch", &touched);
 
-        // ---- (3) a content edit forces a normal scan: the marker clears ----
+        // ---- (3) a content edit runs the go frontend ----
         std::fs::write(
             repo_dir.join("main.go"),
             "package main\n\nfunc main() { helper() }\n\nfunc helper() {}\n",
@@ -10080,12 +10057,16 @@ mod e2e {
         let edited = stderr_of(&run_in(&repo_dir, &["scan", "."]));
         assert_four_phases(&edited);
         assert!(
+            edited.contains("[scan] running go frontend"),
+            "a content edit must run the go frontend: {edited}"
+        );
+        assert!(
             !edited.contains("frontend-skipped"),
-            "a normal scan clears the skip marker: {edited}"
+            "a frontend-running scan must not mark the frontend skipped: {edited}"
         );
         assert!(
             !machine_report(&edited).frontend_skipped(),
-            "the normal scan's machine line must clear the skip marker"
+            "the content-edit scan's machine line must not carry frontend_skipped"
         );
         let (edited_entries, edited_sum, edited_wall) =
             assert_per_frontend_timing("content-edit scan", &edited);
@@ -14350,11 +14331,12 @@ mod e2e {
     /// pending-removal ledger identity) and an UNRECOGNISED TABLE SHAPE (a node
     /// table this binary's schema does not declare).
     ///
-    /// * `apg scan`: the same freshness verdict that makes `is_fresh` false
-    ///   routes `run_pipeline_impl` through the one full-store assembly,
+    /// * `apg scan`: the one scan path — no freshness verdict routes the
+    ///   pipeline; every scan runs the one full-store assembly from the stored
+    ///   fact sets and the authored `apg/layers/**` rows,
     ///   `discard_derived_index` removes `db.lbug` with its `.wal`/`.shm`
-    ///   sidecars, and the full load rebuilds it from the durable
-    ///   `apg/layers/**` node files.
+    ///   sidecars, and the full load rebuilds it from the stored fact sets and
+    ///   the durable `apg/layers/**` node files.
     /// * `apg query`: a read is handle-free and served by the worktree's live
     ///   session (the session's held connection; the query invocation opens no
     ///   database handle of its own) — it takes no lock and never writes, so it
@@ -14568,10 +14550,6 @@ mod e2e {
         );
         let stderr = String::from_utf8_lossy(&scan.stderr);
         assert!(
-            stderr.contains("[load] database carries pending state"),
-            "the scan must classify the pending state as an unclean exit: {stderr}"
-        );
-        assert!(
             stderr.contains("[load] writing parquet load files"),
             "the scan must take the full-load rebuild: {stderr}"
         );
@@ -14633,11 +14611,6 @@ mod e2e {
         assert!(
             scan.status.success(),
             "the pending-state recovery scan must succeed: {}",
-            String::from_utf8_lossy(&scan.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&scan.stderr).contains("[load] database carries pending state"),
-            "the scan must classify the pending state as an unclean exit: {}",
             String::from_utf8_lossy(&scan.stderr)
         );
         assert_rebuilt();
@@ -14716,10 +14689,10 @@ mod e2e {
     /// per-language frontend binaries), sharded over 501 directories. The
     /// acceptance measures the ONE-FILE RESCAN, not the cold baseline.
     ///
-    /// Pinned in one scenario (write-through scan model: a changed-tree scan
-    /// spawns only the target streams, each clean stream's record and fact set
-    /// are written through the shared fact store, and every scan past the
-    /// fast path runs the one store-driven full assembly and full bulk load):
+    /// Pinned in one scenario (the one write-through scan model: a scan spawns
+    /// only the target streams, each clean stream's record and fact set are
+    /// written through the shared fact store, and every scan runs the one
+    /// store-driven full assembly and full bulk load):
     /// 1. a cold full scan establishes the baseline and records the cold
     ///    `ingest_assembly_ns` from the machine-readable `[timing-json]` line;
     /// 2. ONE `.txt` edit rescans write-through — the one-file misc edit
@@ -14752,15 +14725,15 @@ mod e2e {
     ///    the assembly cannot silently diverge at scale;
     /// 6. adding ONE durable `apg/layers/global/constraint` node file (a
     ///    spec-only delta) moves the freshness key (a tracked non-backlog
-    ///    file) but no stream's snapshot/file map changes, so the fast path is
-    ///    not taken and the scan proceeds with an empty target set — no
-    ///    frontend spawns — and the one full-store assembly admits the authored
-    ///    tail and the full bulk load projects the new authored `Constraint`
-    ///    row.
-    /// 7. an unchanged-tree re-scan takes the freshness fast path — zero
-    ///    frontends and `db.lbug` byte-identical — inside the
-    ///    `WARM_NOOP_WALL_LIMIT` human-gate ceiling, with its measured wall
-    ///    printed for the gate report.
+    ///    file) but no stream's snapshot/file map changes, so the scan proceeds
+    ///    with an empty target set — no frontend spawns — and the one
+    ///    full-store assembly admits the authored tail and the full bulk load
+    ///    projects the new authored `Constraint` row.
+    /// 7. an unchanged-tree re-scan spawns zero frontends, emits its timing and
+    ///    runs the one full-store assembly and bulk load — with no fast-path or
+    ///    `frontend-skipped` line — inside the `WARM_NOOP_WALL_LIMIT`
+    ///    human-gate ceiling, with its measured wall printed for the gate
+    ///    report.
     ///
     /// Scratch `/tmp` git repo only, CANDIDATE binary only
     /// (`global.constraint.no-real-project-test`).
@@ -14846,11 +14819,11 @@ mod e2e {
         // A fixed absolute ingest-assembly ceiling (10 s), comfortably inside
         // the 120 s wall-clock gate.
         const INCREMENTAL_ASSEMBLY_CEILING_NS: u64 = 10_000_000_000;
-        // The warm no-op ceiling: an unchanged >50k-file tree takes the
-        // freshness fast path with zero frontends and no DB rebuild, so only
-        // the content walk is on the clock. The bound is the human-gate budget
-        // recorded in the implementation note on this scenario, and the
-        // scenario runs in the runner's pinned-scale serial pass
+        // The warm no-op ceiling: an unchanged >50k-file tree spawns zero
+        // frontends and runs the one full-store assembly and bulk load, all on
+        // the clock. The bound is the human-gate budget recorded in the
+        // implementation note on this scenario, and the scenario runs in the
+        // runner's pinned-scale serial pass
         // (`E2E_PINNED_SCALE_SCENARIOS` in `scripts/test-e2e.sh`).
         const WARM_NOOP_WALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
         // >50k tracked files: 501 directories × 100 tiny `misc` files.
@@ -15001,35 +14974,38 @@ mod e2e {
             "the delta ingest-assembly must stay under the {INCREMENTAL_ASSEMBLY_CEILING_NS} ns fixed ceiling; got {inc_assembly_ns} ns (cold full assembly {cold_assembly_ns} ns)"
         );
 
-        // ---- (2b) warm no-op: the unchanged tree takes the fast path ------
+        // ---- (2b) warm no-op: the unchanged tree on the one scan path -----
         // The scan above recorded this edited, uncommitted tree, so a re-scan
-        // of the same bytes is FRESH with no stream targeting: it must reuse
-        // `db.lbug` with zero frontends and rebuild nothing, costing only the
-        // freshness walk. The measured wall is printed for the human gate and
-        // bounded by a fixed warm ceiling.
-        let warm_db = repo_dir.join("apg/.trans/db.lbug");
-        let db_before_warm = std::fs::read(&warm_db).unwrap();
+        // of the same bytes targets no stream: it spawns zero frontends yet
+        // still emits its timing report and runs the one full-store assembly
+        // and full bulk load, with no fast-path or `frontend-skipped` line.
+        // The measured wall is printed for the human gate and bounded by a
+        // fixed warm ceiling.
         let warm_start = std::time::Instant::now();
         let warm = stderr_of(&run_in(&repo_dir, &["scan", "."]));
         let warm_wall = warm_start.elapsed();
         assert!(
-            warm.contains("[scan] fast-path:"),
-            "an unchanged tree must take the fast path: {warm}"
-        );
-        assert!(
-            warm.contains("frontend-skipped"),
-            "the fast-path must mark the frontend phase skipped: {warm}"
+            !warm.contains("fast-path") && !warm.contains("frontend-skipped"),
+            "an unchanged-tree scan prints no fast-path or frontend-skipped line: {warm}"
         );
         assert!(
             !warm.contains("[scan] running"),
-            "the fast-path must spawn no frontend: {warm}"
+            "the unchanged tree must spawn no frontend: {warm}"
         );
-        assert_eq!(
-            std::fs::read(&warm_db).unwrap(),
-            db_before_warm,
-            "the fast-path must reuse db.lbug byte-for-byte, not rebuild it"
+        assert!(
+            warm.contains("[timing]"),
+            "an unchanged-tree scan must emit its timing report: {warm}"
         );
-        eprintln!("warm no-op: wall={} ms", warm_wall.as_millis());
+        let warm_assembly_ns = timing_ns(&warm, "ingest_assembly_ns");
+        assert!(
+            warm.contains("graph (full load):")
+                && warm.contains("[load] writing parquet load files"),
+            "the unchanged tree must run the one full-store assembly and bulk load: {warm}"
+        );
+        eprintln!(
+            "warm no-op: wall={} ms assembly={warm_assembly_ns} ns",
+            warm_wall.as_millis()
+        );
         assert!(
             warm_wall < WARM_NOOP_WALL_LIMIT,
             "the warm no-op rescan must finish under the pinned {} s ceiling; took {:?}",

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "codebase-navigator-prompt",
-  "body": "The navigator prompt states the six staged-flow write/review cycles, per-task cadence, context check/handover, Feedback routing, queue block/unblock, defect filing, tool grants, task-size cut, intake split and scratch-only writes.",
+  "body": "The navigator prompt states the six staged-flow write/review cycles, the pre-plan RFC audit, per-task cadence, context check/handover, Feedback routing, queue block/unblock, defect filing, tool grants, task-size cut and scratch-only writes.",
   "properties": {},
   "out": [
     {
@@ -78,6 +78,11 @@
     {
       "kind": "realises",
       "target": "domain.service.staged-gate-discipline",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.rfc-verification-gate",
       "properties": {}
     }
   ],

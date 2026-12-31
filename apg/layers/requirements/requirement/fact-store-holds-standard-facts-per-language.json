@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "fact-store-holds-standard-facts-per-language",
-  "body": "The fact store holds each stream's standard `schema::Record` facts as the scanner emitted them, while FQN rendering and edge resolution happen at ingest.",
+  "body": "The fact store holds each stream's standard `schema::Record` facts as the scanner emitted them, ingested under a per-stream `lang_switch` record, while FQN rendering and edge resolution happen at ingest.",
   "properties": {
     "feature": "scan-write-through-fact-store"
   },

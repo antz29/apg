@@ -81,11 +81,6 @@
       "properties": {}
     },
     {
-      "kind": "realises",
-      "target": "domain.service.skipped-language-reuse",
-      "properties": {}
-    },
-    {
       "kind": "implemented-by",
       "target": "rust.apg.scan",
       "properties": {}
@@ -93,6 +88,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.pipeline",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.stored-fact-set-assembly",
       "properties": {}
     }
   ],

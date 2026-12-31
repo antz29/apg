@@ -583,7 +583,7 @@ mod e2e {
     /// `--force` rebuild.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend, db.lbug); run via cargo test-e2e"]
-    fn file_dependency_edges_survive_full_and_spliced_builds() {
+    fn file_dependency_edges_survive_full_and_changed_tree_builds() {
         let p = Parity::new(
             "ps-file-deps",
             &[

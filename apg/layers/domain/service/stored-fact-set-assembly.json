@@ -1,0 +1,46 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "stored-fact-set-assembly",
+  "body": "The capability that carries a skipped stream's stored fact set into the assembled graph, so every unchanged language's nodes and edges survive the scan.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spawned-stream-and-scope-stay-aligned",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.skipped-language-facts-remain-stored",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stored-fact-set-reproduces-every-node",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.shared-fact-store",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.store-assembly",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.fact-store",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.scan-driver",
+      "properties": {}
+    }
+  ]
+}

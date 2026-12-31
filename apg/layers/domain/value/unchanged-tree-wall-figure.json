@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "unchanged-tree-wall-figure",
+  "body": "The wall figure the pinned-scale unchanged-tree acceptance scenario prints from a scan that targets no stream and rebuilds `db.lbug` from the stored fact sets.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.pinned-scale-unchanged-tree-acceptance",
+      "properties": {}
+    }
+  ]
+}

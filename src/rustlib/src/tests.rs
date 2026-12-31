@@ -97,6 +97,21 @@ mod unit {
             r#"{"build-scripts": true, "other": "x"}"#
         )));
     }
+
+    /// `--list-globs` reports this crate's package version as the stream's
+    /// `version`, never an empty string.
+    #[test]
+    fn list_globs_reports_package_version() {
+        use crate::scanner::list_globs_json;
+
+        let claim: serde_json::Value =
+            serde_json::from_str(&list_globs_json()).expect("claim is valid JSON");
+        let version = claim["streams"][0]["version"]
+            .as_str()
+            .expect("rust claim stream carries a string version");
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert!(!version.is_empty());
+    }
 }
 
 /// Self-walk parity: with **no target list and no `--module`**, scanning a

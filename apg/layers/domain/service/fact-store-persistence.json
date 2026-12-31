@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "fact-store-persistence",
-  "body": "The capability that replaces a stream's record and standard fact set in the shared fact store in one transaction after its scanner exits zero, dropping superseded facts, sparing other languages, and leaving a failed scanner's last facts whole.",
+  "body": "The capability that replaces a stream's record and fact set in the shared fact store in one transaction after its scanner exits zero, sparing other languages, recording the scan history row and keeping a failed scanner's last facts whole.",
   "properties": {},
   "out": [
     {
@@ -103,6 +103,36 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.retired-model-tests-deleted-or-rewritten",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.scan-history-row",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.skipped-language-facts-remain-stored",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.fact-store-holds-no-per-worktree-tables",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.non-git-scan-uses-tree-walk-and-no-store",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-history-row-records-run-outcome",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stored-language-with-no-current-file-targets-and-clears",
       "properties": {}
     }
   ],
