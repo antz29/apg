@@ -9,14 +9,14 @@ class ApgTs < Formula
   desc "TypeScript scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.39.0",
-      revision: "133e2f70195bbb24e32c8519d2e84eb94bc037cf"
+      tag:      "v0.40.0",
+      revision: "c5f764b7770e50fe5c49d01fc865da03b30a8668"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.39.0"
-    rebuild 54
+    root_url "https://github.com/antz29/apg/releases/download/v0.40.0"
+    rebuild 55
     sha256 cellar: :any_skip_relocation, arm64_sequoia: "469609259ee9b8f54994d88bd60f820654b2ae7d3b123dde554340d68dfb6a28"
   end
 
