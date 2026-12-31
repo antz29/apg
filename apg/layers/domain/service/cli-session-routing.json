@@ -89,6 +89,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.write-project-returns-after-its-durable-step",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.session-write-projects-only-its-delta",
+      "properties": {}
     }
   ],
   "in": [

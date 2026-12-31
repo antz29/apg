@@ -412,7 +412,7 @@ mod unit {
                 "requirements.stakeholder.doomed".to_string(),
             ])
         );
-        assert_eq!(records.len(), 3, "{records:?}");
+        assert_eq!(records.len(), 2, "{records:?}");
         let names: Vec<(&str, &str)> = records
             .iter()
             .filter_map(|r| match r {
@@ -422,7 +422,7 @@ mod unit {
                 _ => None,
             })
             .collect();
-        assert_eq!(names, [("added", ""), ("existing", "")], "{records:?}");
+        assert_eq!(names, [("added", "")], "{records:?}");
         assert!(matches!(
             records.last(),
             Some(crate::schema::Record::Module { fqn }) if fqn.as_str() == "transient"
@@ -635,10 +635,7 @@ mod unit {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            rows,
-            [("earlier", "applied but not committed"), ("later", ""),]
-        );
+        assert_eq!(rows, [("later", "")]);
     }
 }
 
@@ -1252,10 +1249,7 @@ mod int {
         assert_eq!(fake.next(), Event::Transient);
         assert_eq!(
             fake.next(),
-            projection(
-                &["requirements.stakeholder.durable"],
-                &["durable", "earlier"]
-            )
+            projection(&["requirements.stakeholder.durable"], &["durable"])
         );
         // The earlier pending write commits freely; the durable write's own
         // commit is gated.
@@ -1264,8 +1258,7 @@ mod int {
         assert_eq!(fake.next(), Event::CommitStarted("durable".to_string()));
         // Pre-barrier seam: while the durable step is gated, the write is
         // already applied on the session handle — the Projection event above
-        // carried both the durable and the earlier pending stakeholder — and
-        // no commit has completed yet.
+        // carried the durable write's record — and no commit has completed yet.
         assert!(
             done_rx.try_recv().is_err(),
             "the durable write must not return while its commit is gated"
@@ -1322,7 +1315,7 @@ mod int {
                 Event::CanonicalPath(PathBuf::from("/repo")),
                 Event::CanonicalPath(PathBuf::from("/repo")),
                 Event::Transient,
-                projection(&["requirements.stakeholder.second"], &["first", "second"]),
+                projection(&["requirements.stakeholder.second"], &["second"]),
             ]
         );
 
@@ -1494,7 +1487,7 @@ mod int {
                 Event::CanonicalPath(doomed_path.clone()),
                 Event::CanonicalPath(PathBuf::from("/repo")),
                 Event::Transient,
-                projection(&["requirements.stakeholder.doomed"], &["keeper"]),
+                projection(&["requirements.stakeholder.doomed"], &[]),
             ]
         );
         assert_eq!(server.pending.len(), 1, "{:?}", server.pending);

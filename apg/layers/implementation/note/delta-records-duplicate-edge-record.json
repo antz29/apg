@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "delta-records-duplicate-edge-record",
+  "body": "`delta_records_for_nodes` emits a duplicate edge record when both endpoints of an edge are in the supplied node set (the source's out-edge record plus the neighbour's in-edge record); `merge_records` MERGEs edges idempotently, so the duplicate is harmless. Upgrade by deduplicating the emitted records in the builder if the merge cost ever matters.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.tree.delta_records_for_nodes",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

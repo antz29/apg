@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "write-projection-equals-full-scan",
+  "body": "A write detaches written and deleted FQNs and merges their records, out-edges and restored incident records (unchanged neighbours' in-edges, incident transient edges), so the projected database equals a full scan's projection for that node set.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

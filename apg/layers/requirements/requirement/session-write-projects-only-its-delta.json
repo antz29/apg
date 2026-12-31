@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "session-write-projects-only-its-delta",
+  "body": "A write detaches written/deleted FQNs, merges their records, out-edges and restored incident records (unchanged neighbours' in-edges, incident transient edges), so the projected database equals a full scan's projection for the same node set.",
+  "properties": {
+    "feature": "session-write-performance"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-routing",
+      "properties": {}
+    }
+  ]
+}

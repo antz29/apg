@@ -314,6 +314,11 @@
       "kind": "requires",
       "target": "requirements.requirement.non-durable-write-leaves-earlier-pending-writes-uncommitted",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.session-write-projects-only-its-delta",
+      "properties": {}
     }
   ],
   "in": []

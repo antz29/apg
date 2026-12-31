@@ -7430,4 +7430,134 @@ mod int {
             "the Reviews edge row must be part of the authored identity"
         );
     }
+
+    /// The write-path delta projection equals a fresh full-scan projection of
+    /// the post-change node set, all in memory over the [`MemProjection`]
+    /// double: a written node W is DETACH-deleted and re-MERGEed with only the
+    /// delta records [`delta_records_for_nodes`] emits for `writes`. W's
+    /// unchanged neighbour N (not in `writes`) owns the out-edge N→W and W
+    /// carries the matching in-edge, so the delta must restore N→W from W's
+    /// in-edge half after the DETACH dropped it; a deleted node D (in
+    /// `delete_fqns`, not in `writes`) with an incident edge from an unchanged
+    /// node X stays gone with its edge. If the N→W in-edge record were
+    /// missing, the edge sets would disagree with the fresh full-scan
+    /// projection.
+    #[test]
+    fn write_delta_projection_equals_full_scan_projection() {
+        let n_fqn = "domain.service.n";
+        let w_fqn = "domain.entity.w";
+        let x_fqn = "domain.service.x";
+        let d_fqn = "domain.entity.d";
+
+        // Pre-change graph: N --reads--> W and X --reads--> D, fully paired.
+        let mut n = node("domain", "service", "n");
+        n.out.push(out_edge("reads", w_fqn));
+        let mut w_before = node("domain", "entity", "w");
+        w_before.in_edges.push(in_edge("reads", n_fqn));
+        let mut x = node("domain", "service", "x");
+        x.out.push(out_edge("reads", d_fqn));
+        let mut d = node("domain", "entity", "d");
+        d.in_edges.push(in_edge("reads", x_fqn));
+        let pre_nodes = vec![n.clone(), w_before, x.clone(), d];
+
+        // Post-change node set: W is rewritten (changed body, same edges), D
+        // is deleted, and X — unchanged in the delta (not in `writes`) — has
+        // the incident edge to D stripped from its source file.
+        let mut w = node("domain", "entity", "w");
+        w.body = "changed".to_string();
+        w.in_edges.push(in_edge("reads", n_fqn));
+        let writes = vec![w.clone()];
+        let mut x_post = x;
+        x_post.out.retain(|edge| edge.target != d_fqn);
+        let post_nodes = vec![n, w, x_post];
+
+        let scanned = BTreeSet::new();
+        let planned = BTreeSet::new();
+
+        // Seed the pre-change projection over the existing in-memory double.
+        let pre_records =
+            ingest_nodes(&pre_nodes, &scanned, &planned).expect("the pre-change node set ingests");
+        let mut projection = MemProjection::new();
+        projection.apply(&BTreeSet::new(), &pre_records);
+        assert!(projection.has_edge("Reads", n_fqn, w_fqn));
+        assert!(projection.has_edge("Reads", x_fqn, d_fqn));
+
+        // The delta carries no node record for the unchanged neighbour N, and
+        // its edge set includes the restored N→W record (set semantics; a
+        // written-both-endpoints fixture could emit it twice, MERGE-idempotent).
+        let delta = delta_records_for_nodes(&writes)
+            .expect("the write delta builds from the partial node set");
+        assert!(
+            !delta.iter().any(|record| matches!(
+                crate::artifacts::node_label_fqn(record),
+                Some((_, fqn)) if fqn == n_fqn
+            )),
+            "the delta must contain no node record for N: {delta:?}"
+        );
+        let delta_edges: BTreeSet<(String, String, String)> = delta
+            .iter()
+            .filter_map(crate::artifacts::edge_merge)
+            .map(|(table, from, to, _)| (table.to_string(), from.to_string(), to.to_string()))
+            .collect();
+        assert!(
+            delta_edges.contains(&("Reads".to_string(), n_fqn.to_string(), w_fqn.to_string())),
+            "the delta must restore N→W from W's in_edges: {delta:?}"
+        );
+
+        // Apply the write path's delete set (written FQNs ∪ deleted base FQNs)
+        // plus the delta records, then compare with a fresh full projection of
+        // the post-change node set.
+        let delete_fqns: BTreeSet<String> = [w_fqn, d_fqn].into_iter().map(String::from).collect();
+        let seeded = projection.clone();
+        projection.apply(&delete_fqns, &delta);
+        let full_records = ingest_nodes(&post_nodes, &scanned, &planned)
+            .expect("the post-change node set ingests");
+        let mut full = MemProjection::new();
+        full.apply(&BTreeSet::new(), &full_records);
+
+        let projected_nodes: BTreeSet<(String, String)> =
+            projection.node_rows.iter().cloned().collect();
+        let full_nodes: BTreeSet<(String, String)> = full.node_rows.iter().cloned().collect();
+        assert_eq!(
+            projection.node_rows.len(),
+            projected_nodes.len(),
+            "no duplicate node row per (label, fqn): {:?}",
+            projection.node_rows
+        );
+        assert_eq!(
+            projected_nodes, full_nodes,
+            "node rows match the full projection"
+        );
+        assert_eq!(
+            projection.edge_rows, full.edge_rows,
+            "edge rows match the full projection"
+        );
+        assert!(
+            projection.has_edge("Reads", n_fqn, w_fqn),
+            "the restored N→W edge must exist after DETACH deleted it"
+        );
+        assert!(!projection.has_node("Entity", d_fqn));
+        assert!(!projection.has_edge("Reads", x_fqn, d_fqn));
+
+        // Control: without the unchanged neighbour's in-edge record (only
+        // `records_for_nodes`, W's own node/out records), the same DETACH +
+        // delta leaves N→W dropped, so the comparison against the fresh
+        // full-scan projection fails.
+        let mut without_in_edge_restore = seeded;
+        let records_without_in_edges =
+            records_for_nodes(&writes).expect("the write records build without in_edges");
+        assert!(
+            !records_without_in_edges
+                .iter()
+                .filter_map(crate::artifacts::edge_merge)
+                .any(|(table, from, to, _)| table == "Reads" && from == n_fqn && to == w_fqn),
+            "the control record set must omit N→W"
+        );
+        without_in_edge_restore.apply(&delete_fqns, &records_without_in_edges);
+        assert!(!without_in_edge_restore.has_edge("Reads", n_fqn, w_fqn));
+        assert_ne!(
+            without_in_edge_restore.edge_rows, full.edge_rows,
+            "the equality must fail when the unchanged neighbour's in-edge record is missing"
+        );
+    }
 }

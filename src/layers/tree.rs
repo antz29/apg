@@ -189,6 +189,24 @@ pub fn records_for_nodes(nodes: &[NodeFile]) -> anyhow::Result<Vec<Record>> {
     Ok(records)
 }
 
+/// Build the partial-delta [`Record`] stream for a write: [`records_for_nodes`]
+/// (each supplied node plus its out-edges) plus one edge record per `in_edges`
+/// entry (`source` → this node's FQN), restoring an unchanged neighbour's
+/// in-edge that a `DETACH DELETE` dropped. An edge whose both endpoints are
+/// supplied is emitted twice; `merge_records` MERGEs idempotently.
+pub fn delta_records_for_nodes(nodes: &[NodeFile]) -> anyhow::Result<Vec<Record>> {
+    let mut records = records_for_nodes(nodes)?;
+    let mut nodes: Vec<NodeFile> = nodes.to_vec();
+    nodes.sort_by(|a, b| (&a.layer, &a.node_type, &a.name).cmp(&(&b.layer, &b.node_type, &b.name)));
+    for n in &nodes {
+        let f = fqn(layer_of(&n.layer), &n.node_type, &n.name);
+        for ie in &n.in_edges {
+            records.push(edge_record(&ie.source, &ie.kind, &f, &ie.properties)?);
+        }
+    }
+    Ok(records)
+}
+
 /// Resolve a node file's `layer` string to its [`Layer`] — a hard error on an
 /// unknown layer (the catalog is closed).
 pub(crate) fn layer_of(layer_dir: &str) -> Layer {

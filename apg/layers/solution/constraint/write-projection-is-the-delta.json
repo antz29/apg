@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "write-projection-is-the-delta",
+  "body": "A write builds records for the written nodes and their restored incident records and merges only that delta over the detached written and deleted FQNs, so the projected database equals a full scan's projection.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

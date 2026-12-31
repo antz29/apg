@@ -32,7 +32,7 @@ pub struct PendingWrite {
 /// Gathers the on-disk node base ([`read_existing_nodes`]), the handle's
 /// scanned/planned code universes (`ArtifactDb::code_universes_from_db`) and
 /// the worktree's transient record append, then delegates the validate →
-/// assemble → ingest → apply sequence to [`apply_write_over`].
+/// delta-record → apply sequence to [`apply_write_over`].
 ///
 /// [`resolve`] canonicalises the layout root and queued delete paths through
 /// the caller's seam (`SessionIo::canonical_path`), injected so
@@ -66,7 +66,7 @@ pub fn apply_write_with_pending(
 }
 
 /// The pure core of [`apply_write_with_pending`] over its injected arguments:
-/// the validate → assemble → ingest → apply sequence with no filesystem,
+/// the validate → delta-record → apply sequence with no filesystem,
 /// database or git access.
 ///
 /// The base the change is validated and assembled over is
@@ -84,12 +84,12 @@ pub fn apply_write_with_pending(
 ///
 /// The change is then applied to the held handle in one transaction through
 /// `apply` (production: [`ArtifactDb::reingest_layers_on`]), before any node
-/// file exists on disk: the assembled durable node set (the applied base
-/// minus the deleted and overwritten files, plus the writes) is converted to
-/// records by `ingest_nodes`, the transient records are re-merged through
-/// `append_transient`, and exactly the written and deleted FQNs are detached
-/// — so the write is immediately queryable and the projection converges to
-/// the state the durable step will serialise.
+/// file exists on disk: only the written node files' delta records
+/// (`delta_records_for_nodes`, carrying each written node's out-edges and its
+/// in-edge halves) are built, the transient records are re-merged through
+/// `append_transient`, and the written and deleted FQNs are detached — so the
+/// write is immediately queryable and the projection converges to the state
+/// the durable step will serialise.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_write_over(
     apg_root: &Path,
@@ -112,37 +112,18 @@ pub fn apply_write_over(
         .collect();
     let delete_paths: BTreeSet<&Path> = deletes.iter().map(PathBuf::as_path).collect();
 
-    // The assembled post-change node set, the same set validate_change_over
-    // checked: unchanged base nodes plus the writes, minus the deleted and
-    // overwritten files.
-    let mut assembled: BTreeMap<String, NodeFile> = BTreeMap::new();
-    let mut base_fqns: BTreeSet<String> = BTreeSet::new();
+    // The exact delta applied to the held handle: every written FQN (its old
+    // incident edges drop) plus every base FQN whose node-file path is deleted.
+    let mut delete_fqns: BTreeSet<String> = written;
     for node in &base {
         let layer = layer_of(&node.layer);
-        let f = fqn(layer, &node.node_type, &node.name);
-        base_fqns.insert(f.clone());
         let path = node_file_path(apg_root, layer, &node.node_type, &node.name);
-        if written.contains(&f) || delete_paths.contains(path.as_path()) {
-            continue;
-        }
-        assembled.insert(f, node.clone());
-    }
-    for node in writes {
-        let f = fqn(layer_of(&node.layer), &node.node_type, &node.name);
-        assembled.insert(f, node.clone());
-    }
-
-    // The exact delta applied to the held handle: every written FQN (its old
-    // incident edges drop) plus every deleted FQN.
-    let mut delete_fqns: BTreeSet<String> = written;
-    for f in &base_fqns {
-        if !assembled.contains_key(f) {
-            delete_fqns.insert(f.clone());
+        if delete_paths.contains(path.as_path()) {
+            delete_fqns.insert(fqn(layer, &node.node_type, &node.name));
         }
     }
 
-    let assembled_nodes: Vec<NodeFile> = assembled.into_values().collect();
-    let mut records = crate::layers::ingest_nodes(&assembled_nodes, scanned, planned)?;
+    let mut records = crate::layers::delta_records_for_nodes(writes)?;
     append_transient(&mut records)?;
     apply(&delete_fqns, &records)?;
 
