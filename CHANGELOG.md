@@ -12,6 +12,64 @@ in `apg/layers`, then validating with `apg spec lint` and `apg scan`).
 `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.40.0
+
+Minor release: the write-through per-language fact-store scan pipeline (claim-driven `--list-globs` claims, per-stream record/file-map/trigger targeting, only target streams spawn, per-language fact-set replacement, full graph assembly from the store and bulk load with the delta/splice path and per-file target machinery deleted), the durable-spec requirements tier reconciled with the scan RFC, the session write path applying only the delta records and the write gate refusing from the digest-free write-path snapshot with no tree re-ingest or pending-queue drain per write, the closing-session e2e idle flake fixed, and the `theme` backlog kind.
+
+- **Write-through per-language fact-store scan (`scan-write-through-factstore`, `theme-language-factstore-scan`).** Every installed scanner's `--list-globs` claim (`globs`, `residual`, `triggers`, `version`) is the single claim authority; the core keeps no per-language taxonomy. Each scan builds the filtered snapshot, compares each stream's current file map and trigger baseline and its stored record (`apg_version`, `scanner_version`, `git_sha`, `config_digest`, `scanned_at`, `file_map`) in `<git-common-dir>/apg/facts.db`, and spawns only the target streams (grouped by scanner artifact; `--force` discards `db.lbug` and targets every in-play stream). Each clean target stream's record and fact set are written through in one transaction; a failed stream writes nothing, keeps its last successful record and fact set, and the scan exits non-zero naming it (`stale facts kept`), retried on the next scan; a skipped stream's stored facts are used as-is. Every scan then ingests every stored stream's fact set plus the durable `apg/layers/**` authored tail, finalizes the graph, and rebuilds `db.lbug` by the full bulk load. The delta/splice assembly (`src/splice/**`, `ingest_delta_with_tail`, `effective_targets`, the whole-base gate), the per-file fact-store probe loops, the per-file units store and the signature-cascade/overload-peer target state (`extra_cascade_targets`, `State`), the previous-database read and the scan-time DB freshness fast path are deleted; the store format is bumped (an old store is dropped and rebuilt empty on open, zero backwards compatibility).
+- **Requirements tier reconciled with the scan RFC (`scan-rfc-requirements-reconciliation`).** The durable requirements tier now states the write-through scan model (one store-driven scan path, claim authority and validation, per-stream record fields and triggers, scan-history row, uninstalled-scanner handling, failure/divergence behaviour); the cache-era requirements that blessed the unchanged-tree fast path, the DB freshness verification in `cmd_scan` and the previous-database `db_has_pending_state` read are restated or removed.
+- **Session write path and write gate (`session-write-applies-only-the-delta`, `write-gate-stops-reingesting-the-tree`).** The session write path builds its record set from the written nodes only — `delta_records_for_nodes` (`src/layers/tree.rs`) emits each supplied node plus its out-edges and one edge record per `in_edges` entry (restoring an unchanged neighbour's in-edge a `DETACH DELETE` dropped) — and merges only that delta instead of re-ingesting the whole authored node set and merging every record. The write gate (`require_write_gates_with`, `src/layers/write.rs`) no longer drains the pending queue through `durable_barrier` and no longer computes the tree-authored digest (`ingest_tree` over every node file and every planned code FQN on every `apg node`/`apg edge`): `refusal_message` renders from the digest-free write-path snapshot (`freshness_snapshot` — the content key plus the DB probes), and `durable_barrier` remains only `write_project`'s durable-synchronous return.
+- **e2e stabilisation (`closing-session-e2e-default-idle-flake`).** `spec_lock_holder_and_closing_session_complete_without_deadlock` closes the branch session before waiting for its socket to unlink, so a test-process stamp query cannot lazily spawn a default-idle session behind the 20 s wait.
+- **`theme` backlog kind (`add-theme-backlog-kind`).** `apg init` and `apg upgrade` seed `apg/types/theme.md` (`merge: true`, `emoji: 📁`) beside `feature`, `defect`, `chore` and `spike`; the repo's own `apg/types/theme.md` and `theme-*` backlog items carry the kind.
+- **Version.** `Cargo.toml`, `Cargo.lock`, the `RELEASE_VERSION` const in `tests/main_e2e.rs` and the README pins move to `0.40.0` / the `0.40.x` line.
+
+This release changes the durable-spec validation contract — the write gate refuses on the digest-free write-path snapshot (the content key plus the DB probes, with no `durable_barrier` drain and no tree-authored-digest `ingest_tree` per write) and a session write applies only the delta records — so its entry carries a `### Migration` subsection; `apg upgrade` slices it into `apg/migration-guide.md` for a layout upgrading from v0.39.0 and prints `advice: migration-agent`.
+
+**Known limitations (accepted).** No `defect`-kind backlog item sits in `now` or `doing`. Deferred `defect` items in the backlog queue's `next` state (the user's explicit deferral, recorded by queue state; to be worked in a patch after the release):
+
+- `scan-rfc-deviation-followups` — post-merge RFC-vs-main review follow-ups: scan-history row consumption/removal, per-language spawn-failure handling, stale pipeline comments, legacy `<store>/facts/` retirement removal.
+- `stale-staleness-line-doc-recorded-scan-label` — the `staleness_line` doc omits the `authored ingest` companion on the recorded-scan arm.
+- `apg-scan-tool-description-retired-force-wording` — the `apg_scan` suite tool description still carries the retired pre-write-through wording.
+- `requirements-root-coverage-template-contradicts-validator` — the requirements writer/reviewer templates' root-coverage rule contradicts the binary's Requirement rooting rule.
+- `parallel-plan-writes-lose-tasks` — concurrent `apg plan` writes lose successes.
+- `review-stamp-records-review-occurred` — reviewer templates teach `review:*` stamps as a green verdict and withhold them on blocking feedback.
+- `ignore-scan-e2e-plan-task-add-reads-undrained-node-files` — the ignore-scan e2e plan task add reads undrained non-durable node files from disk and refuses its `implements` target.
+- `stale-ingest-doc-comments-after-code-ref-tolerance` — doc comments remain stale after `ingest_nodes` stopped running `validate_code_refs`.
+- `migration-agent-grant-lacks-worktree-layers-edit` — the `migration-agent` template lacks worktree `apg/layers/**` edit/read grants.
+- `e2e-timing-thresholds-flake-under-pool-load` — e2e timing assertions lack a load margin under the runner's default pool.
+- `stale-e2e-module-invocation-comments` — `mod e2e` doc comments in 13 root e2e crates name the retired `cargo test tests::e2e::` invocation.
+- `boundary-e2e-sidebar-refresh-timeout-flake` — the opencode-suite boundary e2e sidebar persistence test can time out at the default 10 s `waitUntil` under gate load.
+- `uninstalled-scanner-stale-record-retained` — an uninstalled scanner's stored record and fact set stay in the graph and are not reported stale.
+- `hermetic-e2e-excludes-name-deleted-cache-e2e` — the hermetic e2e exclude list still names deleted `cache_e2e` entries.
+- `go-frontend-discovers-nested-modules-under-root-module` — Go frontend module discovery misses a nested `go.mod` module under a root module (no `go.work`).
+- `session-close-response-lost-before-exit` — the session's `close` response can be lost before the session process exits.
+- `stale-purity-doc-claims-after-delete-path-canonicalisation` — doc comments still claim filesystem-free purity on helpers that canonicalise paths.
+- `restricted-scan-scaffolding-files-rel-mismatch` — scaffolding `files` map keys use repo-relative instead of scan-root-relative identities on a restricted scan root.
+- `pyfrontend-ensure-artifact-dir-doc-global-cache-key` — stale doc wording on `rust.pyfrontend.ensure_artifact_dir`.
+- `boundary-e2e-cold-scan-timeout` — the opencode-suite boundary e2e's first scan case has no explicit bun timeout and can red on bun's default 5000 ms timeout.
+- `artifacts-e2e-projection-rollback-expects-authored-digest-refusal` — the artifacts e2e projection-rollback test still expects the retired authored-digest stale refusal.
+- `stale-coverage-gap-doc-details-claim` — the `CoverageGap` doc still describes only the `implemented-by` arm after the `details` deletion-drift arm landed.
+- `stale-plan-rm-doc-spec-lock-claim` — the `plan_rm` doc still claims every arm takes the spec lock.
+- `durable-parallel-writes-lose-successes-and-refuse-stale` — the durable edge/node write path loses parallel writes and reports a spurious stale-graph refusal.
+- `parallel-review-adds-collide-feedback-ids` — concurrent `apg review add` calls collide on feedback ids and one is refused with a spurious stale-graph refusal.
+- `factstore-dead-const-and-retired-doc-residue` — the unused `SCAFFOLDING_FILE` const and retired "content-addressed"/"stored units" doc wording remain.
+- `stale-docs-retired-per-invocation-session-surface` — doc comments still describe the retired per-invocation session write surface.
+- `parity-e2e-doc-cites-deleted-present-languages` — the `tests/parity_e2e.rs` doc comment cites the deleted `present_languages`.
+- `trigger-map-and-force-spec-wording-drift` — pre-merge RFC review follow-up: trigger-map and `--force` spec wording drift.
+- `review-write-stamp-log-open-fails` — a review transition dies when the stamp log is momentarily held by another handle.
+- `frontend-scanner-version-placeholders` — frontend `--list-globs` `version` values are placeholders, so a per-scanner upgrade is not detectable.
+- `navigator-manual-commands-cwd-dependent` — navigator manual steps can hand out cwd-dependent multi-line shell blocks.
+- `note-details-edge-atomic-add` — a Note's required `details` edge is a separate mutation, so a note can commit with zero `details` edges.
+- `cobollib-spec-names-deleted-incremental-language` — `src/cobollib/SPEC.md` still lists the deleted `src/incremental/language.rs`.
+- `backlog-write-index-rederive-race` — concurrent backlog mutations can read a partially written item file during index re-derivation.
+- `dead-language-spawn-selector-and-doc-claims` — pre-merge RFC review follow-up: the dead language spawn selector and doc claims.
+- `flow-lacks-note-reconciliation-before-claimed-code-deletion` — the implementation flow lacks a pre-commit note-reconciliation step for code claimed by a durable Note `details` edge.
+
+### Migration
+
+- **Reconcile `details` and `implemented-by` code references (a layout at v0.39.0).** The v0.40.0 write-path changes evaluate the stale-graph refusal on the digest-free write-path snapshot (the content key plus the DB probes) and apply only the delta records on a session write; no node-file format change requires rewriting layers. In `apg/layers`, find every `details` and `implemented-by` target that resolves to no node in the scanned graph and reconcile it: delete notes and edges whose target is absent, and re-point renamed code FQNs to their current identities.
+- **Validate the reconciled layout.** Run `apg spec lint`, then `apg scan`, on the reconciled `apg/layers` layout.
+
 ## v0.39.0
 
 Minor release: the per-worktree live session (`apg session serve --worktree <path>` over a Unix socket, lazy start, write-then-durable mutations, `--durable` durable barrier across CLI and suite tools), tolerant `details`/`implemented-by` code claims with the `details` deletion-drift arm at plan verify and the `authored ingest` freshness label, canonicalised session delete paths, a per-worktree spec-lock probe, branch-DB-less plan-store writes, the e2e runner's pinned-scale stabilisation, and the pure decision-seam retiering of freshness, stamp/plan-store, layer-write and backlog cores.
